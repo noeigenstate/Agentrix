@@ -8,6 +8,8 @@ const { loadPreload } = require('./helpers/load-with-stubs.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 const { createAttachmentPruner } = require('../electron/app/images.cjs');
 const { createAttachedFiles, safeName } = require('../electron/app/attached-files.cjs');
+const { translate } = require('../electron/i18n.cjs');
+const { withFiles } = require('../src/shared/message-files.ts');
 
 const MB = 1024 * 1024, DAY = 86_400_000;
 const bytesOf = text => new TextEncoder().encode(text).buffer;
@@ -17,7 +19,7 @@ function app(t, { kind = 'local', remote = () => assert.fail('no server is asked
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const profile = path.join(folder, 'profile'), handlers = new Map(), heard = new Map(), calls = [];
   fs.mkdirSync(profile);
-  const attached = createAttachedFiles({ profile, findProject: () => ({ kind }), remoteFor: remote, waiting, send: (channel, data) => heard.get(channel)?.({}, data) });
+  const attached = createAttachedFiles({ profile, findProject: () => ({ kind }), remoteFor: remote, waiting, translate: (...args) => translate('zh', ...args), send: (channel, data) => heard.get(channel)?.({}, data) });
   attached.register((channel, fn) => handlers.set(channel, fn));
   let bridge;
   loadPreload('electron/preload.cjs', {
@@ -185,4 +187,48 @@ test('a file the disk has no room for leaves no part of itself', async t => {
   fs.promises.writeFile = async (file, data, options) => { await real(file, data.subarray(0, 3), options); throw new Error('ENOSPC'); };
   assert.equal((await take('p', [pasted('a.txt', '0123456789')], 10)).files.length, 0);
   assert.deepEqual(fs.readdirSync(kept), []);
+});
+
+// The native sessions' native:send and the room's send, as main wraps them: what went out, and what the owner is told where one is refused.
+function senders(t, options) {
+  const given = app(t, options), went = [], handlers = {};
+  given.attached.hearSends({ register: handle => { for (const name of ['native:send', 'native:stop']) handle(name, (...args) => { went.push([name, ...args]); return 'sent'; }); } })
+    .register((channel, fn) => { handlers[channel] = fn; });
+  const room = given.attached.hearRoom((...args) => { went.push(['room', ...args]); return 'sent'; });
+  return { ...given, went, handlers, toLead: text => handlers['native:send']('p', 'rs', 'id', text), toMember: text => room('project', 'p', { text }) };
+}
+
+test('a message whose attached file is gone is refused by name before it goes out, to the lead and to a member', async t => {
+  const { put, take, went, toLead, toMember, handlers } = senders(t), notes = put('notes.txt', 'hello'), other = put('other.txt', 'x');
+  const { files } = await take('p', [dropped(notes, 5), dropped(other, 1)], 10), text = withFiles('read the notes', files);
+  assert.equal(await toLead(text), 'sent');
+  fs.rmSync(notes);
+  for (const send of [toLead, toMember]) await assert.rejects(async () => send(text), { message: '找不到附加的文件：notes.txt。消息没有发出，请移除或重新附加后再发。' });
+  assert.deepEqual(went, [['native:send', 'p', 'rs', 'id', text]]);
+  assert.equal(handlers['native:stop']('p'), 'sent', 'the other requests are as they were');
+});
+
+test('what may only be out of reach, is a folder, or is no attachment is sent', async t => {
+  const { folder, put, toLead } = senders(t), gone = path.join(folder, 'gone.txt'), file = at => ({ name: 'a.txt', size: 1, path: at });
+  assert.equal(await toLead(withFiles('', [file(path.join(folder, 'offline', 'a.txt'))])), 'sent', 'its folder cannot be read');
+  assert.equal(await toLead(withFiles('', [file(path.join(put('plain', 'x'), 'a.txt'))])), 'sent');
+  assert.equal(await toLead(withFiles('', [{ name: 'gone.txt', size: null, path: gone, folder: true }])), 'sent');
+  assert.equal(await toLead(withFiles(withFiles('typed', [file(gone)]), [])), 'sent', 'a note the owner typed is words');
+  assert.equal(await toLead(undefined), 'sent', 'what is no message is the session\'s to refuse');
+  const server = senders(t, { kind: 'ssh' });
+  assert.equal(await server.toLead(withFiles('', [file(gone)])), 'sent', 'a path on a server is not looked for here');
+});
+
+test('a message never overtakes one whose files are looked at, and none waits long for a folder that does not answer', async t => {
+  const { put, went, toLead } = senders(t), real = fs.promises.lstat, there = withFiles('first', [{ name: 'a', size: 1, path: put('a', 'x') }]);
+  t.after(() => { fs.promises.lstat = real; });
+  await Promise.all([toLead(there), toLead('second')]);
+  assert.deepEqual(went.map(args => args[4]), [there, 'second']);
+  fs.promises.lstat = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const slow = toLead(there);
+  await Promise.resolve();
+  t.mock.timers.tick(2000);
+  assert.equal(await slow, 'sent');
+  t.mock.timers.reset();
 });

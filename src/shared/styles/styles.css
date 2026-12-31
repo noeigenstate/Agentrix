@@ -39,7 +39,7 @@ html:root, :root .reading-markdown { --scroll-use: 0; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .app-shell { display: flex; flex-direction: column; height: 100%; background: var(--bg-app); }
-.workspace-layout { position: relative; display: flex; flex: 1; min-height: 0; }
+.workspace-layout { --questions-width: clamp(340px, 30vw, 420px); position: relative; display: flex; flex: 1; min-height: 0; }
 .main-workspace { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-app); }
 .main-workspace[inert] { visibility: hidden; }
 

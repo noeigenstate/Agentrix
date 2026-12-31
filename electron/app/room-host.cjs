@@ -8,7 +8,7 @@ const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote, seatRefusal, RUN_ENDED, RUN_LOST, NO_LEAD } = require('./room-send.cjs');
 const { hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
-const { createRoomLaunch, saveBesideRole, uploadToServer, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
+const { createRoomLaunch, createCarryOnCheck, saveBesideRole, uploadToServer, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomTargetHandoff, roomTargetRevocation, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
@@ -771,7 +771,7 @@ const LOCAL_RUN_LIMIT = 512;
 const SSH_RUN_LIMIT = 512;
 const SSH_RUN_MAX_BYTES = 512 * 1024;
 const SSH_RUN_KEYS = ['id', 'projectId', 'terminalId', 'segmentId', 'seat', 'title', 'cwd', 'agent', 'readOnly', 'origin',
-  'calledAt', 'observedStartAt', 'ownerMessageId', 'endedAt'];
+  'calledAt', 'observedStartAt', 'ownerMessageId', 'leadTask', 'endedAt'];
 const SSH_RUN_OPTIONAL_STRINGS = ['projectId', 'seat', 'title', 'cwd', 'agent'];
 
 function sanitizeStoredSshRun(raw) {
@@ -788,6 +788,7 @@ function sanitizeStoredSshRun(raw) {
   if (raw.segmentId !== undefined) clean.segmentId = raw.segmentId;
   for (const key of SSH_RUN_OPTIONAL_STRINGS) if (raw[key] !== undefined) clean[key] = raw[key];
   if (raw.readOnly !== undefined) clean.readOnly = raw.readOnly;
+  if (raw.leadTask === true) clean.leadTask = true;
   if (raw.calledAt !== undefined) clean.calledAt = raw.calledAt;
   if (raw.observedStartAt !== undefined) clean.observedStartAt = raw.observedStartAt;
   if (raw.endedAt !== undefined) clean.endedAt = raw.endedAt;
@@ -1290,7 +1291,12 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const starts = createRoomStartWaits(checkTarget);
   const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
   const unbegun = createUnbegunRuns(history.pendingDirectory, report);
-  const launch = createTrackedLaunch({ integrationDir, report, translate, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+  const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
+  // A run the owner ended to let it carry on goes on with a task of the lead's (leadTask), unless the owner had started that task too.
+  const isOwnerRun = (id, session) => { const run = ownerRun(id, session); return !!run && !run.leadTask; };
+  const leadTask = (room, id) => !isOwnerRun(id, room.session);
+  const launch = createTrackedLaunch({ leadTask, integrationDir, report, translate, current, checkTarget, remoteLaunch, uploadRemoteImages,
+    stashBrokerImages, clearBrokerImages,
     async admit(room, run) {
       const admitted = await messages.admit(room, run);
       if (admitted && room.project.kind !== 'ssh') await unbegun.add(run.id);
@@ -1314,6 +1320,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
     saveFile: (room, run, name, data) => room.project.kind === 'ssh' ? uploadToServer(room.session?.remoteConnection, name, data) : saveBesideRole(integrationDir, run, name, data),
     blockedWriter: (room, prior) => blockedWriter(room, prior, remoteWriters),
+    carryOnScope: createCarryOnCheck({ integrationDir, remoteWriters }),
     sent, saved, recovered: notes.delivered, latest: storage.latest,
     record: messages.record, authorize: messages.authorize, revoke: messages.revoke, settled: messages.settled,
     async completeTargets(room, entry, deliveries) { await messages.completeTargets(room, entry, deliveries); inboxes.note(room, entry, deliveries); },
@@ -1324,7 +1331,6 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   // Given the bootstrap, a local read also judges a run whose helper is gone (dispatch-intake.cjs readRoleReceipt).
   const inboxes = createQueuedDeliveries({ context, scope, read, report, unbegun, lose: loseDelivery, lostDelivery: intervene?.lostDelivery,
     readRun: (room, cwd, id) => room.project.kind === 'ssh' ? readRemoteReceipt?.(room, cwd, id) : readReceipt(cwd, id, room.session?.bootstrapFile) });
-  const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
   const syncOwnerRun = row => {
     const local = ownerRuns.local.get(row.id);
     if (local && row.endedAt != null) local.endedAt = row.endedAt;
@@ -1378,7 +1384,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       const { running = [] } = (await api.members(projectId, terminalId)).find(member => member.seat === seat) ?? {};
       return running.length > 1 && running.some(run => run.runId === runId) ? { runId } : { seat };
     },
-    isOwnerRun: (id, session) => !!ownerRun(id, session),
+    isOwnerRun,
     isPassThrough: (id, session) => !ownerRun(id, session) && !!passThroughBinding(session, id),
     setOwnerDecisionObserver(next) { decisionObserver = next; },
   };
@@ -1526,7 +1532,8 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply, isR
     known.finished = true;
     return;
   }
-  const origin = owner && answer && { ...room, segmentId: owner.segmentId }, id = 'end:' + row.id;
+  // The lead is told of its own task by the notice of the run's end, and by that alone.
+  const origin = owner && answer && !direct?.leadTask && { ...room, segmentId: owner.segmentId }, id = 'end:' + row.id;
   // Save the end before making its notice claimable. As with a reply, a staged notice
   // survives an interruption here, while a claimed notice stays gone on replay.
   if (origin && !alreadyNoticed) {
@@ -1537,7 +1544,7 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply, isR
   } else if (known.ownerStarted && !recordReplay) {
     await write(room, roomRunRecord(room.terminalId, row));
   }
-  if (answer && row.state === 'done' && replyTo) {
+  if (answer && row.state === 'done' && replyTo && !direct?.leadTask) {
     const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
       runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
     if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;

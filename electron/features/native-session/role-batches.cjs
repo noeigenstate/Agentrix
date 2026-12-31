@@ -6,7 +6,7 @@
 // lead's signed run list (lead-runs.cjs leadBatch). After a restart each end not yet told comes back from its outbox and waits
 // again, so a lost wait loses no wake. An end that comes while its turn still runs waits for the turn's end, never interrupting it.
 // An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation. So
-// does a wait while a member waits before it can start and a member the pane's own check finds stuck (member-stuck.cjs). A batch the run list
+// does a wait while a member waits before it can start and a member confirmed stuck (role-waits confirmedStuck). A batch the run list
 // no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended or UNSEALED_MS after its first end was
 // held, lets its ends go one by one. While the pane has no session (its lead restarting) nothing is let go: the ends wait for it.
 // A listed batch that holds no end yet is watched too (watch: at its turn's end, and once a restarted pane is bound again) while a
@@ -137,15 +137,25 @@ function receiptEnd(id, receipt) {
   }
 }
 
-// The line a notice let go early ends with: the members still running, and those the pane found stuck.
+// The line a notice let go early ends with: the members still running, and those confirmed stuck.
 function runningNote(running, stuck) {
   if (!running.length) return null;
-  const names = running.map(member => stuck.has(member.id) ? `${member.id} (stuck: ${stuck.get(member.id).reason})` : member.id);
+  const names = running.map(({ id }) => {
+    const found = stuck.get(id);
+    return found ? `${id} (stuck: ${found.reason}${found.background ? ', only a background command still runs' : ''})` : id;
+  });
   return `[Agentrix] Still running in this batch: ${names.join(', ')}. Their ends come in a later notice.`;
 }
 
+// What became of the work of a run the owner ended to have it carried on (event.carriedOn, dispatch-intake.cjs), or nothing. It is worded as
+// a wait's notice, which lead-runs.cjs isNoticeText reads back as Agentrix's own.
+const carriedLine = ({ id, carriedOn }) => carriedOn && `[Agentrix] Role wait ${id}: `
+  + (carriedOn.runId ? `the owner ended it and its work was carried on in run ${carriedOn.runId}, whose end follows.`
+    : 'the owner wanted its work carried on, but it ended and was not carried on.');
+const noteOf = (notices, ...lines) => [...notices.map(({ event }) => carriedLine(event)), ...lines].filter(Boolean).join('\n\n');
+
 // deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId, bootstrap), readResult(terminalId, project, runId, binding),
-// stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
+// stuck(terminalId, runId) (what is confirmed stuck of a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
 // stop function. Optional runBatchCheck(cwd, members, signal) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced
 // against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional
@@ -164,14 +174,18 @@ function createRoleBatches(deps, send) {
   const finished = (entry, member) => member.read || member.gone || member.lost || entry.held.has(member.id)
     || passed.get(entry.terminalId)?.has(member.id) || deps.told(entry.terminalId, member.id);
 
-  // True when the end now waits for its batch; false when it goes on alone.
+  // True when the end now waits for its batch or went alone with a line of its own; false when it goes on alone.
   async function hold(s, notice) {
-    const id = notice.event.id;
-    if (passed.get(s.terminalId)?.has(id)) return false;
+    const id = notice.event.id, note = noteOf([notice]);
+    const alone = async () => {
+      if (note) await send(s.terminalId, { ...notice, result: undefined, alone: true, note });
+      return !!note;
+    };
+    if (passed.get(s.terminalId)?.has(id)) return alone();
     const entries = pane(s.terminalId);
     const batch = await deps.readBatch(s.bootstrapFile, id).catch(() => null);
     if (panes.get(s.terminalId) !== entries) { notice.release?.(false); return true; }
-    if (!batch || passed.get(s.terminalId)?.has(id)) return false;
+    if (!batch || passed.get(s.terminalId)?.has(id)) return alone();
     let entry = entries.get(batch.id);
     if (!entry) entries.set(batch.id, entry = { id: batch.id, terminalId: s.terminalId, held: new Map() });
     const first = !entry.held.size;
@@ -345,11 +359,12 @@ function createRoleBatches(deps, send) {
         for (const notice of notices) notice.release?.(false);
         return null;
       }
-      const last = [note, check && checkLine(check)].filter(Boolean).join('\n\n') || null;
+      const last = [note, check && checkLine(check)];
+      const noted = (ends, lines) => ({ note: noteOf(ends, ...lines) || undefined });
       // Keep the batch identity on an early lone end so a rejected input can rejoin the later arrivals.
       return alone || notices.length === 1 && order.length < 2
-        ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(last && !index && { note: last }) })))
-        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...(last && { note: last }),
+        ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...noted([notice], index ? [] : last) })))
+        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...noted(notices, last),
           release: replay => { for (const notice of notices) notice.release?.(replay); } });
     });
     // A member left running may never begin, and then only main's look ends it: the rest of the batch is watched anew.

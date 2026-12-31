@@ -353,8 +353,10 @@ function joinHeld(prior, next) {
 
 const boardOf = (deps, id) => deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id);
 
-// The pane's own stuck check of a running role (agent-calls.cjs observeDispatchActivity), or nothing.
+// A running role found stuck, as the role waits have confirmed it, or nothing. A host without them has the pane's own check alone
+// (agent-calls.cjs observeDispatchActivity).
 function roleStuck(deps, id, runId) {
+  if (deps.roleWaits) return deps.roleWaits.confirmedStuck(id, runId);
   const call = boardOf(deps, id)?.byId?.(`dispatch:${runId}`);
   return call && !call.done ? call.stuck ?? null : null;
 }

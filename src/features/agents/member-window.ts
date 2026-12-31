@@ -83,6 +83,16 @@ export function stateText(row: CallRow | null, state: TaskState, t: Translate, o
   return wait ? resourceWords(wait, t) : open && state === 'done' ? openStepWord(t) : t(STATE_WORDS[state]);
 }
 
+// The run as it stands once it ended. Main's list says so before the run's record is read again, and that older record still has a stage in progress, the
+// report ahead and a step at work: the stage was passed (or is where a failed run stopped), nothing lies ahead, and the step was cut off (cutAtEnd, run-steps.mjs).
+export function settledView(view: RunView | null, state: TaskState): RunView | null {
+  if (!view?.progress || isLiveState(state)) return view;
+  const phases = view.progress.phases.filter(mark => mark.state !== 'end').map(mark => mark.state !== 'now' ? mark
+    : { ...mark, state: state === 'done' || mark.phase === 'report' ? 'passed' as const : 'stopped' as const });
+  const steps = view.steps.map(step => step.status === 'running' ? { ...step, status: 'interrupted' as const } : step);
+  return { ...view, steps, progress: { ...view.progress, phases, current: null } };
+}
+
 // ---- stages, 经过 and the counts ------------------------------------------------------------------------------------------------------------
 export const PHASE_WORDS: Record<Phase, string> = {
   learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: '等你确认', report: '写汇报',
@@ -188,6 +198,9 @@ function endedText(step: RunStep, t: Translate): string {
 }
 export const stepMark = (step: RunStep) => step.status === 'running' ? 'run' : step.status === 'ok' ? 'ok' : step.status === 'failed' ? 'bad'
   : step.status === 'interrupted' ? 'cut' : step.act === 'ask' ? 'ask' : step.act === 'say' ? 'say' : 'done';
+
+// The newest words the role said, which a wide window shows beside the steps while there is no report.
+export const latestWords = (steps: readonly RunStep[]) => steps.filter(step => step.act === 'say' && step.said).at(-1) ?? null;
 
 // Why a run shows no steps, in words; never an error.
 export type Missing = 'remote' | 'not-kept' | 'not-started' | 'helper';

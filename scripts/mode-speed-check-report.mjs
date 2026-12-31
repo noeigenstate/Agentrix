@@ -11,6 +11,9 @@ const UNKNOWN = '未知';
 export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-same': '团队（开发席位同总指挥模型）', 'team-wide': '团队（4 个开发席位）',
   'multi-claude': 'Claude 自带多代理', 'multi-codex': 'Codex 自带多代理', 'multi-agy': 'Antigravity 自带多代理' };
 const SUBAGENT = 'orchestrator-subagent';
+// The computer counts as busy when programs outside the run took this share of its whole processor on average while the task was
+// worked on; on a quiet computer they take about 0.03.
+const BUSY = 0.15;
 
 export const known = value => typeof value === 'number' && Number.isFinite(value);
 
@@ -31,18 +34,27 @@ export function resourceRow(resources) {
   const sum = (sample, field) => total(Object.entries(sample.groups).filter(([name]) => name !== 'driver').map(([, group]) => group[field]));
   const inWork = resources.samples.filter(sample => work && sample.t > work.from && sample.t <= work.to).map(sample => sum(sample, 'cpu')).filter(known);
   const largest = field => resources.samples.reduce((most, sample) => Math.max(most, sum(sample, field) ?? 0), 0);
+  const others = resources.samples.filter(sample => work && sample.t > work.from && sample.t <= work.to).map(sample => {
+    const all = sample.system?.cpu, own = total(Object.values(sample.groups).map(group => group.cpu));
+    return known(all) && known(own) ? Math.max(0, all / 100 - own / 100 / resources.cores) : null;
+  }).filter(known);
   return { cores: inWork.length ? inWork.reduce((all, value) => all + value, 0) / inWork.length / 100 : null, memMB: largest('memMB'), processes: largest('n'),
-    seen: resources.seen.total, exitMs: resources.afterQuit.exitMs, left: resources.afterQuit.checks.at(-1)?.left.length ?? null };
+    seen: resources.seen.total, exitMs: resources.afterQuit.exitMs, left: resources.afterQuit.checks.at(-1)?.left.length ?? null,
+    others: others.length ? others.reduce((all, value) => all + value, 0) / others.length : null };
 }
+
+// How many strict tests the run missed (bench/lib/strict.cjs): null for a task without them, unknown counts when not graded.
+const strictRow = strict => strict === null ? null : { missed: strict?.missed?.length ?? null, total: strict?.tests?.length ?? null };
 
 // One run as the tables use it, from bench/run.cjs's results.json; a field the run never reached stays null.
 export function runRow(results, dir = null) {
   const usage = results.usage, runs = usage?.runs ?? [];
   const parts = usage ? [usage.orchestrator ?? {}, ...runs] : [];
   const tests = value => ({ passed: known(value?.passed) ? value.passed : null, failed: known(value?.failed) ? value.failed : null });
-  return { task: String(results.task), mode: results.mode, status: results.status ?? 'error', error: results.error ?? null, dir, app: results.app ?? null,
+  return { task: String(results.task), mode: results.mode, status: results.status ?? 'error', error: results.error ?? null, dir, app: results.app ?? null, side: results.side ?? null,
     startedAt: known(results.startedAt) ? results.startedAt : null, elapsedMs: known(results.elapsedMs) ? results.elapsedMs : null,
-    visible: tests(results.npmTest), hidden: tests(results.grade), turns: known(usage?.orchestrator?.turns) ? usage.orchestrator.turns : null,
+    visible: tests(results.npmTest), hidden: tests(results.grade), strict: strictRow(results.strict),
+    turns: known(usage?.orchestrator?.turns) ? usage.orchestrator.turns : null,
     roleRuns: usage ? runs.filter(run => run.seat !== SUBAGENT).map(run => ({ seat: run.seat, model: run.model ?? null })) : null,
     subagents: runs.filter(run => run.seat === SUBAGENT).map(run => ({ seat: run.seat, model: run.model ?? null })),
     input: total(parts.map(part => part.inputTokens)), output: total(parts.map(part => part.outputTokens)), team: results.team ?? null,
@@ -57,8 +69,8 @@ const readResources = dir => { const file = dir && path.join(dir, 'resources.jso
 // A run listed in a batch: its results.json, or an error row when bench/run.cjs gave no results.
 function entryRow(entry, base) {
   const dir = entry.dir ? path.resolve(base, entry.dir) : null, file = dir && path.join(dir, 'results.json');
-  if (file && isFile(file)) return runRow({ app: entry.app, ...readJson(file) }, dir);
-  return runRow({ app: entry.app, task: entry.task, mode: entry.mode, status: 'error', error: entry.error ?? '结果目录里没有 results.json' }, dir);
+  if (file && isFile(file)) return runRow({ app: entry.app, side: entry.side, ...readJson(file) }, dir);
+  return runRow({ app: entry.app, side: entry.side, task: entry.task, mode: entry.mode, status: 'error', error: entry.error ?? '结果目录里没有 results.json' }, dir);
 }
 
 // The runs of a target folder. A folder of run folders gives every finished run in it except dry runs, which send no prompt.
@@ -66,7 +78,7 @@ export function readGroup(target, { root, label = null } = {}) {
   const batchFile = path.join(target, 'batch.json');
   if (isFile(batchFile)) {
     const batch = readJson(batchFile);
-    return { label: label ?? batch.label ?? path.basename(target), runs: batch.runs.map(entry => entryRow(entry, root ?? target)) };
+    return { label: label ?? batch.label ?? path.basename(target), sides: batch.sides ?? null, runs: batch.runs.map(entry => entryRow(entry, root ?? target)) };
   }
   if (isFile(path.join(target, 'results.json'))) return { label: label ?? path.basename(target), runs: [runRow(readJson(path.join(target, 'results.json')), target)] };
   const runs = fs.readdirSync(target, { withFileTypes: true }).filter(item => item.isDirectory())
@@ -76,27 +88,36 @@ export function readGroup(target, { root, label = null } = {}) {
   return { label: label ?? path.basename(target), runs };
 }
 
-// Several targets as one group, for a summary of old and new runs together.
+// The two builds of a comparison (batch.json's sides); a batch of one build has none.
+export const sidesText = sides => sides ? Object.entries(sides).map(([side, program]) => side + ' ' + programText(program)).join('；') : '没有分 A、B 两个软件';
+
+// Several targets as one group, for a summary of old and new runs together. Runs stay on sides A and B only when every target
+// compared the same two builds; otherwise A would hold different ones.
 export function readGroups(targets, options = {}) {
   const groups = targets.map(target => readGroup(target, options));
-  return { label: options.label ?? groups.map(group => group.label).join(' + '), runs: groups.flatMap(group => group.runs) };
+  const sides = new Set(groups.map(group => sidesText(group.sides))).size === 1 ? groups[0].sides ?? null : null, runs = groups.flatMap(group => group.runs);
+  return { label: options.label ?? groups.map(group => group.label).join(' + '), sides, runs: sides ? runs : runs.map(run => ({ ...run, side: null })) };
 }
 
 const MODE_ORDER = ['solo', 'team', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
 
-// The runs of each task and mode, tasks in id order, solo, team then team-same, each mode's runs numbered in the order they started.
+const started = run => run.startedAt ?? Infinity;
+const inOrder = runs => [...runs].sort((a, b) => started(a) - started(b));
+
+// The runs of each task, mode and side, tasks in id order, solo, team then team-same, each mode's runs numbered in the order they started.
 export function byTaskAndMode(runs) {
   const keyed = new Map();
   for (const run of runs) {
-    const key = run.task + ' ' + run.mode;
-    if (!keyed.has(key)) keyed.set(key, { task: run.task, mode: run.mode, runs: [] });
+    const key = [run.task, run.mode, run.side ?? ''].join(' ');
+    if (!keyed.has(key)) keyed.set(key, { task: run.task, mode: run.mode, side: run.side ?? null, runs: [] });
     keyed.get(key).runs.push(run);
   }
-  const started = run => run.startedAt ?? Infinity;
-  return [...keyed.values()].map(group => ({ ...group, runs: [...group.runs].sort((a, b) => started(a) - started(b)) }))
-    .sort((a, b) => a.task.localeCompare(b.task, 'en', { numeric: true }) || MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode));
+  return [...keyed.values()].map(group => ({ ...group, runs: inOrder(group.runs) }))
+    .sort((a, b) => a.task.localeCompare(b.task, 'en', { numeric: true }) || MODE_ORDER.indexOf(a.mode) - MODE_ORDER.indexOf(b.mode)
+      || (a.side ?? '').localeCompare(b.side ?? ''));
 }
 
+const modeName = ({ mode, side }) => (MODE_NAMES[mode] ?? mode) + (side ? '（软件 ' + side + '）' : '');
 const seconds = ms => known(ms) ? String(Math.round(ms / 1000)) : '—';
 const number = value => known(value) ? String(Math.round(value * 10) / 10) : UNKNOWN;
 const tokens = value => known(value) ? String(Math.round(value)) : UNREAD;
@@ -123,23 +144,28 @@ const RESOURCES = [['CPU 平均（核）', 'cores', 100], ['内存最高（MB）
 const inUnit = (value, name, scale) => known(value) ? String(name === 'exitMs' ? Math.round(value * scale) / 10 : Math.round(value * scale) / scale) : UNREAD;
 const resourceCells = read => RESOURCES.map(([, name, scale]) => inUnit(read(name), name, scale));
 
-const runCells = (run, index) => [run.task, MODE_NAMES[run.mode] ?? run.mode, String(index + 1), run.status, seconds(run.elapsedMs),
+const strictCell = strict => strict ? known(strict.missed) ? number(strict.missed) + ' / ' + number(strict.total) : UNREAD : '这题没有';
+const isBusy = run => run.resources?.others >= BUSY;
+const busyCell = run => known(run.resources?.others) ? (isBusy(run) ? '忙' : '不忙') + '（其他程序占 ' + Math.round(run.resources.others * 100) + '%）' : UNREAD;
+
+const runCells = (run, index) => [run.task, modeName(run), String(index + 1), run.status, seconds(run.elapsedMs),
   tests(run.visible), tests(run.hidden), number(run.turns), roleCell(run), tokens(run.input), tokens(run.output),
-  ...resourceCells(name => run.resources?.[name])];
+  ...resourceCells(name => run.resources?.[name]), strictCell(run.strict), busyCell(run)];
 
 // Medians over the runs that have the value; the time only over finished runs, since a timeout or error has none.
-function medianCells({ task, mode, runs }) {
+function medianCells({ task, mode, side, runs }) {
   const of = read => median(runs.map(read));
   const done = runs.filter(run => run.status === 'done');
-  return [task, MODE_NAMES[mode] ?? mode, '中位数', done.length + '/' + runs.length + ' 完成', seconds(median(done.map(run => run.elapsedMs))),
+  const strict = runs.some(run => run.strict) ? { missed: of(run => run.strict?.missed), total: of(run => run.strict?.total) } : null;
+  return [task, modeName({ mode, side }), '中位数', done.length + '/' + runs.length + ' 完成', seconds(median(done.map(run => run.elapsedMs))),
     number(of(run => run.visible.passed)) + ' / ' + number(of(run => run.visible.failed)),
     number(of(run => run.hidden.passed)) + ' / ' + number(of(run => run.hidden.failed)), number(of(run => run.turns)),
     number(of(run => run.roleRuns?.length ?? null)), tokens(of(run => run.input)), tokens(of(run => run.output)),
-    ...resourceCells(name => of(run => run.resources?.[name]))];
+    ...resourceCells(name => of(run => run.resources?.[name])), strictCell(strict), runs.filter(isBusy).length + '/' + runs.length + ' 忙'];
 }
 
 const SUMMARY_HEAD = ['题号', '模式', '第几次', '状态', '用时（秒）', '可见测试 过/失败', '隐藏测试 过/失败', '总指挥轮数',
-  '角色运行（次数：席位 模型 ×次）', '输入 token', '输出 token', ...RESOURCES.map(([head]) => head)];
+  '角色运行（次数：席位 模型 ×次）', '输入 token', '输出 token', ...RESOURCES.map(([head]) => head), '更严验收 漏/总', '电脑忙不忙'];
 
 const seatText = item => item.seat + ' ' + (item.model ?? '默认模型') + '（' + [item.effort ?? '默认强度', item.fast ? '快速' : null].filter(Boolean).join('，') + '）';
 
@@ -174,15 +200,18 @@ function programLines(runs) {
   return times.size > 1 ? ['- 注意：这些运行测的不是同一个软件，数字不能直接放在一起比', ...lines] : lines;
 }
 
-export function summaryMarkdown({ label, runs }) {
+export function summaryMarkdown({ label, runs, sides = null }) {
   const lines = byTaskAndMode(runs).flatMap(group => [...group.runs.map((run, index) => row(runCells(run, index))),
     ...group.runs.length > 1 ? [row(medianCells(group))] : []]);
-  const errors = runs.filter(run => run.error).map(run => '- 题 ' + run.task + ' ' + (MODE_NAMES[run.mode] ?? run.mode) + '：' + run.error);
+  const errors = runs.filter(run => run.error).map(run => '- 题 ' + run.task + ' ' + modeName(run) + '：' + run.error);
+  const [a, b] = ['A', 'B'].map(side => ({ label: side, runs: runs.filter(run => run.side === side) }));
   return [
     '# 团队模式与单兵模式用时对比', '',
     '标签：' + (label ?? '无') + ' · 共 ' + runs.length + ' 次运行 · 每次运行的记录是 bench/run.cjs 写的 results.json', '',
-    '## 测的软件', '', ...programLines(runs), '',
-    '## 团队（来自结果里的 team）', '', ...leadLine(runs), ...teamLines(runs).length ? teamLines(runs) : ['- 结果里没有团队信息'], '',
+    '## 测的软件', '', ...sides ? [a, b].map(({ label: side, runs: own }) => '- ' + side + '：' + programText(sides[side]) + '（' + own.length + ' 次运行）')
+      : programLines(runs), '',
+    ...sides ? ['## 两个软件的对比', '', ...rangeTable(a, b), '', ...RANGE_NOTES, ''] : [],
+    '## 团队（来自结果里的 team）', '', ...leadLine(runs), ...sides ? [a, b].flatMap(teamsOf) : teamsText(runs), '',
     ...table(SUMMARY_HEAD, lines), '',
     ...errors.length ? ['## 出错原因', '', ...errors, ''] : [],
     '## 说明', '',
@@ -190,15 +219,65 @@ export function summaryMarkdown({ label, runs }) {
     '- 可见测试是做题方项目里的 `npm test`；隐藏测试在结束后才复制进项目运行。',
     '- 输入 token 不含缓存读取；总指挥、它的子代理和每次角色运行合计，任一部分没有记录就写“' + UNREAD + '”，不估算。',
     '- 资源来自结果目录里的 resources.json，算 Agentrix 和它启动的所有进程，不含测试脚本；CPU 是做题期间的平均，1 表示占满一个核心。',
-    '- 没有这份资源记录的运行（例如以前的）写“' + UNREAD + '”。', '',
+    '- 没有这份资源记录的运行（例如以前的）写“' + UNREAD + '”。',
+    '- 更严验收：题目有 strict/ 时每个成品评 3 次，同一条至少 2 次不过才算漏；没有评成或以前没评的写“' + UNREAD + '”。',
+    '- 电脑忙：做题期间其他程序平均占了整台电脑处理器的 ' + BUSY * 100 + '% 以上，这次的用时可能偏长。', '',
   ].join('\n');
 }
 
 const change = (before, after) => known(before) && known(after) && before > 0 ? (after >= before ? '+' : '') + Math.round((after - before) / before * 100) + '%' : '—';
 const allHidden = run => known(run.hidden.passed) && run.hidden.passed > 0 && run.hidden.failed === 0;
 
+// What the two sides are compared on, and which runs count: time and tokens need a finished run, misses a graded one. `most` is the
+// number of hidden tests seen in the task's runs: a project that does not load reports one failure, but misses them all.
+const METRICS = [
+  { name: '用时（秒）', of: run => run.elapsedMs, text: seconds, counts: ['done'], time: true },
+  { name: '新输入 token', of: run => run.input, text: tokens, counts: ['done'] },
+  { name: '输出 token', of: run => run.output, text: tokens, counts: ['done'] },
+  { name: '隐藏测试漏几条', of: ({ hidden }, most) => hidden.passed === 0 && known(hidden.failed) ? most : hidden.failed, text: number, counts: ['done', 'timeout'] },
+  { name: '更严验收漏几条', of: run => run.strict?.missed ?? null, text: number, counts: ['done', 'timeout'], strict: true },
+];
+const RANGE_NOTES = ['- 每格按运行先后列出每一次；新输入 token 不含缓存读取。用时和 token 只算完成的运行，漏的条数也算超时的，出错的都不算；读不到的写“' + UNREAD + '”。',
+  '- 两边从最低到最高的范围有重叠，就写“没有可测出的差别”；某一边不到 2 次能用的数字，写“次数不够，看不出”。',
+  '- 两边其实一样时，范围也可能碰巧不重叠：每边 2 次约有三分之一的机会，3 次约 10%，4 次约 3%。次数少时不要只凭一行下结论。'];
+
+function rangeOf(runs, metric, most) {
+  const values = runs.filter(run => metric.counts.includes(run.status)).map(run => metric.of(run, most)).filter(known);
+  const each = runs.map(run => {
+    const value = metric.of(run, most), marks = [metric.counts.includes(run.status) ? null : run.status + '，不算', metric.time && isBusy(run) ? '电脑忙' : null].filter(Boolean);
+    return (known(value) ? metric.text(value) : UNREAD) + (marks.length ? '（' + marks.join('，') + '）' : '');
+  });
+  return { each: each.join('、') || '—', count: values.length, median: median(values), low: Math.min(...values), high: Math.max(...values) };
+}
+
+function rangeVerdict(a, b, { text }, name) {
+  if (Math.min(a.count, b.count) < 2) return '次数不够，看不出';
+  if (a.low <= b.high && b.low <= a.high) return '没有可测出的差别';
+  const share = change(a.median, b.median);
+  return name + (b.median > a.median ? ' 更高' : ' 更低') + '（' + text(a.median) + ' → ' + text(b.median) + (share === '—' ? '' : '，' + share) + '）';
+}
+
+// Two sides, task × mode × what is compared: each run's number, the median with the lowest and highest, and whether they differ.
+function rangeTable(a, b) {
+  const lines = byTaskAndMode([...a.runs, ...b.runs].map(run => ({ ...run, side: null }))).flatMap(({ task, mode, runs }) => {
+    const most = Math.max(...runs.map(({ hidden }) => hidden.passed + hidden.failed));
+    const [mine, other] = [a, b].map(side => inOrder(side.runs.filter(run => run.task === task && run.mode === mode)));
+    return METRICS.filter(metric => !metric.strict || runs.some(run => run.strict)).map(metric => {
+      const ranges = [mine, other].map(list => rangeOf(list, metric, most));
+      const cells = ranges.flatMap(({ each, count, median: middle, low, high }) => [each, count ? metric.text(middle) + '（' + metric.text(low) + '–' + metric.text(high) + '）' : '—']);
+      return row([task, modeName({ mode }), metric.name, ...cells, rangeVerdict(...ranges, metric, b.label)]);
+    });
+  });
+  return table(['题号', '模式', '比什么', ...[a, b].flatMap(({ label }) => [label + ' 每次', label + ' 中位数（最低–最高）']), '结论'], lines);
+}
+
+const teamsText = runs => teamLines(runs).length ? teamLines(runs) : ['- 结果里没有团队信息'];
+const teamsOf = group => [group.label + ' 的团队：', ...teamsText(group.runs)];
+
 // Two groups side by side, task × mode: median times and their change, how many runs passed every hidden test, median role runs and output.
 export function compareTable(a, b) {
+  const mixed = [a, b].find(group => group.sides);
+  if (mixed) throw new Error(mixed.label + ' 里已经有 A、B 两个软件，对比写在它自己的 summary.md 里');
   const index = group => new Map(byTaskAndMode(group.runs).map(item => [item.task + ' ' + item.mode, item]));
   const before = index(a), after = index(b);
   const keys = byTaskAndMode([...a.runs, ...b.runs]).map(item => item.task + ' ' + item.mode);
@@ -213,7 +292,7 @@ export function compareTable(a, b) {
     return row([task, MODE_NAMES[mode] ?? mode, seconds(time(x)), seconds(time(y)), change(time(x), time(y)), passed(x), passed(y),
       roles(x), roles(y), output(x), output(y)]);
   });
-  const teams = group => [group.label + ' 的团队：', ...teamLines(group.runs).length ? teamLines(group.runs) : ['- 结果里没有团队信息']];
   const software = ['测的软件：', ...programLines([...a.runs, ...b.runs])];
-  return ['对比：' + a.label + ' → ' + b.label, '', ...software, '', ...teams(a), '', ...teams(b), '', ...table(head, lines), ''].join('\n');
+  return ['对比：' + a.label + ' → ' + b.label, '', ...software, '', ...teamsOf(a), '', ...teamsOf(b), '', ...table(head, lines), '',
+    ...rangeTable(a, b), '', ...RANGE_NOTES, ''].join('\n');
 }

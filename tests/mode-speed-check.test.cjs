@@ -261,3 +261,101 @@ test('the summary has the resource columns, 未取到 for a run without resource
   write(path.join(dir, 'a', 'results.json'), oldResult('01', 'solo', 1, { team: { ...TEAM, lead: { ...TEAM.lead, effort: 'high' } } }));
   has(report.summaryMarkdown(report.readGroup(dir)), ['- 注意：总指挥两边不完全相同。']);
 });
+
+const APPS = { A: { version: '1.0.0', path: 'a.exe', packaged: true }, B: { version: '2.0.0', path: 'b.exe', packaged: true } };
+const strictOf = missed => ({ tests: ['一', '二', '三', '四'], missed: ['一', '二', '三', '四'].slice(0, missed) });
+const spent = (elapsedMs, inputTokens, outputTokens, extra = {}) => ({ elapsedMs, strict: strictOf(0),
+  usage: { orchestrator: { turns: 1, inputTokens, outputTokens }, runs: [] }, ...extra });
+
+// A finished batch of two builds: `runs` holds [side, results.json extras] in the order they ran.
+function twoBuilds(dir, runs) {
+  write(path.join(dir, 'batch.json'), { format: 'mode-speed-batch', label: '两版', app: APPS.A, sides: APPS, runs: runs.map(([side, extra], index) => {
+    write(path.join(dir, 'r' + index, 'results.json'), oldResult('10', 'team', index + 1, extra));
+    return { task: '10', mode: 'team', side, app: APPS[side], round: 1, dir: path.join(dir, 'r' + index) };
+  }) });
+  return dir;
+}
+
+test('--compare-app alternates the two builds next to each other, A B then B A, twice unless --repeat says otherwise', () => {
+  const opts = cli.options(['01', '--mode', 'team', '--app', 'a.exe', '--compare-app', 'b.exe']);
+  assert.deepEqual([opts.app, opts.compareApp, opts.repeat], [path.resolve('a.exe'), path.resolve('b.exe'), 2]);
+  assert.equal(cli.options(['01', '--compare-app', 'b.exe', '--repeat', '3']).repeat, 3);
+  assert.deepEqual(cli.schedule({ tasks: ['01'], modes: ['solo', 'team'], repeat: 2, sides: ['A', 'B'] }).map(item => item.mode + item.side + item.round),
+    ['soloA1', 'soloB1', 'teamA1', 'teamB1', 'teamB2', 'teamA2', 'soloB2', 'soloA2']);
+});
+
+test('a two-build batch gives each run its own build, goes on after a stop with what it measured, and refuses another build', async t => {
+  const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch'), exe = {};
+  for (const [side, version] of [['A', '1.0.0'], ['B', '2.0.0'], ['C', '3.0.0']]) {
+    write(path.join(dir, side, 'packed', 'package.json'), { version });
+    write(exe[side] = path.join(dir, side, 'Agentrix.exe'), '');
+    await require('@electron/asar').createPackage(path.join(dir, side, 'packed'), path.join(dir, side, 'resources', 'app.asar'));
+  }
+  write(path.join(dir, '01', 'prompt.md'), '题目');
+  write(runner, `const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2), run = path.join(${JSON.stringify(dir)}, 'run-' + Math.random());
+fs.mkdirSync(run);
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task: args[0], mode: args[1], status: 'done', exe: args[args.indexOf('--app') + 1] }));
+console.log('[' + args[1] + '] 做题目录 w，结果目录 ' + run);`);
+  const batch = (...args) => cli.runBatch(cli.options(['01', '--mode', 'team', '--tasks', dir, '--out', out, ...args]), { runner });
+  const record = () => JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  const { summary } = await batch('--app', exe.A, '--compare-app', exe.B);
+  const { runs } = record(), result = run => JSON.parse(fs.readFileSync(path.join(run.dir, 'results.json'), 'utf8'));
+  assert.deepEqual(runs.map(run => [run.side, run.app.version, result(run).exe]),
+    [['A', '1.0.0', exe.A], ['B', '2.0.0', exe.B], ['B', '2.0.0', exe.B], ['A', '1.0.0', exe.A]]);
+  has(summary, ['- A：Agentrix 1.0.0，安装包 ' + exe.A + '（2 次运行）', '- B：Agentrix 2.0.0', '## 两个软件的对比']);
+  assert.ok(!summary.includes('不是同一个软件'));
+  // Ended midway: the third run was cut off, the fourth never started.
+  write(path.join(out, 'batch.json'), { ...record(), runs: runs.slice(0, 3) });
+  write(path.join(runs[2].dir, 'results.json'), { ...result(runs[2]), status: 'running' });
+  assert.equal(report.readGroup(out, { root: cli.ROOT }).runs.length, 3);
+  await batch('--app', exe.A, '--compare-app', exe.B, '--resume');
+  assert.deepEqual(record().runs.map(run => run.side + run.round), ['A1', 'B1', 'B2', 'A2']);
+  assert.deepEqual(record().runs.slice(0, 2).map(run => run.dir), runs.slice(0, 2).map(run => run.dir));
+  await assert.rejects(batch('--app', exe.A, '--compare-app', exe.C, '--resume'), /续跑要用上次的软件/);
+  await assert.rejects(batch('--app', exe.A, '--resume'), /续跑要用上次的软件/);
+});
+
+test('two builds: every number, median, lowest and highest, and a difference only when the ranges do not overlap', t => {
+  const dir = twoBuilds(folder(t), [
+    ['A', spent(100000, 1000, 300, { strict: strictOf(2) })], ['B', spent(110000, 500, 200)],
+    ['B', spent(130000, 600, 300, { grade: { passed: 0, failed: 1 } })], ['A', spent(120000, 1200, 340, { strict: strictOf(3) })],
+    ['A', spent(null, 9, 9, { status: 'timeout', strict: { error: '参考答案没有全过' } })]]);
+  const { summary } = cli.summarize({ summarize: [dir], out: path.join(dir, 'again') });
+  assert.equal(summary, report.summaryMarkdown(report.readGroup(dir)), 'summing up a comparison again keeps its sides');
+  has(summary, ['| 题号 | 模式 | 比什么 | A 每次 | A 中位数（最低–最高） | B 每次 | B 中位数（最低–最高） | 结论 |',
+    '| 10 | 团队 | 用时（秒） | 100、120、未取到（timeout，不算） | 110（100–120） | 110、130 | 120（110–130） | 没有可测出的差别 |',
+    '| 10 | 团队 | 新输入 token | 1000、1200、9（timeout，不算） | 1100（1000–1200） | 500、600 | 550（500–600） | B 更低（1100 → 550，-50%） |',
+    '| 300、340、9（timeout，不算） | 320（300–340） | 200、300 | 250（200–300） | 没有可测出的差别 |',
+    '| 隐藏测试漏几条 | 0、0、0 | 0（0–0） | 0、12 | 6（0–12） | 没有可测出的差别 |',
+    '| 更严验收漏几条 | 2、3、未取到 | 2.5（2–3） | 0、0 | 0（0–0） | B 更低（2.5 → 0，-100%） |',
+    '| 10 | 团队（软件 A） | 中位数 | 2/3 完成 | 110 |', '| 10 | 团队（软件 B） | 中位数 | 2/2 完成 | 120 |']);
+  assert.throws(() => report.compareTable(report.readGroup(dir), report.readGroup(dir)), /里已经有 A、B 两个软件/);
+});
+
+test('one run a side says nothing about a difference, and two folders of earlier runs are compared by range too', t => {
+  const dir = folder(t), old = path.join(dir, 'old'), now = path.join(dir, 'now');
+  const add = (group, name, elapsedMs, extra) => write(path.join(group, name, 'results.json'), oldResult('01', 'solo', elapsedMs, { elapsedMs, ...extra }));
+  add(old, 'a', 100000);
+  add(now, 'a', 50000);
+  const compare = () => report.compareTable(report.readGroup(old), report.readGroup(now));
+  has(compare(), ['| 用时（秒） | 100 | 100（100–100） | 50 | 50（50–50） | 次数不够，看不出 |', '| 更严验收漏几条 | 未取到 | — | 未取到 | — | 次数不够，看不出 |']);
+  add(old, 'b', 90000);
+  add(now, 'b', 60000);
+  has(compare(), ['| 用时（秒） | 90、100 | 95（90–100） | 50、60 | 55（50–60） | now 更低（95 → 55，-42%） |']);
+  for (const [group, names] of [[old, ['a', 'b']], [now, ['a', 'b']]]) for (const name of names) add(group, name, 1000, { strict: null });
+  assert.ok(!compare().includes('更严验收漏几条'), 'a task without strict tests has no such line');
+});
+
+test('a run during which other programs took much of the processor is marked busy; a sample without a reading does not count', t => {
+  const dir = folder(t), at = (time, all, own) => ({ t: time, system: { cpu: all }, groups: { main: { n: 1, cpu: own, memMB: 1 }, driver: { n: 1, cpu: 10, memMB: 1 } } });
+  const samples = { busy: [at(5, 60, 70), at(6, null, 70)], quiet: [at(5, 60, 490), at(6, 90, null), at(50, 99, 0)] };
+  for (const [index, name] of Object.keys(samples).entries()) {
+    write(path.join(dir, name, 'results.json'), oldResult('01', 'solo', index + 1, { strict: index ? null : strictOf(1) }));
+    write(path.join(dir, name, 'resources.json'), { cores: 10, samples: samples[name], phases: [{ name: 'work', from: 0, to: 10 }], seen: { total: 1 },
+      afterQuit: { exitMs: 1, checks: [] } });
+  }
+  const group = report.readGroup(dir);
+  has(report.summaryMarkdown(group), ['| 更严验收 漏/总 | 电脑忙不忙 |', '| 1 / 4 | 忙（其他程序占 52%） |', '| 这题没有 | 不忙（其他程序占 ']);
+  has(report.compareTable(group, group), ['| 用时（秒） | 100（电脑忙）、100 |']);
+});

@@ -5,13 +5,18 @@ const { workerOf } = require('../features/cli-adapters/workers.cjs');
 const { createRoomPending, hasSegment, messageIdPattern, OFFLINE_TTL, pendingDelivery, token, validTargets } = require('./room-pending.cjs');
 const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
 const { replicaOfSeat, formatSeatReplica } = require('../features/routing/seat-rules.mjs');
-const { seatOf, roomSeatName, ownerText, fitMessage, inboxRoom, SERVER_ROOM } = require('./room-launch.cjs');
+const { seatOf, roomSeatName, ownerText, fitMessage, inboxRoom, SERVER_ROOM, RESUME_GONE } = require('./room-launch.cjs');
 
 const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
 const switched = '这里已经换成新的对话，消息没有发出。';
 const RESUMING = '角色正在结束并继续，请稍后重试。';
 const SEAT_TAKEN = '这个角色正在做另一项任务，没能接着上次的对话。';
-const RESUME_GONE = '上一段对话已无法继续，请重新 @ 该角色。';
+const NEVER_BEGAN = '它还没有开始做，没有可以接着的对话，所以没有结束它。可以先结束这次任务，再让总指挥重新派一次。';
+const SCOPE_HELD = '{who}正在改同样的文件，没能让它接着做。请等那项任务结束后再试。';
+const FILES_TAKEN = '{who}正在改同样的文件。';
+// The run is over and its work did not go on. Only the words of an error reach the window: the stuck dialog knows this one by them (StuckDialog.tsx).
+const ENDED_ONLY = '这次任务已经结束，但没有接着做：{reason}';
+const OUTCOME_LIMIT = 64;
 const RUN_ENDED = '接收这条消息的任务已经结束，消息没有送到，请再发一次。';
 const RUN_LOST = '找不到接收这条消息的任务，它可能已经结束。请重新 @ 角色再发。';
 const NO_LEAD = '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。';
@@ -233,8 +238,9 @@ function createRoomDelivery(deps) {
   const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
   return async function deliver(room, target, prior, text, messageId, images, batch = {}) {
     // The run the owner had stopped to go on with: its own conversation is resumed, beside the other copies at work, or nothing is.
+    // Such a message never waits: whoever has the seat when its wait ends is at another task.
     const strictResume = batch.stopped;
-    const wait = reason => ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
+    const wait = reason => strictResume ? fail(target, reason, prior.id) : ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
     if (!room.conductor) return batch.item ? null : wait(conductorOff);
     if (!prior && target.runId) return fail(target, RUN_LOST);
     const seat = prior ? seatIn(room, prior.seat) : target.seat, refusal = seatRefusal(room, seat);
@@ -258,18 +264,15 @@ function createRoomDelivery(deps) {
       if (running) return await joinRun(deps, room, prior, target, message, batch, upload);
       if (upload) {
         const uploaded = await upload();
-        if (uploaded?.status === 'offline') {
-          const reason = OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线';
-          return strictResume ? fail(target, reason, prior?.id) : wait(reason);
-        }
+        if (uploaded?.status === 'offline') return wait(OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线');
         if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', prior?.id);
         message.imageIds = uploaded.imageIds;
       }
       const previous = prior?.session ? prior : null, { ended } = batch;
-      // A message whose run ended under it goes on in that run's own conversation, with no more access than the run had.
+      // A message whose run ended under it goes on in that run's own conversation, with no more access than the run had, and a stopped run with just that.
       if (ended && !previous) return fail(target, RESUME_GONE, prior?.id);
-      const request = { ...message, ...(ended && { sameAccess: true }),
-        readOnly: strictResume || role.access !== 'all' || !!ended && prior.readOnly === true, previous, includeBackground: !!prior && !previous,
+      const request = { ...message, ...((ended || strictResume) && { sameAccess: true }),
+        readOnly: strictResume ? prior.readOnly === true : role.access !== 'all' || !!ended && prior.readOnly === true, previous, includeBackground: !!prior && !previous,
         ...(strictResume && { stopped: strictResume }) };
       const begin = async options => {
         if (batch.item && !await batch.claim({ preparing: true })) return null;
@@ -278,20 +281,18 @@ function createRoomDelivery(deps) {
       const first = await begin(request);
       if (!first) return null;
       let result = first;
-      if (first.resumeUnavailable && ended) return fail(target, RESUME_GONE, prior.id);
-      if (first.resumeUnavailable && previous && !strictResume) {
+      if (first.resumeUnavailable && (ended || strictResume)) return fail(target, RESUME_GONE, prior.id);
+      if (first.resumeUnavailable && previous) {
         result = await begin({ ...request, previous: null, includeBackground: true });
         if (!result) return null;
       }
-      if (result.offline) {
-        const reason = OFFLINE_WORDS[result.offline] ?? '角色离线';
-        return strictResume ? fail(target, reason, prior?.id) : wait(reason);
-      }
+      if (result.offline) return wait(OFFLINE_WORDS[result.offline] ?? '角色离线');
       // A resume continues its own conversation only: a message for it never lands in another task of the seat.
       // So does one whose run ended under it, or for a copy the owner chose, which ended meanwhile, unless the run at work goes on with that very conversation.
       const other = (target.runId || ended) && result.busyRun?.id !== prior.id && conversationOf(result.busyRun ?? prior) !== conversationOf(prior);
       if (result.busyRun && (strictResume || other)) return fail(target, SEAT_TAKEN, prior?.id);
       if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch, upload);
+      if (result.blockedBy && strictResume) return failed(target, translate(FILES_TAKEN, { who: result.blockedBy.name }), prior.id);
       if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
       // The server may have started the role before its channel went: the message is not called unsent.
       if (result.status === 'unknown') return { target, runId: null, status: 'unknown', reason: translate(result.reason) };
@@ -300,10 +301,10 @@ function createRoomDelivery(deps) {
       // A start held until the computer has room has the message in its brief: settled like any start, never kept as waiting mail.
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
         ...(result.status === 'waiting' && { reason: translate(result.reason) }),
-        ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
+        ...(role.access === 'scoped' && !strictResume && { accessNote: 'scope_required' }) };
     } catch (error) {
       if (error?.conductorOff) return batch.item ? null : wait(conductorOff);
-      if (error?.offline && !running && !strictResume) return wait(OFFLINE_WORDS[error.offline] ?? '角色离线');
+      if (error?.offline && !running) return wait(OFFLINE_WORDS[error.offline] ?? '角色离线');
       return fail(target, /[\u4e00-\u9fff]/.test(error?.message) ? error.message : '角色未能收到消息。', error?.failedRunId ?? prior?.id);
     }
   };
@@ -326,7 +327,7 @@ function memberOf(room, role) {
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true, checkTarget, sent = () => false,
   saved = async () => undefined, latest, settled, recovered, revoke = () => {},
   authorize = () => true, awaitStart = () => true, awaitEnd = () => false, completeTargets = () => {}, previewImage = src => src, now = Date.now,
-  pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, saveFile, roomClosed,
+  pendingDirectory, scheduleTimer, report, blockedWriter = () => null, carryOnScope = async () => null, uploadRemoteImages = null, saveFile, roomClosed,
   translate = defaultTranslate }) {
   // By role, the queue of the copy that is being stopped and continued.
   const resuming = new Map(), sending = new Map(), sendingIds = new Map();
@@ -343,6 +344,16 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   function heldBack(room, target, run) {
     const key = resuming.get(roleKeyOf(room, target, run));
     return !!key && (!(run && active(run)) || key === queueOf(room, target, run));
+  }
+  // What became of the work of each run the owner ended to let it carry on, for the lead's notice of that end (dispatch-intake.cjs): a promise of
+  // { runId } of the run that goes on with it, null where none does, or of nothing while the run is not known to have ended.
+  const outcomes = new Map();
+  function noteOutcome(runId) {
+    const outcome = Promise.withResolvers();
+    outcomes.delete(runId);
+    outcomes.set(runId, outcome.promise);
+    if (outcomes.size > OUTCOME_LIMIT) outcomes.delete(outcomes.keys().next().value);
+    return outcome.resolve;
   }
   // The control each owner message went into a run's inbox as: the run's later word names the control only.
   const controls = new Map();
@@ -579,37 +590,41 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     if (!prior?.cwd || !role?.agent || !active(prior) || role.id === room.leadSeat || !current(room)) throw new Error(changed);
     const othersIn = at => roleRuns(at, role.id).filter(run => run.id !== runId && active(run));
     const taken = others => others.some(run => conversationOf(run) === conversationOf(prior));
-    // Beside another copy the stopped run alone goes on: an earlier conversation of the role may be that copy's task.
-    const resumable = (at, run) => [run, ...(othersIn(at).length ? []
-      : roleRuns(at, role.id).filter(run => run.id !== runId && !active(run) && run.startedAt <= prior.startedAt))].filter(run => run.agent === role.agent);
     const roleKey = keyOf(room, role.id), key = queueOf(room, null, prior), others = othersIn(room);
     const starting = sending.has(roleKey) && !others.some(run => queueOf(room, null, run) === roleKey);
     if (resuming.has(roleKey) || sending.has(key) || starting) throw new Error(RESUMING);
-    // What already rules the resume out is said before anything is stopped. A run alone may still tell its conversation as it ends.
+    // What already rules the resume out is said before anything is stopped. An earlier conversation of the role is another task.
     if (!room.conductor) throw new Error(conductorOff);
     if (role.presence?.state === 'offline') throw new Error(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
     if (taken(others)) throw new Error(SEAT_TAKEN);
-    if (!resumable(room, prior).some(run => run.session || run === prior && !others.length)) throw new Error(nothing);
+    if (!prior.session || prior.agent !== role.agent) throw new Error(prior.state === 'starting' ? NEVER_BEGAN : nothing);
     resuming.set(roleKey, key);
+    let settle, outcome = null;
     try {
+      const { allow, reason, blockedBy } = await carryOnScope(room, role, prior) ?? {};
+      if (reason || blockedBy) throw new Error(reason ?? translate(SCOPE_HELD, { who: blockedBy.name }));
+      settle = noteOutcome(runId);
       const receipt = await stop(terminalId, `dispatch:${runId}`).catch(() => null);
       if (receipt?.status === 'rejected') throw new Error(unconfirmed);
       const end = await confirmStop(prior, () => current(room), room);
       if (!end) throw new Error(unconfirmed);
-      const latest = await getScope(projectId, terminalId), beside = othersIn(latest);
+      outcome = { runId: null };
+      const latest = await getScope(projectId, terminalId);
       if (!current(room)) throw new Error(changed);
-      if (taken(beside)) throw new Error(SEAT_TAKEN);
+      if (taken(othersIn(latest))) throw new Error(SEAT_TAKEN);
       const startedSession = end.started?.session ?? (typeof end.startedSession === 'string' && end.startedSession.length <= 160 ? end.startedSession : null);
-      const previous = resumable(latest, { ...prior, session: startedSession ?? prior.session }).find(run => run.session);
-      if (!previous) throw new Error(nothing);
+      const previous = { ...prior, session: startedSession ?? prior.session, state: 'stopped' };
       const text = translate('你上次的任务「{title}」卡住了，已经结束。请接着上次的对话把它做完。', { title: prior.title });
       const resume = (room, target, _prior, text, messageId, images, batch) =>
-        deliver(room, target, { ...previous, state: 'stopped' }, text, messageId, images, { ...batch, stopped: { id: runId, seat: prior.seat } });
-      // Beside another copy the message names the run: sent again, it must not reach that copy.
-      const targets = [beside.length ? { runId } : { seat: role.id }];
-      const result = await submit({ projectId, terminalId }, randomUUID(), { text, images: [], targets }, latest, resume);
-      if (result.deliveries[0].status !== 'resumed') throw new Error(result.deliveries[0].reason || '没能让它接着做');
-    } finally { resuming.delete(roleKey); }
+        deliver(room, target, previous, text, messageId, images, { ...batch, stopped: { id: runId, seat: prior.seat, ...(allow && { allow }) } });
+      // The message names the run: sent again, it must not reach another task of the role.
+      const { deliveries: [next] } = await submit({ projectId, terminalId }, randomUUID(), { text, images: [], targets: [{ runId }] }, latest, resume);
+      if (next.status !== 'resumed') throw new Error(next.reason || '角色启动失败。');
+      outcome = { runId: next.runId };
+    } catch (error) {
+      if (!outcome) throw error;
+      throw new Error(translate(ENDED_ONLY, { reason: translate(error.message) }), { cause: error });
+    } finally { resuming.delete(roleKey); settle?.(outcome); }
   }
 
   return {
@@ -636,7 +651,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const room = await getScope(projectId, terminalId);
       return pending.lose({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status, reason: translate(reason) });
     },
-    stopAndResume, hasPending: pending.has, hasWaitingMail: pending.hasWaiting, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
+    stopAndResume, carryOnOf: runId => outcomes.get(runId), hasPending: pending.has, hasWaitingMail: pending.hasWaiting, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
     forgetTerminal(terminalId) {
       cancelQueued(terminalId);
       return pending.forgetTerminal(terminalId);
@@ -648,4 +663,4 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   };
 }
 
-module.exports = { createRoomSend, submitRemote, seatRefusal, RUN_ENDED, RUN_LOST, NO_LEAD };
+module.exports = { createRoomSend, submitRemote, seatRefusal, ENDED_ONLY, RUN_ENDED, RUN_LOST, NO_LEAD };

@@ -37,6 +37,7 @@ import { loadViewsAhead, readyView } from './shared/ready-view';
 import { SettingsDialog } from './features/settings/SettingsDialog';
 import { useNativeValue } from './features/native-session/native-store.ts';
 import { followShown, openRequests, questionsShown, showQuestions } from './features/owner-questions/question-list.ts';
+import { keepPlaces } from './features/owner-questions/keep-places.ts';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
 import type { EditorGuard } from './features/files/FilePreview';
 const FilePreview = readyView(() => import('./features/files/FilePreview'), module => module.FilePreview, { place: 'page', close: view => view.onClose() });
@@ -50,6 +51,10 @@ const VIEWS_DELAY = 1000;
 const NO_SWITCH = <ProjectSwitchHud target={null} />;
 
 const NO_QUESTIONS: readonly OwnerQuestion[] = [];
+// Beside the list of questions, an open project has less room for its conversation and the activity pane than a 1024px window leaves them without the list
+// (workspace.css): the pane gives way until the list closes.
+const CROWDED = '(max-width: 1479px)';
+const followWidth = (listener: () => void) => { window.addEventListener('resize', listener); return () => window.removeEventListener('resize', listener); };
 // The title bar's way to the list of questions, with how many wait: it alone hears of a session's requests, so they draw nothing else of the window.
 export function QuestionsButton({ questions }: { questions: readonly OwnerQuestion[] }) {
   const shown = useSyncExternalStore(followShown, questionsShown, questionsShown);
@@ -194,6 +199,9 @@ export function App() {
   const listed = useRef<Workspace['projects'] | null>(null);
   if (listShown && workspace) listed.current = workspace.projects;
   const listProjects = listed.current;
+  const crowded = useSyncExternalStore(followWidth, () => listShown && matchMedia(CROWDED).matches);
+  // Told before the window is drawn anew with the list or without it.
+  useEffect(() => followShown(keepPlaces), []);
   const revealProject = useCallback(async (id: string) => {
     await showProjectLocation(id, await perform(api.revealProject(id)));
   }, [perform, showProjectLocation]);
@@ -379,7 +387,7 @@ export function App() {
   const inFront = useSyncExternalStore(followFront, isInFront);
   const seesRound = !!focus && inFront && !popup && previewFile?.projectId !== focus.id && roundToSee(focus);
   useEffect(() => { if (seesRound && focusedId) void perform(api.acknowledge(focusedId)); }, [seesRound, focusedId, focus?.unread, focus?.lastCompletedAt, perform]);
-  const expanded = !!focusedId, updateReady = updates?.status === 'ready', paneToggle = !!focus && !previewFile;
+  const expanded = !!focusedId, updateReady = updates?.status === 'ready', paneToggle = !!focus && !previewFile && !crowded;
   const searchShown = !expanded && (searchOpen || !!query);
   // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.
   const bareTitlebar = isMac && fullScreen && !searchShown;
@@ -454,7 +462,7 @@ export function App() {
   </div>;
 
   const autoHideTitlebar = fullScreen && !isMac && workspace.autoHideTitlebar;
-  return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
+  return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''} ${listShown ? 'has-questions' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
     {titlebar}
     <div className="workspace-layout">
@@ -479,7 +487,7 @@ export function App() {
                 return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
                   hidden={hidden} focused={focused}
                   // Only the expanded card has the pane, which shows what is installed: the others are not drawn for either.
-                  activityOpen={focused && settings.activityPane} installations={focused ? agents : undefined}
+                  activityOpen={focused && settings.activityPane && !crowded} installations={focused ? agents : undefined}
                   // Another project is expanded: this card's conversation and clocks rest until it shows again (a card a search hides keeps them).
                   paused={Boolean(focusedId && focusedId !== project.id)}
                   roleNotice={cardNotice?.projectId === project.id ? cardNotice : undefined}

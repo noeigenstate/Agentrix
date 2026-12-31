@@ -1,6 +1,5 @@
 // Grades finished benchmark projects again with a task's stricter acceptance, bench/tasks/<id>/strict/acceptance.test.js.
-// The rules are fixed before any project is graded: every project is graded RUNS times, each time on a fresh copy; one test is one
-// requirement, missed when it does not pass in at least MISSED_AT of them. The reference answer has to pass every test first.
+// The rules are bench/lib/strict.cjs's, fixed before any project is graded; the reference answer has to pass every test first.
 // A project already graded by the same tests keeps its verdict, so a later batch is graded without touching the earlier ones.
 // Copies are graded one at a time, so no two share a port or the processor, under random numbers matched to their runs at the end.
 const crypto = require('node:crypto');
@@ -8,41 +7,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { loadTask, isDirectory } = require('./lib/task.cjs');
-const { copyTree } = require('./lib/project.cjs');
-const { grade } = require('./lib/grade.cjs');
+const { RUNS, MISSED_AT, readTap, hashTree, freezeStrict, gradeCopy, gradeReference, verdict } = require('./lib/strict.cjs');
 
-const RUNS = 3, MISSED_AT = 2;
-const RULES = { runs: RUNS, missedAt: MISSED_AT, requirement: '一条测试算一条要求', atOnce: 1 };
-// grade.cjs copies the tests in as <project>/hidden/.
-const COMMAND = 'node --test --test-reporter=tap hidden/acceptance.test.js';
 const GROUPS = { solo: '单兵', team173: '1.7.3 团队', teamBeta: '试验版团队', team174: '1.7.4 团队', team174r2: '1.7.4 第二版', team174rc: '1.7.4 发布候选' };
 const BATCHES = [{ folder: 'v173-solo-team', team: 'team173' }, { folder: 'v174b1-team', team: 'teamBeta' }, { folder: 'v174b2', team: 'team174' },
   { folder: 'v174b2r2', team: 'team174r2' }, { folder: 'v174b2r3', team: 'team174rc' }];
 
-const sha256 = data => crypto.createHash('sha256').update(data).digest('hex');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const saveJson = (file, value) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 };
-
-function hashFiles(dir) {
-  const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
-    .map(entry => path.join(entry.parentPath, entry.name)).sort();
-  return Object.fromEntries(files.map(file => [path.relative(dir, file).replaceAll('\\', '/'), sha256(fs.readFileSync(file))]));
-}
-const hashTree = dir => sha256(JSON.stringify(hashFiles(dir)));
-
-// The file's own tests in a TAP report, name to passed; a skipped or todo test did not pass. Subtests are indented and left out.
-function readTap(output) {
-  const tests = new Map();
-  for (const [, result, text] of output.matchAll(/^(ok|not ok) \d+ - (.*?)\r?$/gm)) {
-    const [name, directive] = text.split(/ # (?=SKIP|TODO)/), key = name.replace(/\\(.)/g, '$1');
-    if (tests.has(key)) throw new Error('两条测试同名，分不开：' + key);
-    tests.set(key, result === 'ok' && !directive);
-  }
-  return tests;
-}
 
 // Every run of the task the batches name, with the group its result belongs to.
 function finishedRuns(root, id) {
@@ -55,44 +30,13 @@ function finishedRuns(root, id) {
     }));
 }
 
-// Grades a fresh copy of `source` once; the copy's folder carries only `name`.
-async function gradeCopy({ task, strict, raw, work }, source, name) {
-  const copy = path.join(work, name), output = path.join(raw, name + '.txt');
-  fs.cpSync(source, copy, { recursive: true, filter: from => path.relative(source, from) !== '.git' });
-  try {
-    const { ms, timedOut } = await grade({ hidden: strict, grade: { command: COMMAND, timeoutSec: task.grade.timeoutSec } }, copy, output);
-    return { tests: readTap(fs.readFileSync(output, 'utf8')), ms, timedOut, output };
-  } finally { fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
-}
-
 // Freezes the task's strict tests, records their hashes, and grades the reference answer; throws unless it passes every test.
 async function prepare(root, out, work, id) {
   const task = loadTask(path.join(root, 'bench/tasks'), id), startedAt = new Date().toISOString();
-  const place = { task, strict: path.join(work, id + '-strict'), raw: path.join(out, 'raw', id + '-' + startedAt.replace(/\D/g, '')), work };
-  copyTree(path.join(task.dir, 'strict'), place.strict);
-  fs.mkdirSync(place.raw, { recursive: true });
-  const before = { task: id, startedAt, rules: RULES, command: COMMAND, timeoutSec: task.grade.timeoutSec, testFiles: hashFiles(place.strict) };
+  const place = freezeStrict(task, work, path.join(out, 'raw', id + '-' + startedAt.replace(/\D/g, '')));
+  const before = { task: id, startedAt, ...place.basis };
   saveJson(path.join(out, 'before', id + '.json'), before);
-  const reference = path.join(work, id + '-answer');
-  copyTree(task.starter, reference);
-  copyTree(task.solution, reference);
-  const { tests, timedOut, ms } = await gradeCopy(place, reference, 'reference');
-  const failed = [...tests].filter(([, passed]) => !passed).map(([name]) => name);
-  if (!tests.size || failed.length || timedOut) {
-    throw new Error(`题 ${id} 的参考答案没有全过，已停止，没有评任何成品${timedOut ? '（超时）' : ''}：\n${failed.join('\n') || '没有读到测试结果'}\n${place.raw}`);
-  }
-  return { ...place, before, names: [...tests.keys()], reference: { passed: tests.size, ms } };
-}
-
-// Three gradings of one project against the task's list of tests; a test that never reported did not pass.
-function verdict(names, runs) {
-  const failures = names.map(name => ({ name, failed: runs.filter(run => !run.tests.get(name)).length }));
-  return {
-    missed: failures.filter(({ failed }) => failed >= MISSED_AT).map(({ name }) => name),
-    unstable: failures.filter(({ failed }) => failed > 0 && failed < runs.length),
-    runs: runs.map(({ tests, ms, timedOut, output }) => ({ passed: names.filter(name => tests.get(name)).length,
-      notReported: names.filter(name => !tests.has(name)).length, ms, timedOut, output: path.basename(output) })),
-  };
+  return { ...place, before, ...await gradeReference(place) };
 }
 
 // The products of the task's last result, each with the folder of its raw output; none when other tests or rules graded them.

@@ -957,7 +957,7 @@ class AgentCalls {
   }
   observeDispatchActivity(call, receipt, alive) {
     if (call.done || call.reviewed || call.waitingFor || !receipt?.activity) return;
-    const { confirmedAt, turnEndedAt, processExitedAt, lastMessageAt, commandRunning, workerPid } = receipt.activity;
+    const { confirmedAt, turnEndedAt, processExitedAt, lastMessageAt, commandRunning, backgroundRunning, awaitingOwner, workerPid } = receipt.activity;
     const at = this.now(), workerAlive = this.workerAlive(workerPid);
     call.activityExitAt = workerAlive === false && call.activityPid === workerPid ? (call.activityExitAt ?? at) : null;
     call.activityPid = workerPid;
@@ -967,7 +967,7 @@ class AgentCalls {
       startedAt: afterWait(receipt.createdAt ?? call.startedAt), turnEndedAt: afterWait(turnEndedAt),
       processExitedAt: afterWait(processExitedAt ?? call.activityExitAt),
       lastMessageAt: call.awaiting || lastMessageAt == null ? null : Math.max(afterWait(lastMessageAt), call.silenceRestartedAt ?? 0),
-      commandRunning, workerAlive: alive === false ? false : workerAlive,
+      commandRunning, backgroundRunning, awaitingOwner, workerAlive: alive === false ? false : workerAlive,
       restartedAt: call.stuckRestartedAt, ended: !!receipt.ended || receipt.settled === true,
     }, at);
   }

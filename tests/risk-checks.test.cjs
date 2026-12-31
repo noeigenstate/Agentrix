@@ -16,6 +16,8 @@ const { createDispatchControl, requestControl } = require('../electron/features/
 const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { readRoleResultFile } = require('../integration/role-artifacts.cjs');
+const { openMemoryDb } = require('../electron/features/memory/db.cjs');
+const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
@@ -90,12 +92,12 @@ async function pane(t, readRoleReceipt) {
     await host.resumeRoleBatches(s, project);
   }
   await restart();
-  return { host, project, sent, shown, arms, restart, writeResult, saveState: value => write(file, value),
+  return { host, project, sent, shown, arms, restart, writeResult, resultFile, saveState: value => write(file, value),
     checkers: seats => { fresh = seats; }, get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
     begin: (source = 'system') => router.send('pane', s.nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'task' }, source),
     end(status = 'completed') { stream.publish('turn.completed', { status }); return sealing; },
-    async launch(name = 'build', wakeAlone = true, { brief = 'Check', readOnly = name === 'inspect' } = {}) {
-      return (await tools.start_role({ seat: name, title: 'Task', brief, readOnly, wakeAlone, ...(!readOnly && { allow: [randomUUID() + '.js'] }) })).id;
+    async launch(name = 'build', wakeAlone = true, { brief = 'Check', readOnly = name === 'inspect', title = 'Task', allow = [randomUUID() + '.js'] } = {}) {
+      return (await tools.start_role({ seat: name, title, brief, readOnly, wakeAlone, ...(!readOnly && { allow }) })).id;
     },
     finish(id, value, fields) {
       writeResult(id, value);
@@ -826,6 +828,88 @@ test('a refused reminder never silences the open changes after it, across a rest
     for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }
     assert.deepEqual([h.sent.filter(notice).length, h.sent.filter(notice).at(-1).includes(d), h.shown.length], [3, true, 2], between);
   }
+});
+
+// Three parts handed back with a risk, and what one check with this brief settles of them.
+const PARTS = { store: ['Store: atomic commit', ['src/store/**', 'test/store.test.js']], engine: ['Engine: dispatch', ['src/hub.js', 'src/delivery/**', 'test/engine.test.js']],
+  breaker: ['端点保护：状态机', ['src/delivery/breaker.js', 'test/breaker.test.js']] };
+async function parts(t) {
+  const h = await pane(t), ids = {};
+  await h.begin('owner');
+  for (const [i, [name, [title, allow]]] of Object.entries(PARTS).entries()) {
+    await h.finish(ids[name] = await h.launch(['build', 'other', 'second'][i], true, { title, allow }));
+  }
+  const open = () => Object.keys(ids).filter(name => !h.state().rounds.flatMap(round => round.risks).find(risk => risk.id === ids[name]).checkedBy);
+  return { h, ids, open, check: async brief => { await h.finish(await h.launch('inspect', true, { brief }), []); return open(); } };
+}
+
+test('a check settles only the changes its brief asks it to look at, and all of them when it does not say', async t => {
+  for (const [brief, left] of [
+    [ids => `Check run ${ids.store} for data loss. The engine is in src/hub.js.`, ['engine', 'breaker']],
+    [ids => `Check the login. Run ${ids.store} was already checked, skip it.`, ['store']],
+    ['Check only src/store/** and test/store.test.js. Do not review other files.', ['engine', 'breaker']],
+    ['只审 src/store/** 这次改动，不做全量重跑，不看仍在并行改写的 src/hub.js 与 src/delivery/**。只报阻断问题。', ['engine', 'breaker']],
+    ['Audit only src/hub.js, src/delivery/** (except breaker.js, already checked), src/intake/accept.js. Report blocking problems only.', ['store', 'breaker']],
+    ['Audit src/{hub,index}.js: hub order. src/store/file.js is mid-rewrite by a peer: do not review it.', ['store', 'breaker']],
+    ['Check only the Store part.', ['engine', 'breaker']],
+    ['只检查端点保护的状态切换。', ['store', 'engine']],
+    ['Check everything except src/store/**.', ['store']],
+    ['审查全部改动。引擎在 src/hub.js。', []],
+    ['Check the rewrite for lost data. Settings are read in src/hub.js.', []],
+    ['Check only src/http/** and docs/notes.md.', []],
+    ['Check that accept/runDue keep their order.', []],
+  ]) {
+    const { ids, check } = await parts(t);
+    assert.deepEqual(await check(typeof brief === 'string' ? brief : brief(ids)), left, String(brief));
+  }
+});
+
+test('checks side by side add up, one that repeats a part settles no other, and what none was asked about gets the one reminder', async t => {
+  const { h, ids, open, check } = await parts(t);
+  const store = await h.launch('inspect', true, { brief: 'Check only src/store/**.' }), again = await h.launch('inspect', true, { brief: `Check run ${ids.store} for crashes.` });
+  const breaker = await h.launch('inspect', true, { brief: '只检查端点保护的状态切换。' });
+  await h.finish(breaker, []);
+  assert.deepEqual(open(), ['store', 'engine']);
+  await h.finish(store, []); await h.finish(again, []);
+  // A second notice of the same check whose folder is gone does not widen what it was asked.
+  fs.rmSync(path.join(path.dirname(h.resultFile(again)), 'brief.md'));
+  await h.finish(again, []);
+  assert.deepEqual(open(), ['engine']);
+  await h.end();
+  assert.deepEqual(h.sent.filter(notice).map(text => Object.keys(ids).filter(name => text.includes(ids[name]))), [['engine']]);
+  await h.restart(); await h.begin();
+  assert.deepEqual(await check('Check'), []);
+  await h.end();
+  assert.deepEqual([h.sent.filter(notice).length, h.shown], [1, []]);
+});
+
+test('a check settles a change it was asked about that hands back later, and one from a record that kept no files', async t => {
+  const { h, ids, open, check } = await parts(t);
+  const late = await h.launch('build', true, { allow: ['src/http/**'] }), endedAt = h.host.now(), old = randomUUID();
+  const state = h.state();
+  state.rounds[0].risks.push({ id: old, endedAt: 1, sent: true });
+  h.saveState(state);
+  assert.deepEqual(await check('Check only src/http/**.'), ['store', 'engine', 'breaker']);
+  await h.finish(late, risks, { endedAt });
+  assert.deepEqual(h.state().rounds.flatMap(round => round.risks).filter(risk => risk.checkedBy).map(risk => risk.id), [old, late]);
+  await h.tools.waive_check({ runIds: Object.values(ids), reason: 'Covered' });
+  assert.deepEqual(open().length, 3);
+  await h.end();
+  assert.deepEqual(h.sent.filter(notice), []);
+});
+
+test('a check started with depends_on settles the runs of those tasks', async t => {
+  const { h, ids, open } = await parts(t), dir = path.join(h.project.path, '.agentrix');
+  fs.mkdirSync(dir);
+  const check = await h.launch('inspect', true, { brief: 'Check for lost data.' }), db = openMemoryDb(path.join(dir, 'memory.db'));
+  assert.equal(db.available, true, db.reason);
+  const writer = createMemoryWriter(db), run = (id, depends_on) => writer.createRun({ run_id: id, title: 'Task', brief_text: 'Task', seat: 'build', agent: 'claude', depends_on });
+  run(ids.store);
+  writer.finalizeRun({ run_id: ids.store, reason: 'exit', exit_code: 0, answer_text: 'Done', answer_source: 'finish-role' });
+  run(check, [ids.store]);
+  db.close();
+  await h.finish(check, []);
+  assert.deepEqual(open(), ['engine', 'breaker']);
 });
 
 test('a damaged round or named check of the record is skipped and the other changes are still reminded about', async t => {

@@ -59,12 +59,13 @@ test('native-panel-shimmer and reading-mark-claude animate only transform/opacit
   assert.deepEqual(motion.rule(':root[data-motion="system"] .reading-status.is-claude .reading-status-mark::before', reduce), { animation: 'none' });
 });
 
-test('settings hints fill their lines, a member’s tile is two lines high, and diagrams cap at max(70vh, 760px)', () => {
+test('settings hints fill their lines, the lead’s tile is two lines high and a member’s row one, and diagrams cap at max(70vh, 760px)', () => {
   const settings = readCss('src/features/settings/settings.css');
   assertRule(settings, '.setting-row small', { 'text-wrap': 'pretty' });
 
   const seats = readCss('src/features/agents/seats-dialog.css');
   assertRule(seats, '.seats-tile', { 'min-height': '56px' });
+  assertRule(seats, '.seats-team-grid .seats-tile', { 'min-height': '48px' });
   assertRule(seats, '.seats-tile-name > b', { 'white-space': 'nowrap' });
   assert.equal(seats.rule('.seats-team-card')['aspect-ratio'], undefined, 'a card is as high as its words');
 

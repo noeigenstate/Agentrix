@@ -29,7 +29,7 @@ const { startWorkerProcess } = require('./worker-process.cjs');
 const { startLocalProcess } = require('./owner-process.cjs');
 const { createProcessTracker, evaluateParkable } = require('./park-state.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
-const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750, STOP_RESULT_TIMEOUT_MS = 750, PARK_PROBE_TIMEOUT_MS = 2000;
+const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750, STOP_RESULT_TIMEOUT_MS = 750, PARK_PROBE_TIMEOUT_MS = 2000, ACTIVITY_MS = 2000;
 // The SDK kills a CLI that will not leave about 7 s after its query was closed.
 const CLI_EXIT_TIMEOUT_MS = 10000;
 const LIMIT_TERMINALS = new Set(['blocking_limit', 'rapid_refill_breaker', 'api_error']);
@@ -449,6 +449,50 @@ async function waitValue(task, milliseconds, timers = globalThis) {
     })]);
   } finally { timers.clearTimeout(timer); }
 }
+// What a role shows of its work for the stuck check (agents/member-stuck.cjs), in the fields every CLI's role reports: its process, its
+// turn, whether a command or only background work runs and when it last got on. Every message counts, thinking included, except the CLI's
+// own heartbeats for a running tool. Messages alone are told at most every ACTIVITY_MS. A turn the CLI had queued starts with its first
+// event, before the session begins it with the first whole reply.
+const COMMAND_TOOLS = new Set(['Bash', 'PowerShell']), HEARTBEATS = new Set(['tool_progress', 'keep_alive']);
+function createActivity(report, now) {
+  const commands = new Set();
+  let current = null, inTurn = null, told = {}, toldAt = -Infinity;
+  const tell = evidence => { toldAt = now(); told = { ...told, ...evidence }; report(evidence); };
+  const startsTurn = message => !message.parent_tool_use_id && !message.isSidechain && (['assistant', 'stream_event'].includes(message.type)
+    || message.type === 'system' && ['init', 'thinking_tokens'].includes(message.subtype));
+  const turnStarted = () => {
+    if (inTurn) return;
+    const at = now();
+    inTurn = true;
+    tell({ confirmedAt: at, turnStartedAt: at, lastMessageAt: at, commandRunning: commands.size > 0 });
+  };
+  return {
+    process(cli) {
+      current = cli;
+      tell({ workerPid: cli.pid, processExitedAt: null, turnEndedAt: null, lastMessageAt: now() });
+      void cli.ended.then(() => { if (current === cli) tell({ processExitedAt: now() }); });
+    },
+    turnStarted,
+    turnEnded(turnOutcome, backgroundRunning) {
+      const at = now();
+      inTurn = false;
+      commands.clear();
+      tell({ turnEndedAt: at, turnOutcome, lastMessageAt: at, commandRunning: false, backgroundRunning });
+    },
+    message(event, backgroundRunning) {
+      const { type, isReplay, message } = event;
+      if (isReplay === true || HEARTBEATS.has(type)) return;
+      if (inTurn === false && startsTurn(event)) turnStarted();
+      for (const block of Array.isArray(message?.content) ? message.content : []) {
+        if (type === 'assistant' && block?.type === 'tool_use' && COMMAND_TOOLS.has(block.name)) commands.add(block.id);
+        else if (block?.type === 'tool_result') commands.delete(block.tool_use_id);
+      }
+      const commandRunning = commands.size > 0, changed = commandRunning !== told.commandRunning || backgroundRunning !== told.backgroundRunning;
+      if (changed || now() - toldAt >= ACTIVITY_MS) tell({ lastMessageAt: now(), commandRunning, backgroundRunning });
+    },
+  };
+}
+
 function createClaudeSession(spec, emit, dependencies) {
   // `executableVersion(file)`: what the check that resolved this computer's CLI read of its version (executable.cjs checkedVersion).
   const { loadSdk, resolveExecutable, executableVersion = checkedVersion, credentials, usage, now = Date.now, timers = globalThis, audit, runCommand = runShell,
@@ -576,6 +620,8 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
+  // The helper of an SSH project's role runs on its server, where no stuck check asks.
+  const activity = spec.owner === 'dispatch' && spec.kind !== 'ssh' ? createActivity(evidence => publish('worker.activity', evidence), now) : null;
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); tellUltracode(); };
   const requests = createRequests({ publish, isActive: () => turnId !== null || !!shellAbort, state: next => { if (!closed && !stopping) setState(next); }, clean,
     translate: dependencies.translate });
@@ -873,7 +919,7 @@ function createClaudeSession(spec, emit, dependencies) {
     rates.nativeBegin(now());
     clearUsageTimer(); lastUsageAt = -Infinity;
     rateUsage = { ...rateUsage, round: null };
-    publish('turn.started', { origin, clientMessageId }); setState('running');
+    publish('turn.started', { origin, clientMessageId }); activity?.turnStarted(); setState('running');
     tellConsumed();
   }
   function endTurn(outcome) {
@@ -881,6 +927,7 @@ function createClaudeSession(spec, emit, dependencies) {
     else clearUsageTimer();
     clearRetry();
     publish('turn.completed', outcome);
+    activity?.turnEnded(outcome.status, active?.background.size > 0);
     rates.nativeEnd(); turnId = null; turnInputId = null; stream.turn(null);
   }
   function beginReply(run, message) {
@@ -1234,6 +1281,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         observeBackground(run, message);
         run.process.observeStream(message);
+        activity?.message(message, run.background.size > 0);
         if (!run.initialized) {
           if (['assistant', 'result'].includes(message.type)) throw billingIdentityError(null, { messageType: message.type });
           // Startup status/auth/rate-limit notices carry no execution or billing evidence.
@@ -1638,7 +1686,7 @@ function createClaudeSession(spec, emit, dependencies) {
   function spawnOf(run) {
     if (remote) return options => remoteProcess(run, options);
     const startCli = spec.owner === 'dispatch' ? startWorkerProcess : startLocalProcess;
-    return options => { cli = startCli(options, run.stderr.push); return cli.process; };
+    return options => { cli = startCli(options, run.stderr.push); activity?.process(cli); return cli.process; };
   }
   // One CLI process on the server. What it writes to stderr is kept for a failed start's reason, as a local process's is.
   function remoteProcess(run, options) {

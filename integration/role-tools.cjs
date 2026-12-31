@@ -826,8 +826,19 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const memory = openMemory(cwd, { env, readOnly: true, waitForLock: false });
     try {
       const result = memory.reader?.leadRoleResult({ id, leadId: channel.id });
-      return result?.state === 'ended' ? { ...result, outcome: roleOutcome(result) } : result?.state === 'running' ? result : null;
+      const trail = result?.state && memory.leadTrail?.(id);
+      return result?.state === 'ended' ? { ...result, outcome: roleOutcome(result), ...trail } : result?.state === 'running' ? { ...result, ...trail } : null;
     } finally { memory.close?.(); }
+  }
+  // What a run of this conversation did while it has not handed back. A server's helper holds no records, and unreadable ones say nothing.
+  function trailOf(run, result) {
+    if (ssh || !cwd || result?.source === 'finish-role' || run.end && run.reason === 'exit') return {};
+    let memory;
+    try {
+      memory = openMemory(cwd, { env, readOnly: true, waitForLock: false });
+      return memory.leadTrail?.(run.id) ?? {};
+    } catch { return {}; }
+    finally { memory?.close?.(); }
   }
   const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();
   function recordResultRead(id, { found, source, answer }) {
@@ -1284,7 +1295,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await resultRegistry?.save([run]);
         const source = result.answerSource ?? result.source ?? 'answer-file';
         recordResultRead(id, { found: true, source, answer: result.answer });
-        return handedBack(status, result);
+        return { ...handedBack(status, result), ...trailOf(run, result) };
       }
       if (run.end) {
         const stored = storedResult(id);
@@ -1303,7 +1314,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         }
       }
       recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running' });
-      return { ...status, answer: null, ...helperDiagnostics(run) };
+      return { ...status, answer: null, ...trailOf(run), ...helperDiagnostics(run) };
     },
     async stop_role({ id }) {
       if (localLead) await loadRuns();

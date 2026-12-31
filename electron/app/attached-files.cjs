@@ -10,6 +10,10 @@ const { createAttachmentPruner } = require('./images.cjs');
 const LIMIT = 100 * 1024 * 1024, CHUNK = 256 * 1024, MONTH = 30 * 24 * 3600 * 1000;
 // What a saved file's name begins with: enough to tell whether a text names it, however its path is quoted there.
 const STAMP = /\d{4}-\d\d-\d\dT[\d-]{12}Z-[0-9a-f]{8}/;
+// The head of the note a message ends with, one line of JSON under it for each file (src/shared/message-files.ts).
+const NOTE = '[Attached files. Open each one at its path.]';
+// How long a send waits to hear whether a file is there: a network folder that is offline may take a minute to answer.
+const LOOK_MS = 2000;
 const UNREADABLE = '无法读取这个文件。', CHANGED = '源文件已变化，请重试。';
 
 function cutTo(text, bytes) {
@@ -23,6 +27,25 @@ function safeName(name) {
   return `${cutTo(stem, 100)}${cutTo(ext, 20)}`.replace(/[. ]+$/, '') || 'file';
 }
 function assertSize(size) { if (size > LIMIT) throw new Error('文件太大（超过 100 MB），请压缩后再附加。'); }
+
+// The files a message names, without the folders: one may be a drive that is away while the folder it shows in is there.
+function filesNamed(text) {
+  if (typeof text !== 'string') return [];
+  const gap = text.lastIndexOf(`\n\n${NOTE}`), at = gap < 0 ? 0 : gap + 2;
+  if (!text.startsWith(NOTE, at)) return [];
+  const [rest, ...lines] = text.slice(at + NOTE.length).split('\n- ');
+  if (rest) return [];
+  try { return lines.map(line => JSON.parse(line)).filter(file => typeof file?.name === 'string' && typeof file.path === 'string' && !file.folder); }
+  catch { return []; }
+}
+const isMissing = file => fs.promises.lstat(file).then(() => false, error => error.code === 'ENOENT');
+// Missing from a folder that can be read. Looked for again after the folder was, which may have been offline the first time.
+async function isGone(file) {
+  if (!await isMissing(file)) return false;
+  try { await (await fs.promises.opendir(path.dirname(file))).close(); } catch { return false; }
+  return isMissing(file);
+}
+const goneInTime = file => Promise.race([isGone(file), new Promise(done => { setTimeout(done, LOOK_MS, false).unref(); })]);
 
 async function upload(remote, { name, size, read }, { signal, progress }) {
   const ask = (op, data, limits) => remote.request(op, data, { timeoutMessage: '文件上传超时，请重试。', ...limits });
@@ -58,8 +81,8 @@ async function uploadLocal(remote, file, name, run) {
 }
 
 // profile: the app's data folder. waiting: the words of the messages no CLI has taken yet.
-function createAttachedFiles({ profile, findProject, remoteFor, waiting = () => '', send }) {
-  const folder = path.join(profile, 'attachments', 'files'), running = new Map();
+function createAttachedFiles({ profile, findProject, remoteFor, waiting = () => '', send, translate = text => text }) {
+  const folder = path.join(profile, 'attachments', 'files'), running = new Map(), looks = new Map();
   let swept = Promise.resolve();
   // The text of the records in a folder. One that is damaged, or gone since the folder was listed (a message being written again), ends the look: nothing is deleted then.
   async function recordsIn(directory, isRecord) {
@@ -116,6 +139,19 @@ function createAttachedFiles({ profile, findProject, remoteFor, waiting = () => 
     try { for (const name of fs.readdirSync(folder)) if (stamps.has(STAMP.exec(name)?.[0])) fs.utimesSync(path.join(folder, name), now, now); }
     catch (error) { if (error.code !== 'ENOENT') console.error('Attached files:', error); }
   }
+  async function refuseGone(files) {
+    const gone = await Promise.all(files.map(file => goneInTime(file.path))), names = files.filter((_, at) => gone[at]).map(file => file.name);
+    if (names.length) throw new Error(translate('找不到附加的文件：{names}。消息没有发出，请移除或重新附加后再发。', { names: names.join(translate('、')) }));
+  }
+  // Sends a message once its files are found there. The next one of the terminal waits for that look, so it never overtakes this one; without any, it goes at once.
+  function sendLooked(terminalId, text, go) {
+    const named = filesNamed(text), files = named.length && findProject(terminalId).kind !== 'ssh' ? named : [], before = looks.get(terminalId);
+    if (!files.length && !before) return go();
+    const look = Promise.resolve(before).then(() => refuseGone(files)), answer = look.then(go);
+    const done = look.catch(() => {}).then(() => { if (looks.get(terminalId) === done) looks.delete(terminalId); });
+    looks.set(terminalId, done);
+    return answer;
+  }
   return {
     // Settles once the look through the older files, if one runs, has ended.
     swept: () => swept,
@@ -124,11 +160,19 @@ function createAttachedFiles({ profile, findProject, remoteFor, waiting = () => 
       touchNamed(message.text);
       return remember(spec, message, source);
     },
+    // Wraps the native sessions: a message is looked at once, as the owner sends it. One that is held or queued then goes out by another way.
+    hearSends(sessions) {
+      const { register } = sessions, looked = send => (terminalId, session, id, text, ...rest) =>
+        sendLooked(terminalId, text, () => send(terminalId, session, id, text, ...rest));
+      return Object.assign(sessions, {
+        register: (handle, listen) => register.call(sessions, (channel, fn) => handle(channel, channel === 'native:send' ? looked(fn) : fn), listen),
+      });
+    },
     // Wraps roomHost.send: a message to members goes past the sessions.
-    hearRoom: sendToRoom => (projectId, terminalId, payload) => {
+    hearRoom: sendToRoom => (projectId, terminalId, payload) => sendLooked(terminalId, payload?.text, () => {
       touchNamed(payload?.text);
       return sendToRoom(projectId, terminalId, payload);
-    },
+    }),
     register(handle) {
       // id: the page's own word for this one, for its progress and its cancel.
       handle('agent:attachFile', async (terminalId, id, file, pasted) => {

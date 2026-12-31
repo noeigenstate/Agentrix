@@ -38,7 +38,7 @@ import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, requestImages, roomMessages, runningStep, sentMessages, shellRound, type NativePending, type Recipients,
   type SentMessage } from './native-entries.ts';
-import { composerAction, shownCommands, type ListLine } from './native-composer.ts';
+import { composerAction, isWholeCommand, shownCommands, type ListLine } from './native-composer.ts';
 import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
@@ -485,7 +485,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const listed = useNativeCommands(terminalId, sessionId, open && text.startsWith('/'), model.session?.state);
   const commands: readonly ListLine[] = useMemo(() => shownCommands(listed.filter(command => !isRoutingCommand(command.name)), !!nativeBridge()?.openHistory),
     [listed, currentLanguage()]);
-  const palette = useCommandPalette({ id: terminalId, commands, draft: text, blocked: !open, recalled: recall.recalled, showEmpty: false, menu: actions.menu,
+  const palette = useCommandPalette({ id: terminalId, commands, draft: text, blocked: !open, recalled: recall.recalled, showEmpty: false,
+    whole: isCommandDraft(text) && isWholeCommand(text, kind, listed), menu: actions.menu,
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
   const settle = () => { setWalked(null); palette.dismiss(false); recall.forget(); actions.forget(); };
@@ -495,7 +496,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const edit = (value: string) => { own(); write({ text: value }); settle(); }, typed = (value: string) => { own(); type(value); settle(); };
   // The draft as it was before the marks main has not answered for yet.
   const unmarked = useRef<Draft | null>(null);
-  const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || isCommandDraft(text), edit, onError: setError, targets,
+  const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || isCommandDraft(text), recalled: recall.recalled, edit, onError: setError, targets,
     onTargets: mark, reveal: () => toBottom(),
     holdTargets: () => {
       own();

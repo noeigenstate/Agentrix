@@ -163,6 +163,7 @@
     "tests/state.test.cjs",
     "tests/system-load-place.test.cjs",
     "tests/system-proxy.test.cjs",
+    "tests/team-table.test.cjs",
     "tests/team-window-faults.test.cjs",
     "tests/team-window-newcomer.test.cjs",
     "tests/terminal-cleanup.test.cjs",
@@ -664,7 +665,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "f7c59be4af86011d4e2af64bc62c2a1d4458fe2b136351e2e17ad23537330f11",
+      "digest": "78b1e4ce80f4d4934ed487e15b8e8e80b3128096281641f9f0f23ab5337c2209",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -678,7 +679,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "627961d64a71eb5644e0c05374386058186f95c5fe057ba181d9466db1fb5ce8",
+      "digest": "75a90ce5127710d0aba50c9a40b65211d3f765bd0d6b191e4c20d4d4be507160",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -694,7 +695,7 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "17ec78c06ce0750d32b1fe1997aa9d91c38c1917504bb80a49fc0cfc6fd1d9b0"
+      "digest": "fe878f1f36c398ac51af18b404b33e2be942faad1961b7d3b400841caf34d813"
     },
     "electron/features/memory/write.cjs": {
       "targets": [

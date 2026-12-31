@@ -93,7 +93,7 @@ test('the window’s head asks once in place, stops on 停止 alone, and says th
   assert.deepEqual([calls, ui.focused.at(-1)], [[], '取消'], 'nothing is sent yet, and Enter pressed again does not stop it');
   let kept = 0;
   ui.all().find(node => node.props.className === 'member-window-stop').props.onKeyDown({ key: 'Escape', preventDefault() {}, stopPropagation() { kept++; } }); ui.draw();
-  assert.deepEqual([kept, ui.state.closed, !!ui.button('取消'), ui.focused.at(-1)], [1, 0, false, '停止：任务 a'], 'Esc takes back the question, not the window');
+  assert.deepEqual([kept, ui.state.closed, !!ui.button('取消'), ui.focused.at(-1)], [1, 0, false, '停止'], 'Esc takes back the question, not the window');
   await ui.press(ui.button('停止：任务 a')); await ui.press(ui.button('停止'));
   assert.deepEqual(calls, [['t1', 'dispatch:a']]);
   assert.deepEqual([ui.button('停止：任务 a').props['aria-disabled'], ui.note('member-window-stop-note')], [true, ['正在停止']]);

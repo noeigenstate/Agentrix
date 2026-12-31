@@ -25,9 +25,9 @@
   .seats-batch-hint { order: 9; flex-basis: 100%; }
   .seats-batch-select > [data-batch-models] { margin-inline-start: auto; }
 }
-/* Lies over the whole tile, its checkbox in the icon's place. */
+/* Lies over the whole row, its checkbox in the icon's place. */
 .seats-batch-cover { position: absolute; inset: 0; z-index: 2; border-radius: var(--radius-control); cursor: pointer; user-select: none; }
-.seats-dialog .seats-batch-cover > input { position: absolute; top: 10px; inset-inline-start: 14px; }
+.seats-dialog .seats-batch-cover > input { position: absolute; top: calc(50% - 8px); inset-inline-start: 14px; }
 .seats-batch-cover:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-dialog .seats-batch-cover > input:focus-visible { outline: none; }
 .seats-team-slot:has(> .seats-batch-cover) .seats-role-icon { visibility: hidden; }

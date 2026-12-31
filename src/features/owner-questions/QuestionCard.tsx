@@ -1,4 +1,4 @@
-// One question of the list: who asks, where and when, then a question's words with a field for the answer, or a session's request with its own choices.
+// One question of the list: who asks and when, then a question's words with a field for the answer, or a session's request with its own choices.
 import { memo, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -15,14 +15,16 @@ import { AgentMark, Markdown, openLinkInPopup, openReplyLink } from '../reading/
 import { leadName } from '../reading/user-speaker.ts';
 import type { QuestionItem } from './question-list.ts';
 
-export type Place = { projectId: string; project: string; agent: AgentProvider | null; model: string | null };
+export type Place = { agent: AgentProvider | null; model: string | null };
 export type CardProps = Place & {
   item: QuestionItem; leaving: boolean;
+  // The id of the project's heading it stands under, if it has one: the card is read with it.
+  under?: string;
   // The list is on screen: only then does a card's time move on.
   live: boolean;
   // Drawn again in another language.
   language: string;
-  onShow(item: QuestionItem, projectId: string): void;
+  onShow(item: QuestionItem): void;
 };
 
 function Ago({ at, live }: { at: number; live: boolean }) {
@@ -89,14 +91,15 @@ export function Answer({ question, who, projectId, showIt }: { question: OwnerQu
   </div>;
 }
 
-export const QuestionCard = memo(function QuestionCard({ item, leaving, projectId, project, agent, model, live, onShow }: CardProps) {
-  const { question, open } = item, head = useId();
+export const QuestionCard = memo(function QuestionCard({ item, leaving, under, agent, model, live, onShow }: CardProps) {
+  const { question, open, projectId } = item, head = useId();
   const { name, detail, mark } = useAsker(projectId, open?.agent ?? agent, model, question?.speaker);
-  const showIt = <button type="button" className="text-button" onClick={() => onShow(item, projectId)}>{t('在对话中查看')}</button>;
-  return <article className={`owner-question${item.written ? ' is-written' : ''}${leaving ? ' is-leaving' : ''}`} data-question={item.key} tabIndex={-1} aria-labelledby={head} inert={leaving}>
+  const showIt = <button type="button" className="text-button" onClick={() => onShow(item)}>{t('在对话中查看')}</button>;
+  return <article className={`owner-question${item.written ? ' is-written' : ''}${leaving ? ' is-leaving' : ''}`} data-question={item.key} tabIndex={-1}
+    aria-labelledby={under ? `${under} ${head}` : head} inert={leaving}>
     <header className="owner-question-head">
       <span className={`owner-question-mark is-${question?.speaker?.agent ?? open?.agent ?? agent}`} aria-hidden="true">{mark}</span>
-      <div id={head}><h3>{name}{detail && <small>{detail}</small>}</h3><p><span>{project}</span><Ago at={item.at} live={live} /></p></div>
+      <div id={head}><h4>{name}{detail && <small>{detail}</small>}</h4><Ago at={item.at} live={live} /></div>
     </header>
     {question ? <Answer question={question} who={name} projectId={projectId} showIt={showIt} />
       : <><NativeRequestCard request={open!.request} terminalId={open!.terminalId} sessionId={open!.sessionId} projectId={projectId} /><div className="owner-question-actions">{showIt}</div></>}

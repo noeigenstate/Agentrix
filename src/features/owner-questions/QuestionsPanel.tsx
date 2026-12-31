@@ -1,6 +1,6 @@
-// The list of everything that waits for the owner's answer, at the right over the page. Not modal: the page stays in use, and the list stays open while the
+// The list of everything that waits for the owner's answer, a column at the right of the page. Not modal: the page stays in use, and the list stays open while the
 // owner goes from one question to the next. Closed it is hidden and not taken down, so the words in its fields stay where they are, a secret one too.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { X } from '@phosphor-icons/react';
 import type { OwnerQuestion, Project } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -10,16 +10,16 @@ import { revealDecision } from '../../shared/owner-mention.ts';
 import { useNativeValue } from '../native-session/native-store.ts';
 import { setActiveTerminal } from '../terminal/active-terminal';
 import { QuestionCard, type Place } from './QuestionCard';
-import { followShown, nextRows, openRequests, questionItems, questionsShown, rowAfter, showQuestions, type QuestionItem, type Row } from './question-list.ts';
+import { followShown, groupOf, nextRows, openRequests, questionItems, questionsShown, rowAfter, showQuestions, type QuestionItem, type Row } from './question-list.ts';
 import './owner-questions.css';
 
 // The fade of a card that leaves (owner-questions.css), and where the panel is as wide as the window, over the conversation it would show.
 const LEAVE_MS = 160, FULL_WIDTH = '(max-width: 700px)';
 
-function useRows(items: readonly QuestionItem[]) {
-  const [state, setState] = useState(() => ({ items, rows: nextRows([], items) }));
-  const rows = useMemo(() => state.items === items ? state.rows : nextRows(state.rows, items), [state, items]);
-  if (state.items !== items) setState({ items, rows });
+function useRows(items: readonly QuestionItem[], shown: boolean) {
+  const [state, setState] = useState(() => ({ items, shown, rows: nextRows([], items) })), same = state.items === items && state.shown === shown;
+  const rows = useMemo(() => same ? state.rows : nextRows(state.rows, items, state.shown && shown), [state, items, shown]);
+  if (!same) setState({ items, shown, rows });
   useEffect(() => {
     if (!rows.some(row => row.leaving)) return;
     const timer = setTimeout(() => setState(now => ({ ...now, rows: now.rows.filter(row => !row.leaving) })), motionReduced() ? 0 : LEAVE_MS);
@@ -77,29 +77,38 @@ function useEscape(shown: boolean) {
   }, [shown]);
 }
 
-const NOWHERE: Place = { projectId: '', project: '', agent: null, model: null };
+const NOWHERE: Place = { agent: null, model: null };
+// Each terminal's project, the same map until a terminal or a project comes or goes: other news of the projects then sorts nothing.
+function useHomes(projects: readonly Project[]) {
+  const pairs = projects.flatMap(({ id, terminals }) => terminals.map((terminal): [string, string] => [terminal.id, id]));
+  return useMemo(() => new Map(pairs), [JSON.stringify(pairs)]);
+}
 type PanelProps = { questions: readonly OwnerQuestion[]; projects: readonly Project[]; language: string; onOpenProject(id: string): Promise<boolean> };
 export function QuestionsPanel({ questions, projects, language, onOpenProject }: PanelProps) {
-  const shown = useSyncExternalStore(followShown, questionsShown, questionsShown), requests = useNativeValue(openRequests);
-  const items = useMemo(() => questionItems(questions, requests), [questions, requests]), rows = useRows(items);
+  const shown = useSyncExternalStore(followShown, questionsShown, questionsShown), requests = useNativeValue(openRequests), homes = useHomes(projects);
+  const items = useMemo(() => questionItems(questions, requests, homes), [questions, requests, homes]), rows = useRows(items, shown), heading = useId();
   const panel = useRef<HTMLElement>(null), hold = useFocus(panel, rows, shown);
   useEscape(shown);
-  const places = useMemo(() => new Map(projects.flatMap(({ id, name, terminals }) => terminals.map((terminal): [string, Place] =>
-    [terminal.id, { projectId: id, project: name, agent: terminal.agent, model: terminal.agentSettings?.model ?? null }]))), [projects]);
-  const show = useCallback(async ({ question, open }: QuestionItem, projectId: string) => {
+  const places = useMemo(() => new Map(projects.flatMap(({ terminals }) => terminals.map((terminal): [string, Place] =>
+    [terminal.id, { agent: terminal.agent, model: terminal.agentSettings?.model ?? null }]))), [projects]);
+  const show = useCallback(async ({ question, open, projectId }: QuestionItem) => {
     if (!await onOpenProject(projectId)) return;
     if (matchMedia(FULL_WIDTH).matches) showQuestions(false);
     setActiveTerminal(projectId, (question ?? open!).terminalId);
     if (question) revealDecision(projectId, { id: question.messageId, at: question.at, excerpt: question.text, speaker: question.speaker });
   }, [onOpenProject]);
-  const waiting = items.filter(item => !item.written).length, firstWritten = rows.findIndex(row => row.item.written);
-  const cards = rows.map(({ item, leaving }) => {
-    // A question names its project itself: its terminal may be closed by now.
-    const { projectId } = item.question ?? {}, known = places.get((item.question ?? item.open!).terminalId);
-    const place = known ?? (projectId ? { ...NOWHERE, projectId, project: projects.find(({ id }) => id === projectId)?.name ?? '' } : NOWHERE);
-    return <QuestionCard key={item.key} item={item} leaving={leaving} {...place} live={shown} language={language} onShow={show} />;
+  const waiting = items.filter(item => !item.written).length;
+  // Cards and headings are all children of the list itself: a card that changes its group is moved and not made anew, with the words in its field.
+  const cards = rows.flatMap(({ item, leaving }, at): ReactNode[] => {
+    const before = rows[at - 1]?.item, group = groupOf(item), number = projects.findIndex(({ id }) => id === item.projectId), under = number < 0 ? undefined : `${heading}${group}`;
+    const place = places.get((item.question ?? item.open!).terminalId) ?? NOWHERE;
+    return [
+      item.written && !before?.written && <h3 key="written" className="owner-questions-written">{t('你已在对话里回复过')}</h3>,
+      under && (!before || groupOf(before) !== group)
+        && <h3 key={group} id={under} className="owner-questions-project"><span>{String(number + 1).padStart(2, '0')}</span>{projects[number].name}</h3>,
+      <QuestionCard key={item.key} item={item} leaving={leaving} under={under} {...place} live={shown} language={language} onShow={show} />,
+    ];
   });
-  if (firstWritten >= 0) cards.splice(firstWritten, 0, <h3 key="written" className="owner-questions-written">{t('你已在对话里回复过')}</h3>);
   return <section ref={panel} id="owner-questions" className="owner-questions" aria-label={t('等你回答的问题')} tabIndex={-1} hidden={!shown} onFocus={event => hold(event.target)}>
     <header className="owner-questions-head"><h2>{t('等你回答')}</h2>{waiting > 0 && <span>{waiting}</span>}
       <IconButton label={t('关闭')} onClick={() => showQuestions(false)}><X size={16} /></IconButton></header>

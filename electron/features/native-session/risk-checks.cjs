@@ -6,6 +6,7 @@ const { createHash } = require('node:crypto');
 const { readJson, writeJson } = require('./storage.cjs');
 const { roleConversation, readLeadRolesSync, readLeadTurn, completedLeadTurn } = require('../agents/lead-runs.cjs');
 const { baseSeatId } = require('../routing/seat-rules.mjs');
+const { resolveDbPath, openMemoryDb } = require('../memory/db.cjs');
 
 const CHANNEL_ID = /^[a-f\d]{64}$/;
 const LAST_ROUND_LIMIT = 256, NAMED_CHECK_LIMIT = 256, WAIVE_LIMIT = 100;
@@ -35,8 +36,8 @@ function hasFile(session, name) {
 }
 const hasRiskFile = session => hasFile(session, 'risk-checks.json');
 
-// The latest successful run of a seat that checks covers every change of this conversation that ended before it started, so never its
-// own. In a team without such a seat a read-only run covers those its brief names. A change can hand back after its check.
+// A successful check covers only changes that ended before it started, so never its own: all of them, or the runs listed in `named`
+// where its launch or brief tells them apart (askedRuns, namedRuns). A change can hand back after its check.
 function settle(state) {
   let latest;
   for (const { check } of state.rounds) if (check?.startedAt > (latest?.startedAt ?? -1)) latest = check;
@@ -47,33 +48,125 @@ function settle(state) {
   }
 }
 
-function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky }) {
+function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky, allow, title }) {
   let round = state.rounds.find(row => row.id === roundId), changed = false;
   if (!round) state.rounds.push(round = { id: roundId, risks: [] });
-  const checked = Number.isSafeInteger(startedAt) && startedAt <= endedAt;
-  if (checked && checking && startedAt > (round.check?.startedAt ?? -1)) {
+  // A second notice of a check may no longer find its brief: what the first one recorded stays.
+  const checked = Number.isSafeInteger(startedAt) && startedAt <= endedAt && !state.named.some(run => run.id === id);
+  if (checked && checking && !runIds && startedAt > (round.check?.startedAt ?? -1)) {
     round.check = { id, startedAt, endedAt };
     changed = true;
   }
-  if (checked && runIds.length && !state.named.some(run => run.id === id)) {
+  if (checked && runIds && (checking || runIds.length)) {
     state.named = [...state.named, { id, startedAt, runIds }].slice(-NAMED_CHECK_LIMIT);
     changed = true;
   }
   if (risky && !round.risks.some(item => item.id === id)) {
-    round.risks.push({ id, endedAt });
+    round.risks.push({ id, endedAt, allow, title });
     changed = true;
   }
   if (changed) settle(state);
   return changed;
 }
 
-// The runs of this conversation a role's own brief names in full. A brief that cannot be read names none, so the reminder stays.
+// In a team without a seat that checks: the runs of this conversation a role's own brief names in full. A brief that cannot be read names none, so the reminder stays.
 function namedRuns(run, { state }, runs) {
   try {
     const brief = fs.readFileSync(path.join(run.artifacts.folder, 'brief.md'), 'utf8');
     const named = new Set((brief.match(RUN_ID) ?? []).map(id => id.toLowerCase()));
     return [...new Set([...runs, ...risksOf(state)].map(({ id }) => id))].filter(id => id !== run.id && named.has(id));
   } catch { return []; }
+}
+
+// Words of a brief, in lower case. LEFT_OUT marks what a check is told to leave, ASKS what it is told to do.
+const LEFT_OUT = new RegExp([/\b(?:ignor(?:e|ing)|skip|except|excluding|other than|but not)\b/, /\b(?:not|don't|never) (?:\w+ )?(?:check|review|audit|verify|inspect|judge)\w*/,
+  /\bmid-rewrite\b|\bin progress\b|\b(?:being|still) (?:\w+ )?(?:re)?(?:written|built)\b/, /\b(?:already|separately) (?:\w+ )?(?:checked|reviewed|audited)\b/,
+  /不(?:要|用|必|需要?)?再?(?:看|审|查|检查|核查|复核|包括|包含|含)|不在(?:本次|这次)?(?:检查|审查)?范围|跳过|忽略|除了|(?<![清删移解排])除.+外/,
+  /仍在(?:施工|开发|改|重写|并行|别人)|正在(?:另行|并行|由)|在别人手里|另有人审|已(?:经|另行|单独)?(?:审|检查|核查)过?/].map(rule => rule.source).join('|'), 'g');
+const ASKS = /\b(?:re-?)?(?:check|audit|review|verif|inspect|examin|prob)\w*|审(?!计)|查(?!询|找)|核(?:对|实|验)|验证|只看/;
+const ONLY = /\b(?:re-?)?(?:check|audit|review|verify|inspect|probe) (?:only|just)\b|\bonly (?:check|audit|review|verify)\b|[只仅](?:审|查|检|核|复|看|验)/;
+const WHOLE = /\beverything\b|\bwhole (?:change|diff|rewrite|project)\b|\ball (?:the )?(?:changes|parts|modules)\b|(?:全部|所有|整个)的?(?:改动|修改|变更|部分|模块)/;
+const FILES = /(?<![\w/.-])(?:[\w.*@-]+\/[\w.*@/-]*|[\w-][\w.-]*\.[a-z]{1,5}\b)/g;
+const TEST_FILE = /^tests?\/|\.test\./;
+const asksFor = text => ASKS.test(text.replace(LEFT_OUT, ' '));
+const listed = file => {
+  const name = file.replace(/^\.\/|[./-]+$/g, '');
+  return /\*|\.[a-z]{1,5}$/.test(name) ? name : name + '/**';
+};
+
+// A brief's clauses: the files and runs each names, and whether it leaves them out. A list goes on as it began, and "…, leave it"
+// belongs to the files just named, unless those were asked for.
+function clausesOf(text) {
+  const inner = [], clauses = [];
+  const main = text.replace(/([^\s{}]*)\{([^{}\s]+)\}([\w./*-]*)/g, (_, start, names, end) => names.split(',').map(name => start + name + end).join(' '))
+    .replace(/[(（]([^()（）]*)[)）]/g, (_, part) => part.search(LEFT_OUT) < 0 ? ` ${part} ` : (inner.push(part), ' '));
+  for (const sentence of [main, ...inner].join('\n').split(/[。；;\n]|\.(?=\s|$)/)) {
+    const asked = asksFor(sentence);
+    let last;
+    for (const said of sentence.split(/[，,:：]|(?=\b(?:except|excluding|but not|other than|do not|don't)\b)|(?=不(?:要|用|必)?[看审查检]|除了)/)) {
+      const files = (said.match(FILES) ?? []).map(listed), ids = said.match(RUN_ID) ?? [], names = files.length + ids.length > 0;
+      const words = said.replace(FILES, ' ').replace(RUN_ID, ' '), told = said.search(LEFT_OUT) >= 0 && !asksFor(said);
+      const goesOn = names && last?.left && !words.replace(/\b(?:and|or)\b|[\s、和与及或]/g, '');
+      if (told && !names && last && !asksFor(last.words) && !/other|其他|其它/.test(words)) last.left = true;
+      clauses.push(last = { files, ids, words, asked, asks: asksFor(said), left: told || goesOn });
+    }
+  }
+  return clauses;
+}
+
+const before = glob => glob.split('*')[0];
+const meet = (a, b) => a === b || a.includes('*') && before(b).startsWith(before(a)) || b.includes('*') && before(a).startsWith(before(b));
+const holds = (outer, inner) => outer === inner || outer.endsWith('**') && inner.startsWith(outer.slice(0, -2));
+// The part a title names: "Store: atomic commit" is the Store, "P3 …" also P3, and a repair is what it repairs.
+function partNames(title) {
+  const [head, ...rest] = title.split(/[:：]/), name = (rest.length && /^(?:修复|返工|fix|repair)$/.test(head.trim()) ? rest.join(':') : head).trim();
+  return [name, /^[a-z]{1,3}\d+\b/.exec(name)?.[0]].filter(part => part?.length > 1)
+    .map(part => new RegExp(`(?<![a-z\\d])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z\\d])`));
+}
+
+// The runs of the tasks a run was started after (depends_on), which only the project's memory keeps.
+function dependencies({ id, cwd }) {
+  let db;
+  try {
+    db = openMemoryDb(resolveDbPath(cwd, { fromFiles: true }).dbPath, { readOnly: true, waitForLock: false });
+    return !db.available ? [] : db.prepare('SELECT r.id FROM runs own JOIN task_deps d ON d.task_id=own.task_id'
+      + ' JOIN runs r ON r.task_id=d.depends_on_task_id WHERE own.id=?').all(id).map(row => row.id);
+  } catch { return []; } finally { db?.close?.(); }
+}
+
+// The changes a check was asked to look at: the runs its launch or brief names, else those whose allowed files or part its brief names,
+// else all but what the brief leaves out. Undefined when nothing tells them apart. A change whose files are not known is always among them.
+function askedRuns(run, { state }, runs) {
+  const known = [...risksOf(state), ...runs.filter(item => item.origin === 'lead' && !item.readOnly)].map(({ id, allow = [], title = '' }) =>
+    [id, { id, allow: allow.map(glob => glob.toLowerCase()), parts: partNames(title.toLowerCase()) }]);
+  const changes = [...new Map(known).values()].filter(change => change.id !== run.id);
+  let brief = '';
+  try { brief = fs.readFileSync(path.join(run.artifacts.folder, 'brief.md'), 'utf8'); } catch { /* Its launch can still tell. */ }
+  const text = `${run.title}\n${brief}`.replaceAll('\\', '/').replaceAll(run.cwd.replaceAll('\\', '/') + '/', '').toLowerCase();
+  const clauses = clausesOf(text), asked = clauses.filter(clause => !clause.left), left = clauses.filter(clause => clause.left);
+  const ids = new Set([...dependencies(run), ...asked.flatMap(clause => clause.ids)]), skipped = new Set(left.flatMap(clause => clause.ids));
+  const named = changes.filter(({ id }) => ids.has(id) && !skipped.has(id)), idsOf = list => list.map(({ id }) => id);
+  const settled = new Set(idsOf(risksOf(state).filter(risk => !pending(risk))));
+  if (named.some(({ id }) => !settled.has(id))) return idsOf(named);
+
+  // A name without a folder stands for every allowed file of that name.
+  const filesOf = list => list.flatMap(clause => clause.files).flatMap(file => file.includes('/') ? file
+    : [file, ...changes.flatMap(({ allow }) => allow.filter(glob => glob.endsWith('/' + file)))]);
+  const out = filesOf(left), anywhere = ({ allow }) => !allow.length || allow.some(glob => glob.startsWith('*'));
+  const owns = ({ allow }, files) => allow.some(glob => files.some(file => meet(glob, file)
+    && !out.some(gone => gone !== file && holds(file, gone) && holds(gone, glob))));
+  const says = ({ parts }, list) => parts.some(part => list.some(clause => part.test(clause.words)));
+  const only = ONLY.test(text), asking = asked.filter(clause => clause.asks);
+  const pointed = filesOf(asked.filter(clause => only || clause.asked)), files = filesOf(asked);
+  if (!asking.some(clause => WHOLE.test(clause.words)) && changes.some(change => !anywhere(change) && (owns(change, pointed) || says(change, asking)))) {
+    return idsOf(changes.filter(change => anywhere(change) || owns(change, files) || says(change, asking) || named.includes(change)));
+  }
+  if (named.length) return idsOf(named);
+  const kept = changes.filter(change => {
+    const code = change.allow.filter(glob => !TEST_FILE.test(glob));
+    return !skipped.has(change.id) && !says(change, left) && (anywhere(change) || owns({ allow: code.length ? code : change.allow }, ['**']));
+  });
+  return kept.length < changes.length ? idsOf(kept) : undefined;
 }
 
 // A late receipt belongs to the conversation that prepared the notice, even after a switch, and only to the runs the notice named.
@@ -126,7 +219,7 @@ function createRiskChecks(deps, running) {
     const seats = checkers(project);
     // A launch can still carry the `false` of the dropped setting.
     const checking = run.fresh === true || seats.includes(run.baseSeat ?? baseSeatId(run.seat));
-    const runIds = run.readOnly && !checking && !seats.length ? namedRuns(run, ctx, runs) : [];
+    const runIds = checking ? askedRuns(run, ctx, runs) : run.readOnly && !seats.length ? namedRuns(run, ctx, runs) : [];
     // What a read-only run lists is what it found, not a change of its own.
     const risky = !run.readOnly && Array.isArray(result.risks) && result.risks.length > 0;
     if (!checking && !runIds.length && !risky) return;
@@ -135,7 +228,7 @@ function createRiskChecks(deps, running) {
     state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? lastRounds.get(s.roleDeliveryId) ?? run.leadTurn ?? event.id;
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
-    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky };
+    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky, allow: run.allow, title: run.title };
     if (recordEnd(state, id, end)) writeJson(ctx.file, state);
     return risky ? () => mark(ctx.file, [event.id], 'sent') : undefined;
   }

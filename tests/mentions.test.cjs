@@ -11,18 +11,21 @@ test('mention tokens follow whitespace and stop at the caret, including empty qu
   assert.deepEqual(mentionToken('fix @old and @new', 17), { start: 13, end: 17, query: 'new' });
 });
 
-test('"@" opens a token right after any character, the nearest "@" before the caret', () => {
+test('"@" opens a token after Chinese, spaces, brackets and punctuation, the nearest "@" before the caret', () => {
   assert.deepEqual(mentionToken('这个挺好，按照这个修改吧@', 13), { start: 12, end: 13, query: '' });
   assert.deepEqual(mentionToken('这个挺好，按照这个修改吧@前端', 15), { start: 12, end: 15, query: '前端' });
-  assert.deepEqual(mentionToken('hello@前端', 8), { start: 5, end: 8, query: '前端' });
-  assert.deepEqual(mentionToken('v2@src', 6), { start: 2, end: 6, query: 'src' });
   assert.deepEqual(mentionToken('(@产品', 4), { start: 1, end: 4, query: '产品' });
   assert.deepEqual(mentionToken('/@src', 5), { start: 1, end: 5, query: 'src' });
   // The caret in the middle of a sentence: the token ends at the caret, the words after it stay.
   assert.deepEqual(mentionToken('请@前 看一下', 3), { start: 1, end: 3, query: '前' });
-  assert.deepEqual(mentionToken('a@b@c', 5), { start: 3, end: 5, query: 'c' });
   assert.deepEqual(mentionToken('ask@前端@', 7), { start: 6, end: 7, query: '' });
-  assert.deepEqual(mentionToken('x@"my docs/', 11), { start: 1, end: 11, query: 'my docs/' });
+  assert.deepEqual(mentionToken('看@"my docs/', 11), { start: 1, end: 11, query: 'my docs/' });
+});
+
+test('"@" after a Latin letter, a digit or . _ % + - is part of an address or a version and opens nothing', () => {
+  for (const draft of ['hello@前端', 'react@18', 'bob@example.com', 'é@src', 'a.@b', 'a_@b', '50%@b', 'c++@b', 'a-@b', 'a@b@c', 'x@"my docs/']) {
+    assert.equal(mentionToken(draft, draft.length), null, draft);
+  }
 });
 
 test('mentions reject finished words, closed quotes, selections and a caret before the token', () => {
@@ -84,8 +87,9 @@ function slowBox(t, { team = true } = {}) {
       onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; },
       holdTargets: () => ({ draft: 'box', mark: change => { state.targets = [...change(state.targets)]; }, held: () => true }) }).result;
     views.push(harness);
+    const press = key => render().keys({ key, nativeEvent: {}, preventDefault() {} });
     return { render, type(value) { state.draft = value; node.selectionStart = node.selectionEnd = value.length; render(); return render(); },
-      enter: () => render().keys({ key: 'Enter', nativeEvent: {}, preventDefault() {} }) };
+      press, enter: () => press('Enter') };
   };
   const gone = { onWorkspaceGone() {}, terminalGone: () => false };
   const mark = async (action, seat) => { window.dispatchEvent(new CustomEvent('agentrix:room-mention', { detail: { projectId: 'p1', action, seat } })); await flush(); };
@@ -102,12 +106,13 @@ test('the file list is searched at the first key, one search at a time, and keep
   assert.deepEqual([paths(narrowed), narrowed.loading], [['src/file-01.ts'], true], 'the rows that still match stay');
   const kept = box.type('@zz');
   assert.deepEqual([paths(kept), kept.loading], [['src/a.ts', 'src/file-01.ts'], true], 'nothing matches yet: the old rows stay, never an empty list');
-  box.enter(); assert.equal(box.state.draft, '@zz', 'Enter picks no row the words do not ask for');
+  for (const key of ['Enter', 'Tab', 'ArrowDown', 'ArrowUp']) assert.equal(box.press(key), false, `${key} is the box's: no row is what the words ask for`);
   assert.equal(box.searches.length, 2, 'what was typed meanwhile waits for the search in hand');
   await box.searches[1].answer({ ok: true, value: [file('src/file-01.ts')] }); box.render();
   assert.deepEqual(box.searches.map(({ args }) => args[1]), ['', 'fi', 'zz'], 'then the latest words alone are searched');
   await box.searches[2].answer({ ok: true, value: [] });
   const none = box.render(); assert.deepEqual([paths(none), none.loading], [[], false]);
+  assert.deepEqual(['Enter', 'Tab', 'ArrowDown', 'Escape'].map(key => box.press(key)), [false, false, false, true], 'a list without rows takes only Esc');
 });
 
 test('an answer that comes under the row in hand keeps that row, wherever it now stands', async t => {

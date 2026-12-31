@@ -846,14 +846,34 @@ function runState(db, runId) {
   return run ? { state: stateOf(db, run) } : null;
 }
 
+// A run's stored steps as its reader sees them: one still open when the run ended reads as interrupted.
+function shownSteps(db, run) {
+  const steps = hasRunSteps(db) ? readRunSteps(db, run.id) : [];
+  return run.ended_at == null ? steps : steps.map(step => runSteps().cutAtEnd(step, run.ended_at));
+}
+
+// What the records tell of a run that is still at work or ended without a handback. Null for an unknown run and a handed-back one.
+// changed are the files whose author is proven; seen are those that changed in its scope while others worked in the checkout too.
+function runTrail(db, runId) {
+  const run = typeof runId === 'string' && db.prepare('SELECT * FROM runs WHERE id=?').get(runId);
+  if (!run || run.ended_at != null && (run.answer_source === 'finish-role' || run.end_reason === 'exit')) return null;
+  const files = db.prepare("SELECT f.file_path AS file, max(c.attribution_confidence='proven') AS proven FROM changes c JOIN change_files f ON f.change_id=c.id"
+    + " WHERE c.run_id=? AND c.change_kind='worker_diff' GROUP BY f.file_path ORDER BY f.file_path").all(runId);
+  const changed = files.filter(row => row.proven).map(row => row.file);
+  const seen = [...files.map(row => row.file), ...listRunFacts(db, { runId, types: ['changed-files'] }).flatMap(fact => fact.files)];
+  const progress = db.prepare("SELECT note FROM task_events WHERE run_id=? AND evidence_kind='role_progress' ORDER BY seq DESC LIMIT 1").get(runId)?.note ?? null;
+  return { cwd: run.cwd, allow: json(run.allow_globs_json), confirmed: run.confirmed_at != null, startedAt: run.started_at, endedAt: run.ended_at,
+    reason: run.end_reason, detail: run.end_detail, stoppedBy: run.stopped_by, steps: shownSteps(db, run), progress,
+    changed, seen: [...new Set(seen)].filter(file => !changed.includes(file)) };
+}
+
 // One run for the member window: its record, its steps and their progress, worked out by run-steps.mjs. Null for an unknown id.
 function runView(db, runId) {
   if (typeof runId !== 'string' || !runId) return null;
   const run = db.prepare('SELECT r.*, t.title, t.status AS task_status FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(runId);
   if (!run) return null;
   const kept = hasRunSteps(db), ended = run.ended_at != null;
-  const raw = kept ? readRunSteps(db, runId) : [];
-  const { cutAtEnd, progressOf } = runSteps(), steps = ended ? raw.map(step => cutAtEnd(step, run.ended_at)) : raw;
+  const { progressOf } = runSteps(), steps = shownSteps(db, run);
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
   const openStep = ended && leftOpenStep(run), state = stateOf(db, run);
   const result = ended ? runResult(db, runId) : null;
@@ -890,7 +910,7 @@ function leadRoleResult(db, { id, leadId }) {
 const reads = {
   leadRoleResult,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
-  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runState, runView,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runState, runView, runTrail,
   teamEntries, teamBrief, listRules,
   // What the handback gate and the check observer ask: the contracts that changed under a run, and the commands constraints name.
   outdatedContracts: (db, { runId, files, refreshed } = {}) => hasTeamEntries(db) ? outdatedContracts(db, runId, files, refreshed) : [],

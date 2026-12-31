@@ -64,7 +64,7 @@ function useTeam(open: boolean, projectId: string, terminalId: string, reportErr
 
 // The project's files for "@…", searched only where the list holds no team, one search at a time: what is typed meanwhile is searched once the one in
 // hand answers, so no key waits for a timer and main never has a queue of them. Until then the last answer stays, narrowed to what still matches, or whole
-// when nothing in it does (stale: nothing in it is what the owner typed, so Enter picks none of it). It is kept while no list is open too: a draft made
+// when nothing in it does (stale: nothing in it is what the owner typed, so the keys stay the box's). It is kept while no list is open too: a draft made
 // shorter has no token for the one render before its caret is read.
 type Wanted = { projectId: string; query: string };
 function useFileSearch(search: boolean, projectId: string, query: string, reportError: Report) {
@@ -195,8 +195,9 @@ function useMentionRequests({ projectId, terminalId, input, holdTargets, onError
 // targets: the members the message box has marked; onTargets changes them (a pick adds one, Backspace at the start of the box takes the last);
 // holdTargets names the draft the box holds now and gives what changes the marks of that one later (mark), wherever it is by then.
 // Where the project has a team, "@" lists only its members and searches no file; reveal shows the newest message.
-export function useMentions({ projectId, terminalId, draft, input, disabled, edit, onError, targets, onTargets, holdTargets, reveal }: {
-  projectId: string; terminalId: string; draft: string; input: RefObject<HTMLTextAreaElement | null>; disabled: boolean;
+// recalled: the draft was taken from the walk through sent messages, which keeps the list shut so the arrows go on through them.
+export function useMentions({ projectId, terminalId, draft, input, disabled, recalled, edit, onError, targets, onTargets, holdTargets, reveal }: {
+  projectId: string; terminalId: string; draft: string; input: RefObject<HTMLTextAreaElement | null>; disabled: boolean; recalled?: () => boolean;
   edit: (draft: string) => void; onError: (message: string) => void; targets: readonly MentionTarget[]; onTargets: (targets: MentionTarget[]) => void;
   holdTargets: HoldTargets; reveal?: () => void;
 }) {
@@ -216,7 +217,7 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     if (pendingCaret.current !== null) { input.current?.setSelectionRange(pendingCaret.current, pendingCaret.current); pendingCaret.current = null; }
     trackCaret();
   });
-  const token = disabled ? null : mentionToken(draft, position.start, position.end);
+  const token = disabled || recalled?.() ? null : mentionToken(draft, position.start, position.end);
   const key = token ? JSON.stringify([projectId, token.start, token.end, token.query]) : '';
   const listing = !!key && dismissed !== key;
   const query = token?.query ?? '';
@@ -260,13 +261,15 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     }
     if (!open) return false;
     if (event.key === 'Escape') { event.preventDefault(); setDismissed(key); return true; }
+    // With no row the owner's words ask for, the list has nothing to move through or pick: the key does what it does without a list.
+    if (!items.length || stale) return false;
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
-      if (items.length) setChosen(itemId(items[(selection + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]));
+      setChosen(itemId(items[(selection + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]));
       return true;
     }
     if ((event.key === 'Tab' || event.key === 'Enter') && !event.shiftKey) {
-      event.preventDefault(); if (items[selection] && !stale) complete(items[selection]); return true;
+      event.preventDefault(); complete(items[selection]); return true;
     }
     return false;
   };

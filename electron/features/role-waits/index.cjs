@@ -1,4 +1,7 @@
 const MINUTE = 60_000, POLL = 15_000;
+// How long the pane's stuck check must stand before the lead hears of it: after a wait, a sleep of the computer or an end being written,
+// a member at work shows itself within it.
+const STUCK_CONFIRM_MS = MINUTE;
 const timestamp = value => Number.isFinite(value) && value >= 0;
 const validWait = wait => typeof wait?.id === 'string' && wait.id && timestamp(wait.startedAt)
   && Number.isFinite(wait.minutes) && wait.minutes > 0 && (wait.endedAt === null || timestamp(wait.endedAt) && wait.endedAt >= wait.startedAt);
@@ -67,10 +70,12 @@ function commandStart(step) {
   return null;
 }
 
+const stepTime = step => step.endedAt ?? step.at;
 function updateCommands(entry, steps, removed = [], saved = false) {
   for (const step of steps) {
     if (!step?.id || saved && entry.observed.has(step.id)) continue;
     entry.observed?.add(step.id);
+    if (step.act && timestamp(stepTime(step)) && !(entry.lastStep && stepTime(entry.lastStep) > stepTime(step))) entry.lastStep = step;
     const start = commandStart(step);
     if (start !== null) {
       entry.commands.set(step.id, timestamp(step.commandAt) ? start : Math.min(start, entry.commands.get(step.id) ?? Infinity));
@@ -133,6 +138,32 @@ async function waitFacts(entry, wait, deps) {
   return `wait ${wait.id} exceeded 1.5 times its ${wait.minutes}-minute estimate, ${process}, ${growth}`;
 }
 
+const DEEDS = { run: 'ran a command', check: 'ran a check', edit: 'edited a file', read: 'read a file', search: 'searched the files', look: 'looked at a picture',
+  web: 'used the web', say: 'wrote a message', report: 'wrote its report' };
+const STUCK_WORDS = { silent: at => `has shown no progress since ${at}`, not_ending: at => `stopped at ${at}, but its run has not ended`,
+  start_failed: at => `has not begun its work since ${at}` };
+// A step's own words stay quoted on one line, and never read as the start of another notice.
+const quoted = value => typeof value === 'string' && value.trim() ? ` ${JSON.stringify(value.trim().slice(0, 120).replace(/\[(agentrix)\]/gi, '$1'))}` : '';
+function stuckText({ call, lastStep }, { reason, since, background }) {
+  const did = lastStep ? `last ${DEEDS[lastStep.act] ?? 'used a tool'}${quoted(lastStep.detail || lastStep.items?.at(-1) || lastStep.phrase)}`
+    + ` at ${new Date(stepTime(lastStep)).toISOString()}` : 'did nothing that was recorded';
+  return `${call.declaredSpelling ?? call.seat ?? 'a member'} ${STUCK_WORDS[reason](new Date(since).toISOString())}, ${background ? 'and only a background command still runs' : 'and may be stuck'}; it ${did}. `
+    + 'It was not stopped: call stop_role before you start a replacement';
+}
+
+// What the pane finds stuck (agents/member-stuck.cjs), unless anything here accounts for the silence. A command of a process that is gone
+// no longer runs, whatever its step says; beside background work alone, only that work's own step can still say so.
+function stuckOf({ call, receipt, waits, commands }) {
+  const { stuck } = call;
+  if (!stuck || !Object.hasOwn(STUCK_WORDS, stuck.reason) || call.awaiting || call.waitingFor || receipt.waiting) return;
+  if ([...waits.values()].some(wait => wait.endedAt === null)) return;
+  if (commands.size && !stuck.background && (receipt.activity?.processExitedAt ?? call.activityExitAt) == null) return;
+  return stuck;
+}
+
+// Background work that goes on in silence is told apart from a silence without it: each once.
+const stuckKind = stuck => stuck?.background ? 'background' : stuck?.reason;
+
 async function checkTimers(entry, deps, receipt, waits, at, now) {
   let next = at + POLL;
   const sendingOrSent = id => entry.sending.has(id) || entry.sent.has(id);
@@ -145,6 +176,24 @@ async function checkTimers(entry, deps, receipt, waits, at, now) {
     for (const wait of entry.waits.values()) if (wait.endedAt === null || wait.endedAt > start) return true;
     return false;
   };
+  // A notice that expires before the lead was told may be needed again.
+  const forget = noticeId => {
+    if (deps.hasRoleNotice && !deps.hasRoleNotice(entry.terminalId, { id: `role-wait:${entry.runId}:${noticeId}`, kind: 'system' })) entry.sent.delete(noticeId);
+  };
+  const stuck = stuckOf(entry);
+  // A look this late follows a sleep or a jump of the clock: the minute counts anew.
+  const late = at - (entry.lookedAt ?? at) >= STUCK_CONFIRM_MS;
+  entry.lookedAt = at;
+  if (late || entry.stuck?.kind !== stuckKind(stuck)) entry.stuck = stuck && { kind: stuckKind(stuck), seenAt: at };
+  if (stuck) {
+    const { kind, seenAt } = entry.stuck, noticeId = 'stuck:' + kind;
+    entry.stuck.confirmed = at >= seenAt + STUCK_CONFIRM_MS;
+    due(noticeId, seenAt + STUCK_CONFIRM_MS, stuckText(entry, stuck), { expired: () => {
+      const gone = stuckKind(stuckOf(entry)) !== kind;
+      if (gone) forget(noticeId);
+      return gone;
+    } });
+  }
   for (const [id, start] of entry.commands) {
     // The wait file has no command IDs. Registration before launch and registration mid-command both cover the overlap.
     if (covered(start)) continue;
@@ -154,9 +203,7 @@ async function checkTimers(entry, deps, receipt, waits, at, now) {
       expired: () => {
         const current = entry.commands.get(id);
         const gone = current === undefined || now() < current + 10 * MINUTE || covered(current);
-        if (gone && deps.hasRoleNotice && !deps.hasRoleNotice(entry.terminalId, { id: `role-wait:${entry.runId}:${noticeId}`, kind: 'system' })) {
-          entry.sent.delete(noticeId);
-        }
+        if (gone) forget(noticeId);
         return gone;
       },
     });
@@ -217,6 +264,7 @@ function createRoleWaits(deps) {
       if (!live(entry)) return;
       const at = now(), waits = rememberWaits(entry, rows, at, deps);
       if (!waits) return;
+      entry.receipt = receipt;
       next = await checkTimers(entry, deps, receipt, waits, at, now);
     } catch { /* An unreadable receipt or wait list cannot prove that a command is unregistered. */ }
     finally {
@@ -243,6 +291,13 @@ function createRoleWaits(deps) {
   }
   return {
     observeSteps,
+    // What the pane finds stuck once it has stood its minute here, or nothing: the one judgement every notice to the lead goes by.
+    confirmedStuck(terminalId, runId) {
+      const entry = watches.get(`${terminalId}:${runId}`);
+      if (!entry?.stuck?.confirmed || !live(entry)) return null;
+      const stuck = stuckOf(entry);
+      return stuckKind(stuck) === entry.stuck.kind ? stuck : null;
+    },
     roleEnded: (terminalId, runId) => stop(watches.get(`${terminalId}:${runId}`)),
     cancelTerminal: id => cancel(entry => entry.terminalId === id),
     cancelProject: id => cancel(entry => entry.project.id === id),

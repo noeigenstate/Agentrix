@@ -5,9 +5,10 @@ type MentionToken = { start: number; end: number; query: string };
 export function mentionToken(draft: string, caret: number, selectionEnd = caret): MentionToken | null {
   if (caret !== selectionEnd || caret < 0 || caret > draft.length) return null;
   const before = draft.slice(0, caret);
-  // "@" opens a token after any character; an unquoted query holds no whitespace, quote or "@", so the nearest "@" wins.
+  // "@" right after a Latin letter, a digit or . _ % + - belongs to an address or a version (bob@example.com, react@18) and opens none; after anything
+  // else it opens a token. An unquoted query holds no whitespace, quote or "@", so the nearest "@" wins.
   // Quoted tokens allow continuing into a folder whose name contains spaces or "@".
-  const match = /@(?:"([^"\r\n]*)|([^\s"@]*))$/.exec(before);
+  const match = /(?<![\p{Script=Latin}\d._%+-])@(?:"([^"\r\n]*)|([^\s"@]*))$/u.exec(before);
   if (!match) return null;
   const quoted = match[1] !== undefined;
   return { start: match.index, end: caret + (quoted && draft[caret] === '"' ? 1 : 0), query: match[1] ?? match[2] };

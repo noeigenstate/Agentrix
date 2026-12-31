@@ -1,5 +1,5 @@
-/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most, a head of 64px (taller with a note), a 248px task column only when there
-   are several tasks. Colours are theme tokens only; states read by shape as well as colour (a square when stopped, a ring for the end point). */
+/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most (1200 with a task in a wide window, .is-wide), a head of 64px (taller with a note),
+   a 248px task column only when there are several tasks. Colours are theme tokens only; states read by shape as well as colour (a square when stopped, a ring for the end point). */
 .member-window-overlay { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 24px;
   background: var(--scrim); animation: settings-fade-in var(--motion-dialog) var(--ease-out); -webkit-app-region: no-drag; }
 /* Its height follows what it shows, from 320px to 600px and never past the dim's 24px edge: the head (64px, or 77 with the note of
@@ -9,6 +9,7 @@
   border: 1px solid var(--hairline); border-radius: 16px; background: var(--bg-card); color: var(--text-1); font-size: 13px; line-height: 20px;
   animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
 .member-window.is-single { grid-template-columns: minmax(0, 1fr); }
+.member-window.is-wide { width: min(1200px, 100%); }
 /* The dim around the window is see-through, and from 150% scale words on a see-through layer keep their sub-pixel edges only where Chromium knows a plain
    opaque box under all of them. A round box or a round clip is none. So the window clips nothing: a square sheet of its own colour lies under the words, 5px in
    (inside its round corners), each part with words is a clipped box over it, and the two scrollers, which reach the bottom, have a sheet and the corners themselves. The task's head
@@ -39,7 +40,7 @@
 .member-window-status { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; color: var(--text-2); font-variant-numeric: tabular-nums; }
 /* Waiting for the owner is the amber soft tag (.soft-tag, styles.css), as on the member's card. */
 .member-window-badge { --tone: var(--warning); }
-.member-window-actions { flex: none; display: flex; gap: 4px; }
+.member-window-actions { flex: none; display: flex; align-items: center; gap: 4px; }
 /* 停止 asks in its own place, ending where the button stood. */
 .member-window-stop > [role="group"] { display: flex; align-items: center; gap: 8px; min-height: var(--h-control); color: var(--text-2); font-size: 12px; white-space: nowrap; }
 
@@ -127,6 +128,11 @@
 /* The log: the report on top once the run ended, then the steps by stretch; it follows the newest step unless scrolled up. */
 .member-window-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .member-window-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px 24px; background: var(--bg-card); }
+/* A wide window: the steps at the left, what was said at the right, each its own scroller; the button for new steps stays over the steps. */
+.member-window-body.is-split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: minmax(0, 1fr); }
+.is-split > .member-window-log:first-child { border-bottom-right-radius: 0; }
+.is-split > .member-window-beside { padding-left: 8px; border-bottom-left-radius: 0; }
+.is-split > .member-window-jump { grid-column: 1; }
 /* Inside the column: the window clips nothing, so a ring around it would stand out over the window's edge. */
 .member-window-log:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The report's words are a reply of the conversation (reading.css), on this card's colour and at the size a project in focus reads in: the rules here take

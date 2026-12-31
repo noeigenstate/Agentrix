@@ -10,12 +10,14 @@ const { loadTask, isDirectory } = require('./lib/task.cjs');
 const { createProject, saveDiff, copyTree, moveProject } = require('./lib/project.cjs');
 const { realProfileDir, prepareProfile, templateLead } = require('./lib/profile.cjs');
 const { agentOfModel, workerIds } = require('../electron/features/cli-adapters/workers.cjs');
+const { writeFileAtomic } = require('../electron/atomic-write.cjs');
 const app = require('./lib/app.cjs');
 const { programOf, ownFolders, programText } = require('./lib/program.cjs');
 const { Resources } = require('./lib/resources.cjs');
 const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
 const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
 const { grade, selfTest } = require('./lib/grade.cjs');
+const { gradeStrict } = require('./lib/strict.cjs');
 const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
 const { OWN_AGENTS_ASK, ownAgentsPrompt, ownAgentsLead, ownAgentsCheck, ownAgentsUsage } = require('./lib/own-agents.cjs');
 
@@ -241,7 +243,7 @@ async function checkSolution(ctx, results) {
 }
 
 // After the window closed: usage from the records, the diff for the blind review, the solver's own `npm test`, then the
-// hidden tests. `npm test` must come before grade() copies hidden/ in, or `node --test` would run the hidden tests too.
+// hidden tests and the task's strict ones. `npm test` must come before grade() copies hidden/ in, or `node --test` would run the hidden tests too.
 async function afterRun(ctx, results) {
   fs.writeFileSync(path.join(ctx.resultsDir, 'lead-turns.json'), JSON.stringify(ctx.leadTurns ?? null, null, 2));
   const lead = leadUsage(ctx.leadTurns, results.team?.lead?.model ?? null, results.team?.lead?.agent ?? null);
@@ -251,6 +253,11 @@ async function afterRun(ctx, results) {
   results.diff = saveDiff(ctx.project, path.join(ctx.resultsDir, 'changes.diff'));
   results.npmTest = await selfTest(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'npm-test-output.txt'));
   results.grade = await grade(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'grade-output.txt'));
+  ctx.stage('更严验收');
+  results.strict = await gradeStrict(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'strict-output')).catch(error => {
+    console.error('更严验收没有评成：' + error.message);
+    return { error: error.message };
+  });
 }
 
 // What a solo run's lead ran on, as results.json's soloLead says: first what the profile asked for, then what the app resolved.
@@ -266,6 +273,7 @@ function soloText(lead, own) {
 
 const minutes = ms => Number.isFinite(ms) ? Math.floor(ms / 60000) + ':' + String(Math.round(ms / 1000) % 60).padStart(2, '0') : '未知';
 const counts = run => shown(run?.passed) + ' 过 / ' + shown(run?.failed) + ' 失败';
+const strictText = strict => strict ? ' · 更严验收 ' + (strict.error ? '没有评成' : '漏 ' + strict.missed.length + ' / ' + strict.tests.length) : '';
 const thousands = value => typeof value === 'number' ? (value / 1000).toFixed(1) + 'k' : value ?? '未知';
 
 function summary(results) {
@@ -277,7 +285,7 @@ function summary(results) {
   }
   const families = Object.entries(results.usage?.families ?? {}).map(([name, value]) => name + ' 输出 ' + thousands(value.outputTokens)).join(' / ');
   return head + soloText(results.soloLead, results.ownAgents) + ' · 用时 ' + minutes(results.elapsedMs) + ' · npm test ' + counts(results.npmTest)
-    + ' · 隐藏测试 ' + counts(results.grade) + ' · ' + families + ' · ' + results.resultsFile;
+    + ' · 隐藏测试 ' + counts(results.grade) + strictText(results.strict) + ' · ' + families + ' · ' + results.resultsFile;
 }
 
 // Takes the GUI lock with this driver's process number in it. While it waits, a lock whose bench driver no longer runs
@@ -316,7 +324,7 @@ async function main() {
   const results = { task: task.id, mode: opts.mode, app: program, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
     resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null, lead: opts.lead,
     ...(opts.ownAgents && { ownAgents: { ask: OWN_AGENTS_ASK, checks: [], usage: null } }) };
-  const save = () => fs.writeFileSync(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
+  const save = () => writeFileAtomic(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
   const tracked = trackRun(results, save);
   const ctx = { ...opts, program, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
   console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
@@ -361,4 +369,4 @@ async function main() {
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 
-module.exports = { options, summary, soloRecord, endRecord };
+module.exports = { options, summary, soloRecord, endRecord, afterRun };

@@ -100,9 +100,34 @@ function blockedByOf(worker, room) {
   return { seat, name: roomSeatName(room, seat) || title || seat };
 }
 
-function blockingWriter(team, room) {
-  const worker = team?.live().find(row => row.readOnly === false || row.readOnly === undefined && !['调查', '审查'].includes(row.role));
-  return blockedByOf(worker, room);
+const isWriter = row => row.readOnly === false || row.readOnly === undefined && !['调查', '审查'].includes(row.role);
+const blockingWriter = (team, room) => blockedByOf(team?.live().find(isWriter), room);
+
+// A file two patterns share begins with the fixed start of both and ends with the fixed end of both. So two that may meet are never taken for apart.
+const fixedEnds = glob => {
+  const file = glob.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').toLowerCase();
+  return [file.split(/[*?[{]/, 1)[0], file.split(/[*?\]}]/).at(-1)];
+};
+const mayShare = (a, b) => a.map(fixedEnds).some(([start, end]) => b.map(fixedEnds).some(([otherStart, otherEnd]) =>
+  (start.startsWith(otherStart) || otherStart.startsWith(start)) && (end.endsWith(otherEnd) || otherEnd.endsWith(end))));
+
+async function placeOf(cwd) {
+  const folder = await fs.realpath(cwd).catch(() => path.resolve(cwd));
+  for (let checkout = folder; ; checkout = path.dirname(checkout)) {
+    if (await fs.lstat(path.join(checkout, '.git')).catch(() => null)) return { folder, checkout };
+    if (path.dirname(checkout) === checkout) return { folder, checkout: folder };
+  }
+}
+
+// The member that writes now what a run may write again when it goes on. In one checkout, patterns named from two folders cannot be told apart.
+async function sharingWriter(team, room, { id, cwd, allow }) {
+  const here = await placeOf(cwd);
+  for (const row of team?.live() ?? []) {
+    if (row.id === id || !isWriter(row)) continue;
+    const there = await placeOf(row.cwd ?? cwd);
+    if (there.checkout === here.checkout && (there.folder !== here.folder || !row.allow?.length || mayShare(allow, row.allow))) return blockedByOf(row, room);
+  }
+  return null;
 }
 
 // The seat a run holds as the room's roster names it: the room does not import call-seat.cjs, whose canonicalSeat this follows.
@@ -138,10 +163,10 @@ async function seatToStart(runs, room, base, stateOf, { stopped, previous }) {
   return free ? { seat: formatSeatReplica(base, free) } : { reason: ROLE_LIMIT };
 }
 
-async function reserveWriter(team, room, binding, role) {
+async function reserveWriter(team, room, binding, role, findWriter) {
   if (!team) return;
-  await team.locked(() => {
-    const blockedBy = blockingWriter(team, room);
+  await team.locked(async () => {
+    const blockedBy = await findWriter(team);
     if (blockedBy) throw Object.assign(new Error('角色正在改文件'), { blockedBy });
     team.register({ ...binding, role: '执行', model: role.model }, binding.id);
   });
@@ -328,39 +353,91 @@ async function startOrWait(dispatch, args, options, report) {
 }
 
 // A run that ended with a message on its way goes on with the access it had, whatever its role may do now.
+const TASK_ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const SCOPE_UNKNOWN = '无法确认这个角色刚结束的任务能改哪些文件，所以没有接着它的对话，请再发一次。';
 const READ_ONLY_ROLES = ['审查', '调查', 'review', 'investigate'];
 const EVERY_FILE = ['**'], EVERY_FILE_DIGEST = createHash('sha256').update(JSON.stringify(EVERY_FILE)).digest('hex');
 
-// The files a run of this computer could change, none for a read-only one: its receipt keeps the arguments it ran with, the lead's signed
-// list what was asked for. Null when neither tells.
-async function localScope(dispatch, signed, { id, cwd, readOnly }) {
-  let argv = [];
-  try { argv = (await dispatch.detachedRuns(cwd, false, (await locateTeam(cwd, { details: true })).team).readNow(id))?.argv ?? []; }
-  catch { /* The signed list may still know. */ }
-  const valuesOf = flag => argv.filter((_, i) => argv[i - 1] === flag), [permission] = valuesOf('--permission');
+async function receiptOf(dispatch, { id, cwd }) {
+  try { return await dispatch.detachedRuns(cwd, false, (await locateTeam(cwd, { details: true })).team).readNow(id) ?? {}; }
+  catch { return {}; /* The signed list may still know. */ }
+}
+
+const valuesOf = (argv, flag) => argv.filter((_, i) => argv[i - 1] === flag);
+
+// The files a run of this computer could change, none for a read-only one: its receipt keeps the arguments it ran with and the tests its helper
+// added to them, the lead's signed list what was asked for. Null when neither tells.
+function localScope({ argv = [], started }, signed, { readOnly }) {
+  const [permission] = valuesOf(argv, '--permission'), declared = valuesOf(argv, '--allow');
   if (readOnly === true || signed?.readOnly === true || isReadOnly({ readOnly: argv.includes('--read-only'), permission })
-    || valuesOf('--role').some(role => READ_ONLY_ROLES.includes(role))) return [];
-  return [valuesOf('--allow'), signed?.allow].find(allow => allow?.length) ?? null;
+    || valuesOf(argv, '--role').some(role => READ_ONLY_ROLES.includes(role))) return [];
+  if (declared.length) return [...new Set([...declared, ...started?.autoAllowedTests ?? []])];
+  return signed?.allow?.length ? signed.allow : null;
+}
+
+// The very files a run at work may change: its row on the team board, else its receipt once that tells which tests were added. Null when neither does.
+function scopeAtWork(team, receipt, signed, run) {
+  const asked = localScope(receipt, signed, run), row = team?.live().find(({ id }) => id === run.id);
+  if (row?.readOnly || asked && !asked.length) return [];
+  if (row?.allow.length) return row.allow;
+  return receipt.started || receipt.argv?.includes('--no-auto-tests') ? asked : null;
 }
 
 // A server starts a room run read-only or with every file. The owner's own runs that write had every file, a lead's run says so by its digest.
+const remoteCall = (room, { id }) => room.session?.calls?.calls?.get(id);
 const remoteWritesAll = (room, { id, origin, readOnly }) => readOnly === false
-  && (origin === 'owner' || room.session?.calls?.calls?.get(id)?.allowDigest === EVERY_FILE_DIGEST);
+  && (origin === 'owner' || remoteCall(room, { id })?.allowDigest === EVERY_FILE_DIGEST);
+
+// The roster takes a run for a writer where nothing says what it was: only its own word, or the owner's start of it, tells for sure.
+const remoteWrote = (room, run) => run.readOnly === false && (run.origin === 'owner' || remoteCall(room, run)?.readOnly === false);
+
+// A run that is ended to go on keeps its files under a role that may write some. An ordinary message writes only where its role may write all.
+const mayWrite = (role, stopped) => role.access === 'all' || !!stopped && role.access === 'scoped';
+const SCOPE_LOST = '没法按原来的文件范围让它接着做，所以没有结束它。可以先结束这次任务，再让总指挥重新派一次。';
+const NOW_READ_ONLY = '这个角色已改成只读，没法按原来的权限接着做，所以没有结束它。可以先让它重新能改文件，或结束这次任务，再让总指挥重新派一次。';
+const TURNED_READ_ONLY = '这个角色已改成只读，没法按原来的权限接着做。';
+const RESUME_GONE = '上一段对话已无法继续，请重新 @ 该角色。';
+const helperOf = dir => ({ dispatch: require(path.join(dir, 'dispatch.cjs')), ...require(path.join(dir, 'role-artifacts.cjs')) });
+const isFolder = folder => fs.stat(folder).then(stat => stat.isDirectory(), () => false);
+
+// The files a run at work goes on with once it is ended ({ allow }, none for a read-only one; null on a server, where it has every file or none),
+// or what keeps it from going on ({ reason }, or the member that writes its files: { blockedBy }).
+// Asked while it still works: a refusal takes nothing from it, and its row on the team board, which goes with it, still tells its files.
+function createCarryOnCheck({ integrationDir, remoteWriters, tempRoot = os.tmpdir() }) {
+  const held = blockedBy => blockedBy && { blockedBy };
+  return async function check(room, role, run) {
+    if (room.project.kind === 'ssh') {
+      if (run.readOnly === true) return null;
+      if (!mayWrite(role, run)) return remoteWrote(room, run) ? { reason: NOW_READ_ONLY } : null;
+      if (role.access !== 'all' || !remoteWritesAll(room, run)) return { reason: SCOPE_LOST };
+      const { writers } = await remoteWriters?.(room, run.cwd).catch(() => null) ?? {};
+      return held(blockedByOf(Array.isArray(writers) ? writers.find(row => row.id !== run.id) : null, room));
+    }
+    if (!await isFolder(run.cwd)) return { reason: RESUME_GONE };
+    if (run.readOnly === true) return { allow: [] };
+    const { dispatch, readRoleBinding } = helperOf(integrationDir), runs = new Map();
+    await leadRunRegistry(room.session?.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding)?.load();
+    const team = await writerBoard(run.cwd), allow = scopeAtWork(team, await receiptOf(dispatch, run), runs.get(run.id), run);
+    if (!allow) return { reason: SCOPE_LOST };
+    if (allow.length && !mayWrite(role, run)) return { reason: NOW_READ_ONLY };
+    return allow.length && held(await sharingWriter(team, room, { ...run, allow })) || { allow };
+  };
+}
 
 async function launchRemoteRole(room, role, request, deps) {
-  const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now, translate } = deps;
-  const { previous: prev, messageId, text, images = [], imageIds, includeBackground } = request;
+  const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now, translate, leadTask } = deps;
+  const { previous: prev, messageId, text, images = [], imageIds, includeBackground, stopped } = request;
   if (!remoteLaunch || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
   if (!workerOf(role.agent)?.sshImages) return { reason: '这个角色使用的工具暂不支持远程启动。' };
   const readOnly = request.readOnly === true || role.access !== 'all';
+  if (stopped && readOnly && remoteWrote(room, prev)) return { reason: TURNED_READ_ONLY };
   if (prev && (prev.agent !== role.agent || typeof prev.session !== 'string' || !RESUME_SESSION.test(prev.session))) {
     return { resumeUnavailable: true };
   }
   if (request.sameAccess && !readOnly && !remoteWritesAll(room, prev)) return { reason: SCOPE_UNKNOWN };
   const rawCwd = prev?.cwd ?? room.cwd;
   const cwd = typeof rawCwd === 'string' && rawCwd.startsWith('/') && !rawCwd.includes('\0') ? rawCwd : undefined;
-  const title = ownerRunTitle(role, translate).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024);
+  const title = (stopped && prev?.title || ownerRunTitle(role, translate)).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024);
   const prompt = `${String(text ?? '').replace(/\0/g, '')}\n\n${ownerInstructions(readOnly)}`
     + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : '');
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
@@ -374,7 +451,7 @@ async function launchRemoteRole(room, role, request, deps) {
   const binding = {
     id: runId, seat: start.seat, title, cwd: cwd ?? room.cwd, agent: role.agent,
     allow: readOnly ? [] : EVERY_FILE, readOnly, calledAt: started, observedStartAt: started,
-    origin: 'owner', ownerMessageId: messageId,
+    origin: 'owner', ownerMessageId: messageId, ...(stopped && leadTask?.(room, stopped.id) && { leadTask: true }),
   };
   if (!await admit(room, binding)) {
     if (prepared.stashed) clearBrokerImages?.(room, runId);
@@ -402,7 +479,7 @@ async function launchRemoteRole(room, role, request, deps) {
   if (prepared.stashed) clearBrokerImages?.(room, runId);
   if (response?.status === 'offline') return { offline: response.reason || 'ssh' };
   if (response?.status === 'blocked') return { blockedBy: blockedByOf(response.blockedBy, room) ?? { seat: 'unknown', name: '其他角色' } };
-  if (response?.status === 'resume_unavailable') return { resumeUnavailable: true, reason: '上一段对话已无法继续，请重新 @ 该角色。' };
+  if (response?.status === 'resume_unavailable') return { resumeUnavailable: true, reason: RESUME_GONE };
   return { reason: remoteLaunchFailure(response?.code, response?.reason, role.agent) };
 }
 
@@ -435,35 +512,39 @@ async function cleanupFailedLaunch({ admitted, registered, unadmit, room, bindin
   await stampRoleArtifacts(artifacts, 'ended').catch(report);
 }
 
-function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+// In the lead's own list a run that goes on with a task of the lead's is one more member of the lead's: it reads, waits for and hears of it as of any other.
+const asLeadRun = ({ ownerMessageId: _message, leadTask: _task, ...run }) => ({ ...run, origin: 'lead' });
+
+function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit, leadTask, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
   report, translate = text => text, tempRoot = os.tmpdir(), now = Date.now }) {
+  const remote = { current, admit, unadmit, leadTask, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now, translate };
   return async function launch(room, role, request) {
     const { session, project } = room;
-    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages,
-      stashBrokerImages, clearBrokerImages, now, translate });
+    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, remote);
     if (!session?.bootstrapFile || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
-    const { previous, messageId, includeBackground } = request;
+    const { previous, messageId, includeBackground, stopped } = request;
     const cwd = previous?.cwd ?? room.cwd;
-    let readOnly = request.readOnly === true || role.access !== 'all', allow = readOnly ? [] : EVERY_FILE;
+    let readOnly = request.readOnly === true || !mayWrite(role, stopped), allow = readOnly ? [] : EVERY_FILE;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
-    if (previous?.cwd && !await fs.stat(previous.cwd).then(stat => stat.isDirectory(), () => false)) return { resumeUnavailable: true };
-    const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
-    const { createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = require(path.join(integrationDir, 'role-artifacts.cjs'));
+    if (previous?.cwd && !await isFolder(previous.cwd)) return { resumeUnavailable: true };
+    const { dispatch, createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = helperOf(integrationDir);
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
     if (!registry) return { reason: '角色运行无法绑定到这个窗格。' };
     await registry.load();
     const start = await localSeatRun(dispatch, runs, room, role, request), { seat } = start;
     if (!seat) return start;
-    if (request.sameAccess && !readOnly) {
-      allow = await localScope(dispatch, runs.get(previous.id), previous);
-      if (!allow) return { reason: SCOPE_UNKNOWN };
-      readOnly = !allow.length;
-    }
-    const blockedBy = !readOnly && blockingWriter(await writerBoard(cwd), room);
+    if (stopped?.allow?.length && readOnly) return { reason: TURNED_READ_ONLY };
+    if (stopped) allow = stopped.allow ?? (readOnly ? [] : null);
+    else if (request.sameAccess && !readOnly) allow = localScope(await receiptOf(dispatch, previous), runs.get(previous.id), previous);
+    if (!allow) return { reason: SCOPE_UNKNOWN };
+    readOnly = !allow.length;
+    const findWriter = team => stopped ? sharingWriter(team, room, { id: stopped.id, cwd, allow }) : blockingWriter(team, room);
+    const blockedBy = !readOnly && await findWriter(await writerBoard(cwd));
     if (blockedBy) return { blockedBy };
     const artifacts = await createRoleArtifacts(tempRoot);
     const out = path.join(artifacts.folder, 'answer.md'), brief = path.join(artifacts.folder, 'brief.md');
-    const title = ownerRunTitle(role, translate);
+    const title = stopped && previous.title || ownerRunTitle(role, translate), taskId = stopped && TASK_ID.test(previous.taskId) && previous.taskId;
+    const listed = stopped && leadTask?.(room, stopped.id) ? asLeadRun : run => run;
     const env = { ...process.env, ...session.nativeSpec?.env, ...session.usageEnv, AGENTRIX_BOOTSTRAP: session.bootstrapFile,
       ELECTRON_RUN_AS_NODE: '1', AGENTRIX_ROOM_OWNER_MESSAGE_ID: messageId };
     let binding, result, team, admitted = false, registered = false;
@@ -479,21 +560,23 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
       store.create = value => {
         const saved = create(value);
         binding = { id: value.id, seat, title, cwd, out, artifacts, agent: role.agent, allow, readOnly, segmentId: room.segmentId,
-          calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId };
+          calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId,
+          ...(taskId && { taskId }), ...(listed === asLeadRun && { leadTask: true }) };
         return saved;
       };
       const args = [role.agent, '--detach', '--seat', seat, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
         ...workerOf(role.agent).roleArgs(readOnly), ...allow.flatMap(glob => ['--allow', glob]),
-        '--cwd', cwd, '--brief', brief, '--out', out, ...(previous ? ['--resume', previous.session] : [])];
+        '--cwd', cwd, '--brief', brief, '--out', out, ...(previous ? ['--resume', previous.session] : []),
+        ...(taskId ? ['--task-id', taskId] : []), ...(request.sameAccess && !readOnly ? ['--no-auto-tests'] : [])];
       const { events, waiting } = await startOrWait(dispatch, args, { env, store, roleArtifacts: artifacts, stdout: null,
         async beforeLaunch(_id, options) {
           try {
-            if (!readOnly && options?.roleAccess && options.roleAccess !== 'all') throw new Error('角色权限已变化，请重新发送。');
-            if (!readOnly) await reserveWriter(team, room, binding, role);
+            if (!readOnly && options?.roleAccess && !mayWrite({ access: options.roleAccess }, stopped)) throw new Error('角色权限已变化，请重新发送。');
+            if (!readOnly) await reserveWriter(team, room, binding, role, findWriter);
             room = checkTarget?.(room, role.id) ?? room;
             if (!await admit(room, binding)) throw new Error('项目记录暂时无法保存投递凭据。');
             admitted = true;
-            await registry.save([binding]);
+            await registry.save([listed(binding)]);
             registered = true;
             room = checkTarget?.(room, role.id) ?? room;
           } catch (error) {
@@ -517,4 +600,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
   };
 }
 
-module.exports = { createRoomLaunch, ownerText, fitMessage, saveBesideRole, uploadToServer, inboxRoom, SERVER_ROOM, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName, missingCli, authFailure, permissionFailure, startFailure, remoteLaunchFailure };
+module.exports = {
+  createRoomLaunch, createCarryOnCheck, RESUME_GONE, ownerText, fitMessage, saveBesideRole, uploadToServer, inboxRoom, SERVER_ROOM,
+  writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName, missingCli, authFailure, permissionFailure, startFailure, remoteLaunchFailure,
+};

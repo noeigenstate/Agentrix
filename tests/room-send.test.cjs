@@ -56,7 +56,7 @@ test('members put the lead first and derive active and last run from this pane',
 
 test('stop and resume waits for exact exit proof and resumes the same conversation once', async () => {
   const confirmation = Promise.withResolvers(), requested = Promise.withResolvers();
-  const runs = [{ id: runId, cwd: '/project', title: '复查', seat: 'review', agent: 'claude', state: 'running' }];
+  const runs = [{ id: runId, cwd: '/project', title: '复查', seat: 'review', agent: 'claude', state: 'running', session: 'earlier-conversation' }];
   const api = setup(runs, {
     async stop(terminalId, callId) { requested.resolve([terminalId, callId]); return { status: 'queued' }; },
     async confirmStop(run) { assert.equal(run.id, runId); return confirmation.promise; },

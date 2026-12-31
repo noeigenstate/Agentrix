@@ -6,7 +6,7 @@ Tracks local team commands, registered waits and review time in the main process
 - `electron/features/role-waits/**`
 
 ## Interface
-- `createRoleWaits` (`electron/features/role-waits/index.cjs`) — observeSteps takes a pane's confirmed call and step updates. roleEnded, cancelTerminal, cancelProject and dispose release timers.
+- `createRoleWaits` (`electron/features/role-waits/index.cjs`) — observeSteps takes a pane's confirmed call and step updates. roleEnded, cancelTerminal, cancelProject and dispose release timers. It also tells the lead of a stuck member; confirmedStuck gives the batch notice the same finding, and a silence beside background work alone is told apart after 30 minutes.
 
 ## May import
 
@@ -16,6 +16,7 @@ Tracks local team commands, registered waits and review time in the main process
 - Each unregistered command reminds the role and lead once — test: `tests/role-waits.test.cjs` › "unregistered commands remind the role at five minutes and the lead at ten"
 - A fresh seat excludes the union of registered waits — test: `tests/role-waits.test.cjs` › "a fresh replica excludes overlapping waits once"
 - Closing a pane, project or app cancels in-flight reads — test: `tests/role-waits.test.cjs` › "teardown wins over a pending read"
+- The lead is told of a stuck member once per run and reason, never during a registered wait or after the end — test: `tests/member-stuck.test.cjs` › "no notice during a registered wait or a wait for resources, after a sleep, once the member goes on, after the end, or again after a restart"
 - Recovery respects newer steps and existing reminders — test: `tests/role-waits.test.cjs` › "replayed starts recover commands without repeating a reminder"
 
 ## Not ours

@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { ENDED_ONLY } = require('../electron/app/room-send.cjs');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -200,8 +201,10 @@ function environment(t) {
 
 // One window in a sidebar for project p, its bridge recording reads; the newest sidebar of a test has the bridge. panel also draws the
 // member directory the sidebar hands its host.
-async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [], panel = false }) {
+async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = null, room = [], panel = false, screen = null }) {
   const ui = renderer(), reads = [], stepListeners = new Set(), env = environment(t), events = env.events, focus = env.focus;
+  // screen: how wide the app's window is; without it nothing is known of its width, which reads as narrow.
+  if (screen) env.window.matchMedia = query => ({ matches: screen.width >= Number(/min-width: (\d+)px/.exec(query)[1]), addEventListener() {}, removeEventListener() {} });
   env.window.agentrix = {
     routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {},
     runView: (projectId, id) => { reads.push([projectId, id]); const value = typeof runs[id] === 'function' ? runs[id]() : runs[id]; return Promise.resolve(value ?? null); },
@@ -548,6 +551,62 @@ test('the log follows new steps at its end; scrolled up, it counts them on a but
   assert.equal(logScrolled({ following: false, unread: 4 }, true), LOG_START, 'back at the end: following again');
 });
 
+test('in a wide window the steps stand at the left and the latest words or the report at the right, each scrolling by itself; a narrow one is as before', async t => {
+  const words = [step('read', 'learn'), step('say', null, { said: '先改样式。' }), step('edit', 'edit', { items: ['a.ts'] }), step('say', null, { said: '再看测试。' })];
+  const item = task('a', 'frontend'), runs = { a: view('a', words) }, screen = { width: 1440 }, win = await open(t, { items: [item], runs, screen });
+  const panes = () => win.ui.byClass('member-window-log'), scroller = () => panes()[0].props.ref.current, split = () => win.ui.byClass('is-split').length;
+  assert.deepEqual([classes(win.dialog()).includes('is-wide'), split(), panes().length], [true, 1, 2]);
+  assert.deepEqual([win.ui.text(panes()[1]), panes().map(node => node.props.tabIndex)], ['最近说的话再看测试。', [0, 0]], 'the newest words, and the keys scroll either side');
+  assert.equal(win.ui.all(panes()[1]).filter(node => classes(node).includes('member-window-step')).length, 0);
+  assert.equal(scroller().scrollTop, 1000, 'at the latest step');
+
+  // Scrolled up: new steps leave the left alone, and new words come in at the right from their start.
+  scroller().scrollTop = 100; panes()[0].props.onScroll({ currentTarget: scroller() }); panes()[1].props.ref.current.scrollTop = 40;
+  runs.a = view('a', [...words, step('say', null, { said: '好了。' })], { revision: 2 });
+  win.emit({ runId: 'a', revision: 2, current: 'edit' }); await win.redraw();
+  assert.deepEqual([scroller().scrollTop, panes()[1].props.ref.current.scrollTop, win.ui.text(panes()[1])], [100, 0, '最近说的话好了。']);
+  item.endedAt = NOW; item.state = 'done';
+  runs.a = view('a', [...runs.a.steps, step('report', 'report')], { state: 'done', report: '两处都改好了。', endedAt: NOW, revision: 3 });
+  await win.redraw();
+  assert.ok(win.ui.text(panes()[1]).startsWith('最终汇报两处都改好了。') && !win.ui.text(panes()[0]).includes('最终汇报'));
+  assert.deepEqual([scroller().scrollTop, win.ui.text(win.ui.byClass('member-window-jump')[0])], [100, '2 个新步骤'], 'the report moves nothing the reader reads');
+
+  screen.width = 1024; await win.redraw();
+  assert.deepEqual([classes(win.dialog()).includes('is-wide'), split(), panes().length], [false, 0, 1]);
+  assert.match(win.ui.text(panes()[0]), /^最终汇报两处都改好了。用时 [\d:]+处理过程/, 'one under the other again');
+  const quiet = await open(t, { items: [task('q', 'frontend')], runs: { q: view('q', [step('read', 'learn')]) }, screen: { width: 1440 } });
+  assert.deepEqual([quiet.ui.byClass('is-split').length, quiet.ui.byClass('member-window-log').length], [0, 1], 'nothing said yet: no empty side');
+  const idle = await open(t, { items: [], seat: 'product', screen: { width: 1440 } });
+  assert.ok(!classes(idle.dialog()).includes('is-wide'), 'no task: the small window');
+});
+
+test('in a wide window the reader at the end follows the steps through the run’s end', async t => {
+  const item = task('a', 'frontend'), steps = [step('read', 'learn'), step('say', null, { said: '在看。' })], runs = { a: view('a', steps) };
+  const win = await open(t, { items: [item], runs, screen: { width: 1440 } }), scroller = win.ui.byClass('member-window-log')[0].props.ref.current;
+  item.endedAt = NOW; item.state = 'done'; scroller.scrollHeight = 1300;
+  runs.a = view('a', [...steps, step('report', 'report')], { state: 'done', report: '好了。', endedAt: NOW, revision: 2 });
+  await win.redraw();
+  assert.equal(scroller.scrollTop, 1300);
+});
+
+// Main's list says a run ended before its record is read again: the record still says it runs.
+test('a run that ended shows no stage in progress, no end point ahead and no step still running, whatever its record says yet', async t => {
+  const steps = [step('read', 'learn'), step('check', 'check', { status: 'running', phrase: '运行测试' })];
+  for (const [failure, last] of [[undefined, ['is-passed', '跑检查1 步']], [{ reason: 'error', exitCode: 1 }, ['is-stopped', '跑检查停在这里']]]) {
+    const win = await open(t, { items: [task('a', 'frontend', { state: 'done', endedAt: NOW, failure })], runs: { a: view('a', steps) }, runId: 'a' });
+    const stages = win.ui.byClass('member-window-stages')[0].children;
+    assert.deepEqual(stages.map(node => [classes(node)[0], win.ui.text(node)]), [['is-passed', '了解情况1 步'], last]);
+    assert.ok(stages.every(node => !node.props['aria-current']));
+    assert.deepEqual([win.ui.byClass('is-run').length, win.ui.text(win.ui.byClass('is-cut')[0])], [0, '运行测试，已中断' + win.windowRules.clockOf(steps[1].at)]);
+  }
+});
+
+test('停止 is a button with its word while the member works', async t => {
+  const win = await open(t, { items: [task('a', 'frontend')], runs: { a: view('a', []) } });
+  const button = win.ui.find(node => node.type === 'button' && node.props['aria-label'] === '停止：Task a');
+  assert.deepEqual([win.ui.text(button), classes(button).includes('button')], ['停止', true]);
+});
+
 test('a run main holds no record of is read once per newer revision pushed: never again on its own, once more for a push that came while reading', async t => {
   const runs = { a: () => null };
   const win = await open(t, { items: [task('a', 'frontend')], runs });
@@ -841,6 +900,16 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   await press(); button('结束并让它接着做').props.onClick(); await win.redraw();
   assert.deepEqual([calls.splice(0).map(entry => entry[0]), win.ui.text(win.ui.find(node => node.props.role === 'alert'))], [['resume'], '停不下来'],
     'a refused stop sends nothing and says why; the dialog stays');
+  assert.ok(button('结束并让它接着做'), 'the member is still at its task: both ways stay open');
+
+  // The run was ended and its work could not go on: nothing is stuck any more and nothing is left to end.
+  stop = { ok: false, error: ENDED_ONLY.replace('{reason}', '角色未能启动。') };
+  button('结束并让它接着做').props.onClick(); await win.redraw();
+  assert.equal(win.ui.text(win.ui.find(node => node.props.role === 'alert')), '这次任务已经结束，但没有接着做：角色未能启动。');
+  assert.doesNotMatch(win.ui.text(dialog()), /卡/);
+  assert.deepEqual(['再等等', '结束这次任务', '结束并让它接着做'].map(word => !!button(word)), [false, false, false]);
+  button('关闭').props.onClick(); await win.redraw();
+  assert.equal(dialog(), undefined);
 
   win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend' }); await win.redraw();
   const head = win.ui.byClass('member-window-head')[0];

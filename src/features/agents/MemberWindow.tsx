@@ -3,9 +3,10 @@
 // sentence and its model. The roles' talk the shown run took part in (asking or answering) is drawn among its steps by time as chat messages; it is
 // private, so it lights no unread mark. A finished run opened from the conversation, or the last task a card opened, stands alone, its report on top;
 // a task handed back makes way for the next one, and one whose record is gone reads as nothing to do. A run that ends while the window is
-// open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
+// open keeps its steps, its report or reason now on top, until the window closes. In a wide window the steps stand at the left and the report, or the
+// latest words while there is none, at the right, each scrolling by itself. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, Stop, X } from '@phosphor-icons/react';
 import type { FastMode, Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -26,7 +27,8 @@ import { callSources, projectCalls, useClock, useUiVersion, type CallRow } from 
 import { directoryMembers, markSeen, seatModel, staysShown, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, canStop, clockOf, countWords, heldFor, isLiveRow, isLiveState,
-  isRemote, leftOpenStep, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
+  isRemote, latestWords, leftOpenStep, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, settledView,
+  stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
 import { FileCards, Markdown, openLinkInPopup, openReplyLink, replyFiles, useReadingPaths, withoutDelivery } from '../reading/feed-parts';
@@ -44,6 +46,15 @@ const HEAD_DOT: Record<Exclude<MemberMark, 'offline'>, string> = { awaiting: 'is
 // Tab's stops in the window; a table or a code block of the report is one while it scrolls sideways (Chromium's focusable scrollers).
 const FOCUSABLE = 'button:not(:disabled, [tabindex="-1"]), a[href], [tabindex="0"], .reading-markdown :is(table, pre)';
 const tabStop = (node: HTMLElement) => !/^(?:TABLE|PRE)$/.test(node.tagName) || node.scrollWidth > node.clientWidth;
+
+// The app's window is wide enough for the steps and the report side by side.
+const WIDE = '(min-width: 1200px)';
+function followWidth(changed: () => void) {
+  const media = window.matchMedia?.(WIDE);
+  media?.addEventListener('change', changed);
+  return () => media?.removeEventListener('change', changed);
+}
+const isWide = () => !!window.matchMedia?.(WIDE).matches;
 
 // The member's live calls and those that ended while the window was open (each as it ended).
 function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) {
@@ -78,6 +89,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const { member, live, kept, listed } = useMemberTasks(project, info, seat);
   const [chosen, choose] = useState<string | null>(null);
   useUiVersion();
+  const wide = useSyncExternalStore(followWidth, isWide, () => false);
   // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
   const stays = !!request.last && staysShown(request.last), last = stays || !live.length && !kept.length ? request.last : null;
   const layout = windowLayout({ live, kept, runId: request.runId, last, chosen });
@@ -85,12 +97,12 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const row = layout.selected ?? (layout.pinned ? [...listed.values()].find(item => runIdOf(item) === layout.runId) ?? null : null);
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
-  const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
+  const read = useRunView(project.id, runId, stamp), record = read.view && !isRemote(read.view) ? read.view : null;
   // The card's word was a report: with neither it nor a step kept, there is nothing of that task to show. A stopped one still says what happened.
-  const gone = !!last && !stays && !last.item.failure && read.loaded && !isRemote(read.view) && !view?.report && !view?.steps.length;
+  const gone = !!last && !stays && !last.item.failure && read.loaded && !isRemote(read.view) && !record?.report && !record?.steps.length;
   const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
   // The clock ticks only for time that runs: the shown run starting or running, not stuck, and a listed task neither stuck, waiting for the owner nor held.
-  const state = taskState(row, view), running = (state === 'starting' || state === 'running') && (!row || timeRuns(row.item));
+  const state = taskState(row, record), view = settledView(record, state), running = (state === 'starting' || state === 'running') && (!row || timeRuns(row.item));
   const moving = running || layout.tasks.some(task => timeRuns(task.item));
   const box = useRef<HTMLDivElement>(null);
   // Its head, not its cross, which would show a ring to a pointer; Tab goes on to the head's controls.
@@ -109,13 +121,13 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   };
   const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting');
   return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
-    <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
+    <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}${wide && shown ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
       <WindowHead id={nameId} name={name} seat={seat} member={member} row={gone ? null : row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
         stop={row && stoppable && <StopTask key={stoppable} row={row} />} onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} moving={moving} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} moving={moving}
-          origin={origin} name={name} talk={talk} projectId={project.id} headWords={status.words(Date.now())} />
+          origin={origin} name={name} talk={talk} projectId={project.id} wide={wide} headWords={status.words(Date.now())} />
           : <Idle model={seatModel(info, seat)} />}
       </section>
     </div>
@@ -175,8 +187,8 @@ function StopTask({ row: { terminalId, item } }: { row: CallRow }) {
     ? <span role="group" aria-label={question}><span>{question}</span>
       <button type="button" className="button small" aria-label={label} onClick={() => { ask(false); void stopWorker(terminalId, item.id); }}>{t('停止')}</button>
       <button type="button" className="button small" data-stop-focus onClick={() => ask(false)}>{t('取消')}</button></span>
-    : <button type="button" className="icon-button" data-stop-focus aria-label={label} title={t(pending ? '正在停止' : '停止')} aria-disabled={pending || undefined}
-      onClick={() => { if (!pending) ask(true); }}><Stop size={16} weight="fill" /></button>}</span>;
+    : <button type="button" className="button small" data-stop-focus aria-label={label} title={pending ? t('正在停止') : undefined} aria-disabled={pending || undefined}
+      onClick={() => { if (!pending) ask(true); }}><Stop size={14} weight="fill" />{t('停止')}</button>}</span>;
 }
 
 function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, words }, moving, stop, onMention, onClose }: {
@@ -241,9 +253,9 @@ function Idle({ model }: { model: string | null }) {
 }
 
 // The run: title, state and time, its stages, 经过 and counts on top; the report (once it ended), then the steps by stretch, below.
-function RunBody({ row, runId, read, view, state, moving, origin, name, talk, projectId, headWords }: {
+function RunBody({ row, runId, read, view, state, moving, origin, name, talk, projectId, wide, headWords }: {
   row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; moving: boolean; origin: string | null; name: string;
-  talk: readonly TalkMessage[]; projectId: string; headWords: string;
+  talk: readonly TalkMessage[]; projectId: string; wide: boolean; headWords: string;
 }) {
   // Neither main's list nor a record knows the run: it is named by where it was opened, and no state is claimed for it.
   const known = !!row || !!view, named = row?.item.title || view?.title, live = isLiveState(state);
@@ -268,7 +280,7 @@ function RunBody({ row, runId, read, view, state, moving, origin, name, talk, pr
       <Ticking live={moving}>{now => counts(now).length > 0 && <p className="member-window-counts">
         {counts(now).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}</Ticking>
     </div>
-    <Log row={row} read={read} view={view} state={state} missing={missing} name={name} time={durationOf(startedAt, endedAt, Date.now())} talk={talk} projectId={projectId} />
+    <Log row={row} read={read} view={view} state={state} missing={missing} name={name} time={durationOf(startedAt, endedAt, Date.now())} talk={talk} projectId={projectId} wide={wide} />
   </>;
 }
 
@@ -324,16 +336,20 @@ function FinalReport({ report, checks, agent, projectId, onError }: {
     {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}</div>;
 }
 
-// What the finished run left: its reason (when it did not finish), its report, and the time it took.
-function Report({ view, row, state, time, projectId }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null; projectId: string }) {
-  const [trouble, setTrouble] = useState<string | null>(null);
+type Said = { title: string; words: string | null; reason?: string | null; checks?: { passed: number; failed: number }; time?: string | null };
+// What the finished run left: its reason (when it did not finish), its report, and the time it took. Null while it runs or with neither.
+function endOf(row: CallRow | null, view: RunView | null, state: TaskState, time: string | null): Said | null {
   const failure = openStepIn(row, view) ? null : row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
   if (isLiveState(state) || !reason && !view?.report) return null;
-  const bad = state !== 'done';
+  return { title: t(state !== 'done' ? '最终汇报 · 没做完' : '最终汇报'), reason, words: view?.report ?? null, checks: view?.result?.checks, time };
+}
+
+function Report({ said: { title, words, reason, checks, time }, agent, projectId }: { said: Said; agent: RunView['agent']; projectId: string }) {
+  const [trouble, setTrouble] = useState<string | null>(null);
   return <section className="member-window-report">
-    <h3>{t(bad ? '最终汇报 · 没做完' : '最终汇报')}</h3>
+    <h3>{title}</h3>
     {reason && <p className="member-window-reason">{reason}</p>}
-    {view?.report && <FinalReport report={view.report} checks={view.result?.checks} agent={view.agent} projectId={projectId} onError={setTrouble} />}
+    {words && <FinalReport report={words} checks={checks} agent={agent} projectId={projectId} onError={setTrouble} />}
     {trouble && <p className="member-window-error" role="alert">{trouble}</p>}
     {time && <p className="member-window-facts">{t('用时 {time}', { time })}</p>}
   </section>;
@@ -345,41 +361,49 @@ const MARKS: Record<ReturnType<typeof stepMark>, ReactNode> = {
 };
 
 // The steps under their stretch titles with the roles' talk of this run among them by time, and the "N 个新步骤" button while scrolled up.
-function Log({ row, read, view, state, missing, name, time, talk, projectId }: {
+// wide: what was said (the report, else the latest words) stands in a scroller of its own beside them; otherwise the report opens the steps' own.
+function Log({ row, read, view, state, missing, name, time, talk, projectId, wide }: {
   row: CallRow | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; missing: Missing | null; name: string; time: string | null;
-  talk: readonly TalkMessage[]; projectId: string;
+  talk: readonly TalkMessage[]; projectId: string; wide: boolean;
 }) {
   const steps = view?.steps ?? [], log = useRef<HTMLDivElement>(null), seen = useRef<number | null>(null);
   const [follow, setFollow] = useState(LOG_START), [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const live = isLiveState(state);
+  const live = isLiveState(state), wasLive = useRef(live), ran = useRef(live), side = useRef<HTMLDivElement>(null);
+  const end = endOf(row, view, state, time), words = wide && !end ? latestWords(steps) : null, split = wide && !!(end ?? words);
+  const said = end ?? (words && { title: t('最近说的话'), words: words.said }), saidKey = end ? 'end' : words?.id;
   useLayoutEffect(() => {
     const node = log.current, before = seen.current;
     if (!node || !read.loaded) return;
     seen.current = steps.length;
     // First sight: a running task at its latest step, a finished one at its report.
     if (before === null) { node.scrollTop = live ? node.scrollHeight : 0; return; }
-    // Once it ended the report on top stays in view: its last steps arrive without pulling the log down or counting as new.
-    if (!live) return;
+    // Once it ended the report on top stays in view: its last steps arrive without pulling the log down or counting as new. Beside the steps it is in
+    // view anyway, so a run seen at work is followed to its last step.
+    if (!live && !(split && ran.current)) return;
     if (follow.following && steps.length > before) node.scrollTop = node.scrollHeight;
     setFollow(current => logAfterSteps(current, steps.length - before));
-  }, [steps.length, read.loaded, live, follow.following]);
-  // A run that ends while it is shown: its report or reason, now at the top, comes into view; the steps stay below it.
-  const wasLive = useRef(live);
+  }, [steps.length, read.loaded, live, split, follow.following]);
+  // A run that ends while it is shown: unless they stand beside the steps, its report or reason, now at the top, comes into view; the steps stay below it.
   useLayoutEffect(() => {
-    if (wasLive.current && !live && log.current) { log.current.scrollTop = 0; setFollow(LOG_START); }
-    wasLive.current = live;
-  }, [live]);
+    if (wasLive.current && !live && !split && log.current) { log.current.scrollTop = 0; setFollow(LOG_START); }
+    wasLive.current = live; ran.current ||= live;
+  }, [live, split]);
+  // The steps' column changes its width and what stands above them: a reader at the end stays there.
+  useLayoutEffect(() => { if (log.current && follow.following && ran.current && (live || split)) log.current.scrollTop = log.current.scrollHeight; }, [split]);
+  // New words, or the report, are read from their start.
+  useLayoutEffect(() => { if (side.current) side.current.scrollTop = 0; }, [saidKey]);
   const toEnd = () => { const node = log.current; if (node) node.scrollTop = node.scrollHeight; setFollow(LOG_START); };
   const toggle = (id: string) => setOpen(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   const note = missing ? missingText(missing, t) : !read.loaded ? null : !view ? { title: t('读不到这次任务的过程'), detail: t('它的记录现在打不开，过一会儿再看。') }
     : !steps.length && state === 'starting' ? missingText('not-started', t) : null;
   const sections = withTalk(view && steps.length ? stepSections(steps, view.progress, t) : [], talk);
-  return <div className="member-window-body">
+  const report = said && <Report said={said} agent={view?.agent ?? ''} projectId={projectId} />;
+  return <div className={`member-window-body${split ? ' is-split' : ''}`}>
     <div ref={log} className="member-window-log" tabIndex={0} role="log" aria-label={t('{title} 的处理过程', { title: row?.item.title ?? view?.title ?? name })}
       onScroll={event => { const end = atLogEnd(event.currentTarget); setFollow(current => logScrolled(current, end)); }}>
-      <Report view={view} row={row} state={state} time={time} projectId={projectId} />
+      {!split && report}
       {note && <p className="member-window-quiet"><b>{note.title}</b>{note.detail}</p>}
-      {!live && sections.length > 0 && view?.report && <h3 className="member-window-stage">{t('处理过程')}</h3>}
+      {sections.length > 0 && (split || !live && view?.report) && <h3 className="member-window-stage">{t('处理过程')}</h3>}
       {sections.map(section => <section key={section.key}>
         {section.title && <h3 className="member-window-stage">{section.title}</h3>}
         <ul className="member-window-steps">{section.lines.map(line => line.kind === 'step'
@@ -387,6 +411,7 @@ function Log({ row, read, view, state, missing, name, time, talk, projectId }: {
           : <li key={`talk:${line.talk.key}`} className="member-window-talk"><RoomTalkMessage message={line.talk} projectId={projectId} /></li>)}</ul>
       </section>)}
     </div>
+    {split && <div ref={side} className="member-window-log member-window-beside" tabIndex={0} role="region" aria-label={said?.title}>{report}</div>}
     {follow.unread > 0 && <button type="button" className="button small member-window-jump" onClick={toEnd}><ArrowDown size={16} />{t('{count} 个新步骤', { count: follow.unread })}</button>}
   </div>;
 }

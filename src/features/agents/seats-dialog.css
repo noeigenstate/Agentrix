@@ -102,7 +102,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 
 .seats-work { position: relative; display: flex; flex: 1; min-height: 0; }
 
-/* The team: the owner, the lead and the mode in one row, then the members' tiles. The scrollbar's 6px are kept free, so nothing moves when it shows. */
+/* The team: the owner, the lead and the mode in one row, then the members' table. The scrollbar's 6px are kept free, so nothing moves when it shows. */
 .seats-chart { flex: 1; min-width: 0; padding: 12px 14px 16px 20px; overflow: auto scroll; overscroll-behavior: contain; background: var(--bg-app); }
 .seats-top { display: flex; align-items: center; gap: 8px; margin: 0 -12px; padding: 0 12px 8px 0; border-bottom: 1px solid var(--hairline); --btn-fill: transparent; }
 .seats-top > svg { flex: none; color: var(--text-3); }
@@ -118,22 +118,22 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-lead-lock { display: inline-flex; flex: none; color: var(--text-3); }
 .seats-tab-count { color: var(--text-3); font-size: var(--fs-meta); font-weight: 400; }
 .seats-group-head > h4 > .seats-tab-count { margin-inline-start: 4px; }
-/* The caption stays over the scrolled tiles; a tile reached by the keys stops under it. */
-.seats-group-head { position: sticky; top: -12px; z-index: 3; display: flex; align-items: center; gap: 4px; min-height: 48px; margin: 0 -12px; padding: 0 12px; background: var(--bg-app);
-  --btn-fill: transparent; --btn-over: var(--bg-hover); }
-.seats-chart:has(.seats-group-head) { scroll-padding-top: 56px; }
+/* The caption and the column heads stay over the scrolled rows; a row reached by the keys stops under them. */
+.seats-team-head { position: sticky; top: -12px; z-index: 3; margin: 0 -12px; padding: 0 12px; background: var(--bg-app); }
+.seats-group-head { display: flex; align-items: center; gap: 4px; min-height: 48px; --btn-fill: transparent; --btn-over: var(--bg-hover); }
+.seats-chart:has(.seats-team-head) { scroll-padding-top: 88px; }
 .seats-group-head > h4 { margin: 0; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .seats-mode-note, .seats-team-empty { margin: 0; padding-bottom: 12px; color: var(--text-2); }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 /* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
-.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(208px, 1fr)); gap: 4px; margin: 0 -12px; }
+.seats-team-grid { position: relative; margin: 0 -12px; --btn-fill: transparent; --btn-over: var(--bg-hover); }
 .seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }
-/* Reordering by drag, as the project cards: each tile keeps a slot in the grid; the lifted one follows the pointer on a ground of its own, its slot a dashed well. */
+/* Reordering by drag, as the project cards: each row keeps a slot in the list; the lifted one follows the pointer on a ground of its own, its slot a dashed well. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }
 .seats-team-grid.is-reordering .seats-team-card.drag-source { position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
   transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; background: var(--bg-card); cursor: grabbing; will-change: transform; }
-/* The shadow is drawn by a layer of its own, so the tile stays a plain ground for its words. */
+/* The shadow is drawn by a layer of its own, so the row stays a plain ground for its words. */
 .seats-team-grid.is-reordering .seats-team-card.drag-source::after { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
   box-shadow: var(--shadow-dialog); pointer-events: none; }
 .seats-team-card.drag-source { pointer-events: none !important; }
@@ -141,7 +141,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0;
   border: 1px dashed color-mix(in srgb, var(--border-hover) 95%, var(--text-1)); border-radius: var(--radius-control);
   background: var(--bg-sidebar); pointer-events: none; }
-/* A member is one line of who and one of what it runs; its whole tile is pressed. */
+/* The lead is one line of who and one of what it runs, a member one row of the table; the whole of it is pressed. */
 .seats-team-card { position: relative; display: flex; flex: 1; min-width: 0; border-radius: var(--radius-control); }
 .seats-team-card:hover { background: var(--bg-card); }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
@@ -152,14 +152,34 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-tile-text { display: grid; flex: 1; align-content: start; min-width: 0; }
 .seats-tile-name { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
 .seats-tile-name > b { overflow: hidden; font-size: var(--fs-body); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.seats-team-card > [data-retire-role] { position: absolute; top: 4px; inset-inline-end: 4px; }
-.seats-team-card:has(> [data-retire-role]) .seats-tile-name { padding-inline-end: 48px; }
+.seats-team-card > [data-retire-role] { flex: none; align-self: center; margin-inline-start: 8px; }
 /* The model by its name, then its settings, which end first where the tile is narrow (the tile's title holds both whole). The line drags the model. */
 .seats-gem-words { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 20px; }
 [data-model-drag] { touch-action: none; }
 .seats-gem-name, .seats-gem-summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seats-gem-name { flex: none; max-width: 100%; }
 .seats-gem-summary { flex: 0 1 auto; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+/* The members' table. The role and the model have columns of a fixed width, the same in every row, and the duty takes what is left, so it is the first to be cut
+   (each tooltip holds its words whole). The name and the model keep 12px free at their end: with the gap, 24px part the columns. */
+.seats-team-group { --member-columns: 20px 184px 220px minmax(0, 1fr); }
+@media (width >= 1400px) { .seats-team-group { --member-columns: 20px 232px 288px minmax(0, 1fr); } }
+.seats-columns { display: grid; grid-template-columns: var(--member-columns); column-gap: 12px; align-items: center; min-height: 32px; padding-inline-end: 44px;
+  color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+.seats-columns > :first-child { grid-column: 1 / 3; }
+.seats-team-slot { border-bottom: 1px solid var(--hairline); }
+.seats-team-grid .seats-team-card { padding-inline-end: 44px; }
+.seats-team-grid .seats-tile { display: grid; grid-template-columns: var(--member-columns); gap: 0 12px; align-items: center; min-height: 48px; padding: 4px 0 4px 12px; }
+.seats-team-grid .seats-tile-text { display: contents; }
+.seats-team-grid :is(.seats-tile-name, .seats-gem-words) { padding-inline-end: 12px; }
+/* Beside a name the state's words end first: a part of a pixel off the name would already draw "…". */
+.seats-team-grid .seats-state { flex-shrink: 100000; }
+.seats-member-duty { min-width: 0; overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
+/* The fill runs under the ⋯ too, which stands beside the card. */
+.seats-team-slot:hover > .seats-team-card:not(.is-picked) { background: var(--bg-card); }
+.seats-team-grid .seats-tile[aria-pressed="true"] { background: none; box-shadow: none; }
+.seats-team-grid .seats-team-card:has(> .seats-tile[aria-pressed="true"]) { background: var(--bg-selected); box-shadow: inset 2px 0 var(--select-bar); }
+.seats-team-slot > [data-role-more] { position: absolute; top: calc(50% - 16px); inset-inline-end: 6px; }
+.seats-team-slot.drag-placeholder > [data-role-more] { visibility: hidden; }
 /* A button that opens a model list. */
 .seats-gem { display: flex; flex: none; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 7px 12px; border: 1px solid var(--hairline);
   border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: inherit; text-align: start; cursor: pointer; }
@@ -446,7 +466,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list { position: relative; isolation: isolate; }
 :is(.seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list)::before { content: ''; position: absolute; inset: 0; z-index: -1;
   background: inherit; }
-/* A lifted tile leaves the list: the list rises with it over the bars and the right column. */
+/* A lifted row leaves the list: the list rises with it over the bars and the right column. */
 .seats-chart:has(.seats-team-grid.is-reordering) { z-index: 100; }
 .seats-head, .seats-toolbar { background: var(--bg-app); }
 .seats-head { border-radius: 15px 15px 0 0; overflow: clip; }
@@ -474,6 +494,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-top > .seats-team-card :is(.seats-tile-name, .seats-gem-words) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
   .seats-top > .seats-team-card :is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary) { white-space: normal; overflow-wrap: anywhere; }
   .seats-group-head { min-height: 40px; }
+  /* No room is left for the duty: the details say it. */
+  .seats-team-group { --member-columns: 20px 132px minmax(0, 1fr); }
+  .seats-member-duty, .seats-columns > :last-child { display: none; }
 }
 /* A low column scrolls as one: its lists stand open in it, under the member's name, which stays. */
 @container seats-column (height < 520px) {

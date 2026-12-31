@@ -40,7 +40,8 @@ function fixture(t, seat, { conductor = false, query = {}, answer = async (_valu
     launchRemote: async () => ({ cwd, connection: channel, spawn() {} }),
     credentials: { read: () => null }, usage: { record: () => ({ snapshot: {}, deltaUsdMicros: 0 }) } });
   const emit = event => {
-    assert.equal(validEvent({ ...event, transport: 'claude-sdk' }), true, event.type);
+    // A role's activity goes to its helper alone, never to a window.
+    if (event.type !== 'worker.activity') assert.equal(validEvent({ ...event, transport: 'claude-sdk' }), true, event.type);
     events.push(event);
     if (event.type === 'input.receipt' && event.payload.status === 'delivered') ran.push([event.payload.clientMessageId, on]);
     for (const item of waiting.splice(0)) if (item.match(event)) item.resolve(event); else waiting.push(item);

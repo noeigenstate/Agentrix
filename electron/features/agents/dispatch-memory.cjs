@@ -27,6 +27,13 @@ function loadRunSteps() {
   return loadedRunSteps = { ...steps, stepRedactor };
 }
 
+function privacyRedactor(env) {
+  let username = '';
+  try { username = userInfo().username; } catch {}
+  return loadRunSteps().stepRedactor({ homes: [homedir(), env.HOME, env.USERPROFILE].filter(Boolean),
+    users: [env.USER, env.USERNAME, username].filter(Boolean) });
+}
+
 let loadedMemoryModules;
 function memoryModules() {
   try {
@@ -65,8 +72,10 @@ function openDispatchMemory(cwd, { env = process.env, dbPath, readOnly = false, 
       }
     }
   }
-  return { available: !reason, reason, db, ...location,
-    reader: reason ? null : modules.createMemoryReader(db),
+  const reader = reason ? null : modules.createMemoryReader(db);
+  return { available: !reason, reason, db, ...location, reader,
+    runTrail: (id, folder) => runTrail(reader, id, { env, folder }),
+    leadTrail: id => leadTrail(runTrail(reader, id, { env })),
     writer: readOnly ? null : modules.createMemoryWriter(db, { spoolDir: location.dir }),
     startBlockers: (taskId, dependsOn) => reason ? null : modules.startBlockers(db, taskId, dependsOn),
     latestCiChecks: sha => modules.latestCiChecks(db, sha),
@@ -336,8 +345,12 @@ function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
   if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
   // The task and the owner's rules never yield. Team memory comes next and takes what is left up to its cap; the board,
   // the related records and the role findings share the rest, so they are what yields to it.
-  const team = teamOf(Math.min(small ? 560 : 1500, remaining()));
-  if (team?.markdown) sections.push(team.markdown);
+  const teamWithin = taken => teamOf(Math.min(small ? 560 : 1500, remaining() - taken));
+  let prior = priorAttempt(memory, taskId, id, Math.min(PRIOR_BYTES, remaining()));
+  let team = teamWithin(prior ? Buffer.byteLength(prior) + 2 : 0);
+  // The owner's locked entries are listed whatever their share, so the earlier run yields to them.
+  if (prior && Buffer.byteLength([prior, team?.markdown].filter(Boolean).join('\n\n')) > remaining()) { prior = ''; team = teamWithin(0); }
+  sections.push(...[prior, team?.markdown].filter(Boolean));
   if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
   const board = !small && briefTaskBoard(active, remaining());
   if (board) sections.push(board);
@@ -348,6 +361,90 @@ function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
   // Beside this task and run alone the project holds nothing a memory tool could find, so the brief names none.
   const usable = sections.length > 1 || others || checks;
   return { contracts: team?.delivered, context: [...sections, ...(usable ? [footer] : [])].join('\n\n') };
+}
+
+const TRAIL_STEPS = 5, TRAIL_FILES = 50, PRIOR_BYTES = 500;
+const END_WORDS = { killed: 'stopped', lost: 'its process was lost', no_living_worker: 'its process was lost', 'restart-interrupted': 'cut off by a restart',
+  'no-result': 'it stopped without finish_role', unconfirmed: 'its start was never confirmed', capacity: 'the model was out of capacity',
+  permission: 'a refused step blocked it', scope: 'it changed files outside its scope' };
+
+// A step names at most its command, never the output.
+function stepWords({ act, check, said, detail, phrase, items, area }) {
+  const files = act === 'read' || act === 'edit' || act === 'look' ? items.join(', ') : '';
+  return [act, check?.key || said || files || detail || phrase || area].filter(Boolean).join(' ');
+}
+
+// The changed files on disk that a run without a stored file list may have written: in its scope, and written while it ran, or
+// written since under the name of a file its steps edited. A checkout names no author, so none of them is certain.
+function touchedFiles(folder, { allow, startedAt, endedAt, steps }) {
+  if (!allow.length || !path.isAbsolute(folder ?? '')) return [];
+  const edited = new Set(steps.filter(step => step.act === 'edit').flatMap(step => step.items));
+  try {
+    const { root, files } = snapshot(folder);
+    return [...files.keys()].filter(file => {
+      if (!matches(allow, file)) return false;
+      const stat = fs.statSync(path.join(root, file), { throwIfNoEntry: false }), at = stat && Math.floor(stat.mtimeMs);
+      return stat && at >= startedAt && (at <= (endedAt ?? Infinity) || edited.has(path.posix.basename(file)));
+    });
+  } catch { return []; }
+}
+
+// What a run without a handback did, its text scrubbed, or null when nothing is known of it.
+function runTrail(reader, id, { env, folder }) {
+  const known = reader?.runTrail(id);
+  if (!known || known.available === false) return null;
+  const { confirmed, reason, endedAt, stoppedBy, changed } = known, redact = privacyRedactor(env);
+  const line = (value, limit) => cutLine(redact(value ?? ''), limit);
+  const steps = known.steps.slice(-TRAIL_STEPS).map(step => ({ what: line(stepWords(step), 200), state: step.status }));
+  const mayHaveChanged = changed.length || known.seen.length ? known.seen : touchedFiles(folder ?? known.cwd, known);
+  return { confirmed, endedAt, reason, stoppedBy, detail: line(known.detail, 300), steps, progress: line(known.progress, 2000), changed, mayHaveChanged,
+    empty: !(steps.length || known.progress || changed.length || mayHaveChanged.length) };
+}
+
+// The part of a run's trail the lead reads beside its result.
+function leadTrail(trail) {
+  if (!trail || trail.empty) return {};
+  const { steps, progress, changed, mayHaveChanged } = trail, may = mayHaveChanged.slice(0, Math.max(0, TRAIL_FILES - changed.length));
+  const more = changed.length + mayHaveChanged.length - Math.min(changed.length, TRAIL_FILES) - may.length;
+  return { trail: { steps, ...(progress && { progress }), ...(changed.length && { changedFiles: changed.slice(0, TRAIL_FILES) }),
+    ...(may.length && { mayHaveChanged: may }), ...(more && { moreFiles: more }) } };
+}
+
+function trailFiles(label, files, limit) {
+  let count = files.length;
+  const line = () => `- ${label}: ${files.slice(0, count).join(', ')}` + (count < files.length ? ` (+${files.length - count} more)` : '');
+  while (count && Buffer.byteLength(line()) > limit) count--;
+  return count ? line() : '';
+}
+
+// The latest earlier run of this task, when it did not hand back: why it ended, its last steps and the files it left, so a new run goes
+// on from there. A run whose start never came up is passed over. The fixed lines come first, then the files; the steps take what is left.
+function priorAttempt(memory, taskId, runId, limit) {
+  const earlier = memory.runTrail && memory.db?.prepare('SELECT id FROM runs WHERE task_id=? AND id<>? ORDER BY started_at DESC,rowid DESC').all(taskId, runId);
+  for (const { id } of earlier ?? []) {
+    const trail = memory.runTrail(id, memory.gitRoot);
+    if (trail?.empty && !trail.confirmed) continue;
+    return trail && !trail.empty && trail.endedAt != null ? priorSection(trail, memory.gitRoot, limit) : '';
+  }
+  return '';
+}
+
+function priorSection({ reason, stoppedBy, detail, steps, changed, mayHaveChanged }, root, limit) {
+  const here = files => files.filter(file => root && fs.existsSync(path.join(root, file)));
+  const why = (END_WORDS[reason] ?? `it failed (${reason})`) + (stoppedBy ? ` by the ${stoppedBy}` : '') + (detail && ': ' + detail);
+  const files = [trailFiles('It changed', here(changed), 110), trailFiles('It may have changed', here(mayHaveChanged), 110)].filter(Boolean);
+  const head = '## Prior attempt\n- The last run ended without a handback: ' + cutLine(why, 90);
+  const guide = () => `- ${files.length ? 'Look at these files first, trust' : 'Trust'} nothing unproven, go on instead of starting over.`;
+  const text = shown => [head, ...(shown.length ? ['- Last steps: ' + shown.join('; ')] : []), ...files, guide()].join('\n');
+  const shown = steps.map(({ what, state }) => `${cutLine(what, 60)} (${state})`);
+  while (shown.length && Buffer.byteLength(text(shown)) > limit) shown.shift();
+  while (files.length && Buffer.byteLength(text(shown)) > limit) files.pop();
+  return Buffer.byteLength(text(shown)) <= limit ? text(shown) : '';
+}
+
+function cutLine(value, limit) {
+  const line = value.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  return Buffer.byteLength(line) <= limit ? line : utf8Prefix(line, limit - 3) + '…';
 }
 
 function utf8Prefix(text, limit) {
@@ -734,12 +831,8 @@ function createStepTracker({ id, cwd, repo, env = process.env, send, interval = 
   const init = () => {
     if (api) return;
     api = loadRunSteps();
-    const homes = [homedir(), env.HOME, env.USERPROFILE].filter(Boolean);
-    let username = '';
-    try { username = userInfo().username; } catch {}
-    const users = [env.USER, env.USERNAME, username].filter(Boolean);
     const areaOf = areaResolver(cwd, typeof repo === 'function' ? repo() : repo);
-    options = { redact: api.stepRedactor({ homes, users }), ...(areaOf && { areaOf }) };
+    options = { redact: privacyRedactor(env), ...(areaOf && { areaOf }) };
     fold = api.emptyFold();
   };
   const sendDirty = () => {

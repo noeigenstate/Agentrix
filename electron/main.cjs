@@ -330,7 +330,8 @@ const host = {
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
   isStartupRestore, startRestored,
-  createNativeSessions: options => carryOn.hearStops(createNativeSessions({ ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore })),
+  createNativeSessions: options => attachedFiles.hearSends(carryOn.hearStops(createNativeSessions({
+    ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }))),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerRoleStarts({ control: options.control, processBudget });
@@ -387,7 +388,7 @@ process.once('exit', abnormalExit.leave);
 const carryOn = createCarryOn({ host, heldMessages, file: path.join(app.getPath('userData'), 'carry-on.json'), version: app.getVersion(),
   keeps: abnormalExit.enabled, ended: abnormalExit.ended, closedAt: abnormalExit.closedAt });
 host.goesOn = carryOn.goesOn;
-const attachedFiles = createAttachedFiles({ profile: app.getPath('userData'), findProject, remoteFor: id => remoteFor(id), send,
+const attachedFiles = createAttachedFiles({ profile: app.getPath('userData'), findProject, remoteFor: id => remoteFor(id), send, translate: t,
   waiting: () => [...sessions.keys()].flatMap(id => heldMessages.unsent(id)).map(({ text }) => text).join('\n') });
 host.rememberNativeInput = attachedFiles.hearInput(carryOn.hearOwner(host.rememberNativeInput));
 const wakeLead = (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice);

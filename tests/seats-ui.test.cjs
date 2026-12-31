@@ -522,10 +522,10 @@ test('Escape closes the open menu first and then the dialog; the X closes it too
   assert.equal(h.closed.length, 2);
 });
 
-test('the team is a list of tiles beside one details column, which goes under the list in a narrow window', () => {
+test('the team is a table of one-line rows beside one details column, which goes under the list in a narrow window', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
-  assertRule(css, '.seats-team-grid', { 'grid-template-columns': 'repeat(auto-fill, minmax(208px, 1fr))' });
-  assertRule(css, '.seats-tile', { 'min-height': '56px' });
+  assert.equal(css.rule('.seats-team-grid')['grid-template-columns'], undefined, 'one member a line');
+  assertRule(css, '.seats-team-grid .seats-tile', { 'min-height': '48px' });
   assertRule(css, '.seats-work > .seats-column', { flex: 'none', width: '320px' });
   assert.equal(css.rule('.seats-work > .seats-column', '@media (width >= 1400px)').width, '360px');
   assert.equal(css.rule('.seats-work', '@media (width < 860px)')['flex-direction'], 'column');

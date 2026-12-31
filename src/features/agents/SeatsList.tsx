@@ -12,11 +12,11 @@ import { roleDefinition, roleName } from './RoleEditor';
 import { ChangedMark, englishName, RetiredTag, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
 import type { DialogPart } from './SeatsDialog';
 
-// The team dialog's left side: the owner, the lead and the members as tiles, or the role library as rows. A pressed member shows in the right column (SeatsDetails).
+// The team dialog's left side: the owner and the lead, the members as a table, or the role library as rows. A pressed member shows in the right column (SeatsDetails).
 
-// A tile is picked up by its name and icon; its model line drags the model instead.
+// A member's row is picked up by its icon, name and duty; its model drags the model instead. Its ⋯ stands beside the card and lifts nothing.
 const liftsCard = (target?: Element | null) => !!target && !target.closest('[data-model-drag]');
-// The members after the lead, reordered as the project cards are; the list scrolls while a tile is held near its edge.
+// The members after the lead, reordered as the project cards are; the list scrolls while a row is held near its edge.
 export const ROLE_CARDS: ReorderTarget = {
   slots: ':scope > [data-role-slot]', slotId: slot => slot.dataset.roleSlot!,
   item: target => {
@@ -31,16 +31,25 @@ function RoleIcon({ id }: { id: string }) {
   return <span className="seats-role-icon"><Icon size={16} aria-hidden="true" /></span>;
 }
 
+// The ⋯ of a member's or a library row. A plain function: both rows draw the same button.
+function moreButton({ state: { popup: { menu, openMenu } }, role }: DialogPart & { role: TeamRole }) {
+  const id = role.id, more = t('{seat}：角色操作', { seat: roleName(role) });
+  return <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}
+    onClick={event => openMenu(id, event.currentTarget)}><DotsThree size={20} weight="bold" aria-hidden="true" /></button>;
+}
+
+// The lead's entry on two lines, or a member's row, which also says its duty.
 function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; changed: boolean }) {
   const { info, catalog, label } = state.source, { startDrag, dragged, over } = state.drag, { selection, shown, reorder } = state;
   const id = role.id, lead = role.kind === 'lead', name = roleName(role), seat = getSlot(state.draft.working, id), model = seat?.model;
   const modelName = model ? label(model) : t('未设置');
   const summary = seat ? [effortWord(seat.effort, t), fastWord(runningFast(info, seat), t), seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ') : '';
-  const words = [modelName, summary].filter(Boolean).join(' · ');
+  const words = [modelName, summary].filter(Boolean).join(' · '), duty = lead ? '' : roleDuty(role), dutyId = duty ? `seats-duty-${id}` : undefined;
   const classes = ['seats-team-card', lead && 'is-lead', over === id && 'is-over', selection.ids.includes(id) && 'is-picked', reorder.drag?.id === id && 'drag-source'];
   return <article className={classes.filter(Boolean).join(' ')} data-seat={id} data-slot={id} aria-label={name} inert={selection.on || undefined}>
     <button type="button" className="seats-tile" data-pick={id} data-ultracode-on={seat?.ultracode || undefined} aria-controls="seats-details"
       aria-pressed={!selection.on && !state.panels.paletteOpen && shown?.id === id} title={words} aria-label={t('{seat}：选择模型（{model}）', { seat: name, model: words })}
+      aria-describedby={dutyId}
       onPointerDown={event => { if (model && (lead || !liftsCard(event.target as Element))) startDrag(event, model, id); }}
       onClick={event => { if (!dragged.current || event.detail === 0) state.choose(id, event.detail === 0); }}>
       <RoleIcon id={id} />
@@ -54,6 +63,7 @@ function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; chang
         <span className="seats-gem-words" data-model-drag>
           {model && <i className="seats-mk" data-family={rowFor(catalog, model)?.family ?? agentOfModel(model)} aria-hidden="true" />}
           <span className="seats-gem-name">{modelName}</span>{summary && <span className="seats-gem-summary">{summary}</span>}</span>
+        {duty && <span className="seats-member-duty" id={dutyId} title={duty}>{duty}</span>}
       </span>
     </button>
     {role.deprecated && role.enabled && <button type="button" className="seats-btn is-small is-filled" data-retire-role={id}
@@ -61,20 +71,25 @@ function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; chang
   </article>;
 }
 
-// The caption with what starts a change of the team; while members are picked, their bar.
-function TeamHead({ state, count, selectable }: DialogPart & { count: number; selectable: boolean }) {
+// The caption with what starts a change of the team, or the picked members' bar; then why the members rest, and the heads of their columns.
+// Each row's own words name its parts, so the heads are for the eye alone.
+function TeamHead({ state, count, note }: DialogPart & { count: number; note: string | false }) {
   // The button is gone once the library shows: its tab takes the focus first.
   const openLibrary = () => {
     state.panels.dialog.current?.querySelector<HTMLElement>('[data-routing-tab="library"]')?.focus({ preventScroll: true });
     state.switchTab('library');
   };
-  return <div className="seats-group-head">
-    <h4 id="seats-team-group-title" className={state.selection.on ? 'seats-sr-only' : undefined}>{t('团队成员')}<span className="seats-tab-count">{count}</span></h4>
-    {state.selection.on ? <TeamSelectBar selection={state.selection} /> : <>
-      <span className="seats-grow" />
-      {selectable && <button type="button" className="seats-btn" data-team-select aria-pressed={false} onClick={state.selection.toggle}>{t('选择')}</button>}
-      <button type="button" className="seats-btn" data-add-role onClick={openLibrary}><Plus size={16} aria-hidden="true" />{t('添加角色')}</button>
-    </>}
+  return <div className="seats-team-head">
+    <div className="seats-group-head">
+      <h4 id="seats-team-group-title" className={state.selection.on ? 'seats-sr-only' : undefined}>{t('团队成员')}<span className="seats-tab-count">{count}</span></h4>
+      {state.selection.on ? <TeamSelectBar selection={state.selection} /> : <>
+        <span className="seats-grow" />
+        {!note && count > 0 && <button type="button" className="seats-btn" data-team-select aria-pressed={false} onClick={state.selection.toggle}>{t('选择')}</button>}
+        <button type="button" className="seats-btn" data-add-role onClick={openLibrary}><Plus size={16} aria-hidden="true" />{t('添加角色')}</button>
+      </>}
+    </div>
+    {note && <p className="seats-mode-note" role="status">{t(note)}</p>}
+    {count > 0 && <div className="seats-columns" aria-hidden="true"><span>{t('角色')}</span><span>{t('模型')}</span><span>{t('职责')}</span></div>}
   </div>;
 }
 
@@ -84,7 +99,7 @@ export function TeamRoster({ state }: DialogPart) {
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline), conductor = !!config.conductor, empty = team.length === 0, english = englishName('owner');
   const modeNote = empty ? '指挥家模式已关闭：总指挥自己完成所有任务。' : '指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。';
-  // A lifted tile leaves its slot: the slot keeps the height it had, or its row would shrink under the pointer.
+  // A lifted row leaves its slot: the slot keeps the height it had, or it would shrink under the pointer.
   const pickUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const slot = (event.target as Element).closest<HTMLElement>('[data-role-slot]');
     slot?.style.setProperty('--slot-height', `${slot.offsetHeight}px`);
@@ -105,14 +120,13 @@ export function TeamRoster({ state }: DialogPart) {
         {t('指挥家模式')}<i aria-hidden="true" /></button>
     </div>
     <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">
-      <TeamHead state={state} count={team.length} selectable={conductor && !empty} />
-      {!conductor && <p className="seats-mode-note" role="status">{t(modeNote)}</p>}
+      <TeamHead state={state} count={team.length} note={!conductor && modeNote} />
       {empty ? <p className="seats-team-empty" data-team-empty>{t('团队里还没有成员。点「添加角色」从角色库挑选。')}</p>
         : <div className={`seats-team-grid${conductor ? '' : ' is-unavailable'}${drag ? ' is-reordering' : ''}`} aria-disabled={!conductor || undefined}
           inert={!conductor || undefined} onPointerDown={pickUp} onClickCapture={onClickCapture}>
           {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
             <RoleTile state={state} role={role} changed={changed.includes(role.id)} />
-            {state.selection.on && <TeamPick role={role} selection={state.selection} />}</div>)}
+            {state.selection.on ? <TeamPick role={role} selection={state.selection} /> : moreButton({ state, role })}</div>)}
         </div>}
     </section>
   </div>;
@@ -146,8 +160,7 @@ export function RoleActions({ state, role, library }: DialogPart & { role: TeamR
 
 type PicksProps = { visible: TeamRole[]; picks: LibraryPicks; setPicks: (picks: LibraryPicks) => void };
 function LibraryRow({ state, role, visible, picks, setPicks }: DialogPart & PicksProps & { role: TeamRole }) {
-  const { edit, change, editor } = state.roles, { openMenu, menu } = state.popup, id = role.id, name = roleName(role), english = englishName(id);
-  const more = t('{seat}：角色操作', { seat: name });
+  const { edit, change, editor } = state.roles, id = role.id, name = roleName(role), english = englishName(id);
   // The button goes with the press: the row's own ⋯ takes the focus.
   const join = (button?: HTMLElement) => {
     button?.closest('[data-library-role]')?.querySelector<HTMLElement>('[data-role-more]')?.focus({ preventScroll: true });
@@ -163,8 +176,7 @@ function LibraryRow({ state, role, visible, picks, setPicks }: DialogPart & Pick
     <span className="seats-row-end">{Object.hasOwn(picks.counts, id) && canCopy(role) ? <LibraryCount role={role} picks={picks} setPicks={setPicks} />
       : role.enabled ? <span className="seats-library-joined"><Check size={14} aria-hidden="true" />{t('已加入')}</span>
         : <button type="button" className="seats-btn" data-toggle-role={id} onClick={event => join(event.currentTarget)}>{t('加入团队')}</button>}</span>
-    <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}
-      onClick={event => openMenu(id, event.currentTarget)}><DotsThree size={20} weight="bold" aria-hidden="true" /></button>
+    {moreButton({ state, role })}
   </li>;
 }
 

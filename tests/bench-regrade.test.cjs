@@ -5,6 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { regrade, readTap } = require('../bench/regrade.cjs');
+const { afterRun, summary } = require('../bench/run.cjs');
+const { loadTask } = require('../bench/lib/task.cjs');
+const { createProject } = require('../bench/lib/project.cjs');
 
 // Inside a test process a nested `node --test` runs nothing.
 delete process.env.NODE_TEST_CONTEXT;
@@ -110,4 +113,33 @@ test('skipped and todo tests did not pass, subtests are left out, and two tests 
   assert.deepEqual([...readTap('ok 1 - a \\# b\r\n    ok 1 - inner\nok 2 - c # SKIP later\nnot ok 3 - d # TODO\nnot ok 4 - e\n')],
     [['a # b', true], ['c', false], ['d', false], ['e', false]]);
   assert.throws(() => readTap('ok 1 - a\nok 2 - a\n'), /同名/);
+});
+
+// What bench/run.cjs does once the window closed, on a made-up project the solver left with `source` in it.
+async function gradedRun(root, name, source) {
+  const task = loadTask(path.join(root, 'bench/tasks'), '90'), resultsDir = path.join(root, name), stages = [], results = { task: '90', mode: 'solo', status: 'done' };
+  fs.mkdirSync(resultsDir);
+  const project = createProject(task, path.join(root, name + '-project'));
+  fs.mkdirSync(path.join(project.dir, 'src'));
+  fs.writeFileSync(path.join(project.dir, 'src/index.js'), source);
+  await afterRun({ task, project, resultsDir, profile: path.join(root, 'profile'), leadTurns: null, stage: stage => stages.push(stage) }, results);
+  return { results, resultsDir, stages, project };
+}
+
+test('every run is graded by strict/ on its own copies; a task without it records none, and strict tests that do not hold end nothing', async t => {
+  t.mock.method(console, 'error', () => {});
+  const root = fixture(t, { products: [] }), strict = path.join(root, 'bench/tasks/90/strict');
+  const { results, resultsDir, stages, project } = await gradedRun(root, 'one', GOOD.replace('n / 2', 'n'));
+  assert.deepEqual([results.strict.missed, results.strict.tests, results.strict.reference.passed, results.strict.runs.map(run => run.passed)],
+    [['halves'], ['adds | #1', 'halves', 'steady'], 3, [2, 2, 2]]);
+  assert.deepEqual(fs.readdirSync(path.join(resultsDir, 'strict-output')).sort(), ['1.txt', '2.txt', '3.txt', 'reference.txt']);
+  assert.deepEqual([stages, fs.readdirSync(project.dir).sort()], [['更严验收'], ['.git', 'package.json', 'src']]);
+  assert.match(summary(results), / · 更严验收 漏 1 \/ 3 · /);
+  assert.deepEqual((await gradedRun(root, 'broken', 'export const add = ;')).results.strict.missed, ['adds | #1', 'halves', 'steady']);
+  fs.appendFileSync(path.join(strict, 'acceptance.test.js'), "test('never', () => assert.fail());\n");
+  const failed = (await gradedRun(root, 'two', GOOD)).results;
+  assert.match(failed.strict.error, /参考答案没有全过[^]*never/);
+  assert.deepEqual([failed.status, 'error' in failed], ['done', false]);
+  fs.rmSync(strict, { recursive: true });
+  assert.equal((await gradedRun(root, 'three', GOOD)).results.strict, null);
 });

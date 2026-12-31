@@ -211,7 +211,15 @@ function stateFinishReason(state, payloadReason, failureReason) {
 async function driveWorker({ spec, payload, stream, create, approval, initialImages = payload.images, initialConsume = null, resolveImageRef = null }) {
   let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed', failureReason = null;
   let runtime, closing, cancelled, refusal, continued = false;
-  const pendingConsume = new Map();
+  const pendingConsume = new Map(), openRequests = new Set();
+  // The stuck check (agents/member-stuck.cjs) leaves a role alone while the owner is asked; its silence counts from the answer.
+  const tellAwaiting = ({ type, payload: { requestId } }) => {
+    const before = openRequests.size > 0;
+    if (type === 'request.opened') openRequests.add(requestId); else openRequests.delete(requestId);
+    const awaitingOwner = openRequests.size > 0;
+    if (awaitingOwner === before) return;
+    createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { awaitingOwner, ...(!awaitingOwner && { lastMessageAt: Date.now() }) });
+  };
   const consumeFor = id => { const fn = pendingConsume.get(id); if (!fn) return; pendingConsume.delete(id); try { fn(); } catch {} };
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
   const ended = () => !runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state);
@@ -226,6 +234,7 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
     else if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; failureReason ??= eventFailureReason(event); }
     // Control can be delivered synchronously while emit handles turn.completed.
     stream.emit(event);
+    if (spec.kind !== 'ssh' && !event.replay && ['request.opened', 'request.resolved'].includes(event.type)) tellAwaiting(event);
     if (event.type === 'request.resolved' && !event.replay) refusal ??= approval?.publishRefusal(event);
     if (event.type !== 'session.state') return;
     state = event.payload.state;

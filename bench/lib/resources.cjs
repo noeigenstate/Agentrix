@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
 const { workerIds } = require('../../electron/features/cli-adapters/workers.cjs');
+const { writeFileAtomic } = require('../../electron/atomic-write.cjs');
 const { alive } = require('./driver.cjs');
 const { programOf, ownFolders } = require('./program.cjs');
 
@@ -223,7 +224,7 @@ class Resources {
     const value = { version: 1, intervalMs, cores: os.availableParallelism(), memoryTotalMB: Math.round(os.totalmem() / 2 ** 20), startedAt,
       samples: record.looks.map(look => record.sample(look, base)),
       phases: this.phases.map(({ name, from, to }) => ({ name, from: from - base, to: (to ?? Date.now()) - base })), seen: record.seen(), afterQuit };
-    fs.writeFileSync(file, JSON.stringify(value));
+    writeFileAtomic(file, JSON.stringify(value));
     return { file, missed: counted < 0 ? null : counted - seen, sampler: this.ownCost(), left: afterQuit.checks.at(-1)?.left.length ?? null };
   }
 

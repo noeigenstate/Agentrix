@@ -302,6 +302,21 @@ function createDispatchIntake(deps) {
     refused: value => deps.dispatchRefused?.(value),
   });
   const discardPrevious = id => deps.dispatchRefused?.({ id, code: 'dispatch.conversation_changed' });
+  // The runs ended by the owner's 结束并让它接着做 whose lead is not told yet: it hears of the end and of what became of the work in one notice.
+  const carrying = new Set();
+  async function tellCarriedOn({ s, project, event, release, signed, current }, outcome) {
+    carrying.add(event.id);
+    try {
+      const carriedOn = await outcome;
+      if (!inboxes.has(s.terminalId)) return release?.(false);
+      const lead = deps.sessions?.get(s.terminalId) ?? s;
+      if (!current(lead)) {
+        release?.(false);
+        return discardPrevious(event.id);
+      }
+      await deps.roleEnded?.(lead, project, carriedOn ? { ...event, carriedOn } : event, release, signed);
+    } finally { carrying.delete(event.id); }
+  }
   const completionHolds = new WeakMap();
   const brokerImages = createBrokerImageStash(deps.now);
   const watchedBrokerChannels = new WeakSet();
@@ -597,7 +612,10 @@ function createDispatchIntake(deps) {
         release?.(false);
         return DispatchInbox.RETRY;
       }
-      deps.roleEnded?.(lead, project, event, release, signed);
+      // The restart is not awaited here: its own events come through this very inbox. An SSH notice has no place for the line.
+      const outcome = project.kind !== 'ssh' && !ownerRun && event.reason === 'killed' && event.stoppedBy === 'owner' && deps.roomHost?.carryOnOf?.(event.id);
+      if (outcome) void tellCarriedOn({ s, project, event, release, signed, current }, outcome).catch(deps.report);
+      else deps.roleEnded?.(lead, project, event, release, signed);
     } else if (!refused || signed && roomRefused && project.kind !== 'ssh') {
       // A poll can end the card after a switch. Only a handback rejected by the room settles that run.
       try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished', refused }); }
@@ -878,6 +896,7 @@ function createDispatchIntake(deps) {
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
   async function awaitingRoleVerification(terminalId, id) {
+    if (carrying.has(id)) return true;
     const entry = inboxes.get(terminalId);
     if (!entry || !deps.roomHost?.needsLeadNotice) return false;
     return needsRoomCheck(await entry.inbox.pendingEnd(id)) || needsRoomCheck(await entry.delivery?.pendingEnd(id));

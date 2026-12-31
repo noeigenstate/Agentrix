@@ -1,15 +1,18 @@
 // Runs the bench/tasks questions in solo mode (conductor mode off) and team mode (on) in a batch, one `node bench/run.cjs <task> <mode>`
 // at a time, so each run is set up, measured and recorded exactly as a single bench run (isolated profile, the four run settings
 // and team template copied read-only from the real profile, the same results.json). This script only orders the runs, lists
-// their results folders in batch.json and writes summary.md; it also summarizes and compares runs bench/run.cjs wrote before.
+// their results folders in batch.json and writes summary.md; with --compare-app it alternates two builds on each task.
+// It also summarizes and compares runs bench/run.cjs wrote before.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { programOf, programText } from '../bench/lib/program.cjs';
-import { compareTable, readGroup, readGroups, summaryMarkdown } from './mode-speed-check-report.mjs';
+import atomicWrite from '../electron/atomic-write.cjs';
+import { compareTable, readGroup, readGroups, sidesText, summaryMarkdown } from './mode-speed-check-report.mjs';
 
+const { writeFileAtomic } = atomicWrite;
 export const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 export const RUNNER = path.join(ROOT, 'bench', 'run.cjs');
 const TASKS_DIR = path.join(ROOT, 'bench', 'tasks');
@@ -23,7 +26,7 @@ const RUN_ARGS = { solo: ['solo'], team: ['team'], 'team-same': ['team', '--same
   'multi-codex': ['solo', '--own-agents', '--solo-agent', 'codex'], 'multi-agy': ['solo', '--own-agents', '--solo-agent', 'agy'] };
 const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|vendors]'
   + ' [--repeat N] [--label <名字>] [--tasks <题目目录>]'
-  + ' [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--dry-run]\n'
+  + ' [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--compare-app <Agentrix.exe>] [--dry-run]\n'
   + 'node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]\n'
   + 'node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>';
 
@@ -42,9 +45,9 @@ function repeatCount(text) {
 
 export function options(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    mode: { type: 'string', default: 'both' }, repeat: { type: 'string', default: '1' }, label: { type: 'string' }, tasks: { type: 'string' },
+    mode: { type: 'string', default: 'both' }, repeat: { type: 'string' }, label: { type: 'string' }, tasks: { type: 'string' },
     'source-profile': { type: 'string' }, out: { type: 'string' }, resume: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, summarize: { type: 'boolean' },
-    compare: { type: 'boolean' }, app: { type: 'string' }, help: { type: 'boolean' } } });
+    compare: { type: 'boolean' }, app: { type: 'string' }, 'compare-app': { type: 'string' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const label = values.label ?? null, out = values.out ? path.resolve(values.out) : null;
   if (values.summarize && values.compare) throw new Error('--summarize 和 --compare 只能选一个\n' + help);
@@ -60,15 +63,20 @@ export function options(args) {
   const tasksDir = path.resolve(values.tasks ?? TASKS_DIR), known = taskIds(tasksDir);
   for (const id of positionals) if (!known.includes(id)) throw new Error('题目目录里没有题号 ' + id + '（有：' + known.join('、') + '）\n' + help);
   if (![...MODES, ...Object.keys(GROUPS)].includes(values.mode)) throw new Error('--mode 只能是 ' + [...MODES, ...Object.keys(GROUPS)].join('、') + '\n' + help);
+  // Two builds take turns: a round of A B and one of B A, unless --repeat says otherwise.
+  const repeat = repeatCount(values.repeat ?? (values['compare-app'] ? '2' : '1'));
   return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: GROUPS[values.mode] ?? [values.mode],
-    repeat: repeatCount(values.repeat), label, tasksDir, sourceProfile: values['source-profile'] ? path.resolve(values['source-profile']) : null,
-    out, dryRun: !!values['dry-run'], ...(values.resume && { resume: true }), ...(values.app && { app: path.resolve(values.app) }) };
+    repeat, label, tasksDir, sourceProfile: values['source-profile'] ? path.resolve(values['source-profile']) : null,
+    out, dryRun: !!values['dry-run'], ...(values.resume && { resume: true }), ...(values.app && { app: path.resolve(values.app) }),
+    ...(values['compare-app'] && { compareApp: path.resolve(values['compare-app']) }) };
 }
 
-// The runs in order: task by task, each round of a task running its modes back to back in MODES order in odd rounds and the reverse in even ones.
-export function schedule({ tasks, modes, repeat }) {
-  return tasks.flatMap(task => Array.from({ length: repeat }, (_, index) => (index % 2 ? [...MODES].reverse() : MODES)
-    .filter(mode => modes.includes(mode)).map(mode => ({ task, mode, round: index + 1 }))).flat());
+// The runs in order: task by task, each round of a task running its modes back to back in MODES order, a mode's two builds next to
+// each other, in odd rounds and the reverse in even ones: A B, then B A.
+export function schedule({ tasks, modes, repeat, sides = [null] }) {
+  const order = MODES.filter(mode => modes.includes(mode)).flatMap(mode => sides.map(side => ({ mode, ...(side && { side }) })));
+  return tasks.flatMap(task => Array.from({ length: repeat }, (_, index) => (index % 2 ? order.toReversed() : order)
+    .map(item => ({ task, ...item, round: index + 1 }))).flat());
 }
 
 // The results folder bench/run.cjs announces in its first line: "[<mode>] 做题目录 <work>，结果目录 <results>".
@@ -105,18 +113,20 @@ function outDir(out) {
 
 // batch.json lists the runs; summary.md is rewritten from their results.json after each, so a stopped batch keeps what it measured.
 function writeBatch(dir, batch) {
-  fs.writeFileSync(path.join(dir, 'batch.json'), JSON.stringify(batch, null, 2) + '\n');
+  writeFileAtomic(path.join(dir, 'batch.json'), JSON.stringify(batch, null, 2) + '\n');
   const summary = summaryMarkdown(readGroup(dir, { root: ROOT }));
-  fs.writeFileSync(path.join(dir, 'summary.md'), summary);
+  writeFileAtomic(path.join(dir, 'summary.md'), summary);
   return summary;
 }
 
 // The runs of the batch a --resume continues: those that wrote a result stay, one that was cut off (still `running`, or no
-// results.json) is dropped. A run that ended in an error stays listed and is run again.
-function resumedRuns(dir) {
+// results.json) is dropped. A run that ended in an error stays listed and is run again. A comparison goes on only with its own two
+// builds: runs of a third one under A or B would be taken for that side's.
+function resumedRuns(dir, sides) {
   const file = path.join(dir, 'batch.json');
   if (!fs.existsSync(file)) throw new Error('没有可以续跑的批次：' + file);
-  const { runs } = JSON.parse(fs.readFileSync(file, 'utf8')), rows = readGroup(dir, { root: ROOT }).runs;
+  const { runs, sides: before } = JSON.parse(fs.readFileSync(file, 'utf8')), rows = readGroup(dir, { root: ROOT }).runs;
+  if (sidesText(before) !== sidesText(sides)) throw new Error('续跑要用上次的软件。上次：' + sidesText(before) + '；这次：' + sidesText(sides));
   return runs.map((run, index) => ({ run, status: rows[index].status, app: rows[index].app })).filter(({ run, status }) => run.dir && status !== 'running');
 }
 
@@ -127,17 +137,19 @@ function warnOtherSoftware(kept, program) {
 }
 
 export async function runBatch(opts, { runner = RUNNER } = {}) {
-  const program = programOf(opts.app), kept = opts.resume ? resumedRuns(opts.out) : [], dir = outDir(opts.out);
-  const key = ({ task, mode, round }) => [task, mode, round].join(' ');
+  const program = programOf(opts.app), sides = opts.compareApp ? { A: program, B: programOf(opts.compareApp) } : null;
+  const kept = opts.resume ? resumedRuns(opts.out, sides) : [], dir = outDir(opts.out);
+  const key = ({ task, mode, side, round }) => [task, mode, side ?? '', round].join(' ');
   const measured = new Set(kept.filter(({ status }) => status !== 'error').map(({ run }) => key(run)));
-  const batch = { format: 'mode-speed-batch', label: opts.label, createdAt: new Date().toISOString(), app: program,
+  const batch = { format: 'mode-speed-batch', label: opts.label, createdAt: new Date().toISOString(), app: program, ...(sides && { sides }),
     settings: { tasks: opts.tasks, modes: opts.modes, repeat: opts.repeat, dryRun: opts.dryRun }, runs: kept.map(({ run }) => run) };
-  console.log('汇总目录 ' + stored(dir) + '，测的软件：' + programText(program));
-  warnOtherSoftware(kept, program);
+  console.log('汇总目录 ' + stored(dir) + '，测的软件：' + (sides ? sidesText(sides) : programText(program)));
+  if (!sides) warnOtherSoftware(kept, program);
   let summary = writeBatch(dir, batch);
-  for (const spec of schedule(opts).filter(item => !measured.has(key(item)))) {
-    console.log(`[批量] 题 ${spec.task} ${spec.mode} 第 ${spec.round} 次`);
-    batch.runs.push({ ...spec, app: program, ...await runOnce(runner, spec, opts) });
+  for (const spec of schedule({ ...opts, sides: sides ? Object.keys(sides) : undefined }).filter(item => !measured.has(key(item)))) {
+    console.log(`[批量] 题 ${spec.task} ${spec.mode}${spec.side ? ' 软件 ' + spec.side : ''} 第 ${spec.round} 次`);
+    const app = spec.side === 'B' ? opts.compareApp : opts.app;
+    batch.runs.push({ ...spec, app: sides?.[spec.side] ?? program, ...await runOnce(runner, spec, { ...opts, app }) });
     summary = writeBatch(dir, batch);
   }
   const passed = opts.dryRun ? 'dry-run-ok' : 'done';
@@ -148,8 +160,10 @@ export async function runBatch(opts, { runner = RUNNER } = {}) {
 export function summarize(opts) {
   const group = readGroups(opts.summarize, { root: ROOT, label: opts.label });
   const dir = outDir(opts.out);
-  const runs = group.runs.map(run => ({ task: run.task, mode: run.mode, app: run.app, dir: run.dir && stored(run.dir), ...run.dir ? {} : { error: run.error } }));
-  return { dir, summary: writeBatch(dir, { format: 'mode-speed-batch', label: group.label, createdAt: new Date().toISOString(), runs }) };
+  const runs = group.runs.map(run => ({ task: run.task, mode: run.mode, ...(run.side && { side: run.side }), app: run.app,
+    dir: run.dir && stored(run.dir), ...run.dir ? {} : { error: run.error } }));
+  return { dir, summary: writeBatch(dir, { format: 'mode-speed-batch', label: group.label, createdAt: new Date().toISOString(),
+    ...(group.sides && { sides: group.sides }), runs }) };
 }
 
 async function main() {

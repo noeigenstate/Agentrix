@@ -51,6 +51,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
 - 中途停下再续跑：批次可以随时停（按进程号结束 `mode-speed-check.mjs` 那一个 node 进程；Windows 上正在跑的 `bench/run.cjs` 和应用随之结束，实测 2 秒内退干净）。之后用同一条命令加 `--resume`（`--out` 指向同一个汇总目录）接着跑：已有结果的（`done`、`timeout`）不重跑；被打断的那次从列表去掉并重跑；`error` 的留在列表里，另外再跑一次。续跑时写的题号和次数可以和上次不同，已有的结果都留在同一份汇总里。
 - `--app` 传给每一次运行；`batch.json` 的 `app` 记这次批次测的软件，`runs[].app` 记每次运行的。续跑时已有结果测的是别的版本或别的程序，终端会先写出“注意”再继续；`summary.md` 的“测的软件”一节和 `--compare` 也会指出来。
+- `--compare-app <Agentrix.exe>`：同一题轮流测两个版本（A B，再 B A），`--app` 是 A，不写时 A 是本仓库；`--compare-app` 是 B。默认每边两次，要下结论用 `--repeat 4`：两次时同一个版本自己和自己比也约有三分之一的机会看着不同。`batch.json` 记 `sides` 和 `runs[].side`；`summary.md` 列每边的每个数、中位数、最低到最高、新输入和输出 token、隐藏和严格测试没过的数，范围重叠时写“没有可测出的差别”。中断后只能用同样两个版本续跑。
 - `summary.md` 的资源列（来自各次运行的 `resources.json`，算 Kapelo 和它启动的所有进程，不含测试脚本）：做题期间平均占用几个核心、专用内存最高值、同时最多进程数、共出现过多少进程、退出用时、退出 30 秒后还剩几个进程。没有这份记录的旧结果写“未取到”，照常汇总。表前一行写明单兵和团队的总指挥是否相同。
 - `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行不计；正在跑或驱动被外部结束的运行列为 `running`，不进中位数）。
 - `--compare` 按题号和模式并排两组的用时中位数、变化、隐藏测试全过的次数、角色运行和输出 token 的中位数；两组各是上面任一种结果目录。
@@ -135,6 +136,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `stage` | 进行到的步骤，正常结束为 `结束` |
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
 | `app` | 测的软件：`version` 版本，`path` 程序路径（源代码时为仓库目录），`packaged` 是不是安装包；此字段加入之前的运行没有它 |
+| `strict` | 严格测试（题目有 `strict/` 时自动评分：三份干净副本，至少两次没过算没过；先用参考答案验证）：`tests`、`missed`、`unstable`、`runs`；没有 `strict/` 为 `null`，评分失败为 `{ error }`，原始输出在结果目录的 `strict-output/` |
 | `seatModels` | 席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，除总指挥外所有席位和总指挥相同；早于全席位对齐的 `team-same` 运行只对齐了开发席位）；此字段加入之前的运行没有它，按 `mode` 区分 |
 | `soloLead` | 仅单兵：总指挥用的 CLI（`agent`）、模型、推理档位和快速档；此字段加入之前的单兵运行没有它，总指挥是 Claude Opus 5.5 |
 | `ownAgents` | 仅 `multi-<CLI>`：追加的那句话（`ask`）、自带子代理是否被应用禁用的每次核对（`checks`：依据、是否禁用、会话模式文件）、自带子代理用量（`usage`，见上文 `--own-agents`）；这时 `soloLead` 还记 `ultracode` |

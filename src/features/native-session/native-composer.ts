@@ -40,6 +40,10 @@ export function composerAction(words: string, agent: AgentProvider = 'claude'): 
   return { kind: 'option', option: 'permissions', value: option[2]?.trim() ?? '' };
 }
 
+// Whether the words are a command written in full: one the box runs itself, or one the CLI has, also when the "/" list leaves it out.
+export const isWholeCommand = (words: string, agent: AgentProvider, commands: readonly ListLine[]) =>
+  composerAction(words, agent) !== null || commands.some(({ name }) => name === words);
+
 // The "/" list: the few commands of the CLI worth a line, said in the window's language, then what the repository or the owner added. The CLI's other
 // commands are not offered, since most have their own place in the window or no use here; written in full they still work.
 // earlier: main can go back to an earlier conversation, so /resume opens the list of them and /clear says where the old one stays.
