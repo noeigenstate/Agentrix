@@ -24,9 +24,18 @@ function endedBefore(entries: readonly ConversationEntry[], index: number) {
 // drawn as part of, or quoted as the answer to, the owner's message before it.
 export const opensRound = (entries: readonly ConversationEntry[], index: number) =>
   asked(entries[index]) && !entries[index].joined || internal(entries[index]) && !entries[index].queued && endedBefore(entries, index);
-function startOf(entries: readonly ConversationEntry[]) {
-  for (let index = entries.length - 1; index >= 0; index--) if (opensRound(entries, index)) return index;
+// before: only the entries ahead of this place are looked at.
+function startOf(entries: readonly ConversationEntry[], before = entries.length) {
+  for (let index = before - 1; index >= 0; index--) if (opensRound(entries, index)) return index;
   return -1;
+}
+// The word main sends to go on with a turn that was refused or cut off (carryOn in electron/features/native-session/router.cjs): what it asks is what the
+// owner asked before it.
+export const goesOn = (text = '') => text.trim() === '继续';
+// Where the messages begin that a failed round was to answer: its own start, or that of the round its 继续 went on with.
+function askedFrom(entries: readonly ConversationEntry[], start: number): number {
+  const before = internal(entries[start]) && goesOn(entries[start].text) ? startOf(entries, start) : -1;
+  return before < 0 ? start : askedFrom(entries, before);
 }
 // When the newest round began (the message that opened it), or null before any round: what the lead sends a role from that moment is this round's.
 export const roundStartAt = (entries: readonly ConversationEntry[]) => { const start = startOf(entries); return start >= 0 ? entries[start].at : null; };
@@ -106,7 +115,7 @@ export type LatestResult = {
   facts?: ResultFacts;
   // The round closed on its answer, whose tags open the checks (reply-lead.ts).
   answered?: true;
-  // The round failed before anything came back for its last message, so no turn of the agent's is there to carry the row: the view draws it by itself.
+  // The round failed with nothing of the agent's after its last message, so no turn is there to carry the row: the view draws it by itself.
   unanswered?: true;
 };
 
@@ -120,16 +129,18 @@ export const failureReason = (output: string) => { const line = output.split(/\r
 export function latestResult(entries: readonly ConversationEntry[], { idle, interrupted, failure: reported = '', facts, stopped = false }: { idle: boolean; interrupted: boolean; failure?: string; facts?: ResultFacts; stopped?: boolean }): LatestResult | null {
   const start = startOf(entries);
   if (!idle || start < 0) return null;
-  const round = entries.slice(start + 1), last = round.at(-1);
+  // A message main sent on its own is drawn nowhere, so a failure told on one would be seen by nobody: it stands on what came before it.
+  const failed = !!reported && !stopped, round = entries.slice(start + 1), last = failed ? lastWhere(round, entry => entry.role !== 'user' || asked(entry)) : round.at(-1);
+  const from = failed ? askedFrom(entries, start) : start, request = requestOf(entries, from), asks = asksOf(entries, from);
   // A round that stopped at a message that joined it never answered that message, so it has nothing to hand in.
   if (!last || last.joined) {
-    const asks = asksOf(entries, start), { id, at } = last ?? entries[start];
-    return !reported || stopped || !asks.length ? null : { kind: 'failed', anchor: id, request: requestOf(entries, start), startedAt: entries[start].at, endedAt: at, asks,
+    const { id, at } = last ?? entries[start];
+    return !failed ? null : { kind: 'failed', anchor: id, request, startedAt: entries[start].at, endedAt: at, asks,
       reply: '', written: [], checks: [], picture: null, failure: reported, unanswered: true };
   }
   const reply = replyOf(round);
   const base = {
-    request: requestOf(entries, start), startedAt: entries[start].at, endedAt: last.at, asks: asksOf(entries, start), reply: reply?.text ?? '', written: writtenBy(round),
+    request, startedAt: entries[start].at, endedAt: last.at, asks, reply: reply?.text ?? '', written: writtenBy(round),
     checks: checksOf(round).map(({ id, tool, phrase }) => ({ id, phrase, target: tool.target, done: tool.done, failed: wentWrong(tool),
       ...(unproved(tool) ? { unconfirmed: true } : {}) })),
     ...(facts ? { facts } : {}), ...(isAnswer(last) ? { answered: true as const } : {}),
@@ -145,6 +156,8 @@ export function latestResult(entries: readonly ConversationEntry[], { idle, inte
   return reply ? { ...base, kind: 'text', anchor: reply.id, picture: null, failure: '' } : null;
 }
 
+// Whether a round failed with no message of the owner's to send again: one a notice of main's began.
+const asksNothing = ({ failure, request, asks }: LatestResult) => !!failure && !request && !asks.length;
 // Whether pictures of what the round was asked are gone: it cannot be sent again as it was, so it has no retry and the owner is told to attach them again.
 export const lacksPictures = ({ kind, asks }: Pick<LatestResult, 'kind' | 'asks'>) => kind === 'failed' && asks.some(ask => ask.imagesOmitted);
 export type ResultAction = 'enlarge' | 'save' | 'open' | 'continue' | 'ask' | 'copy' | 'retry';
@@ -158,7 +171,7 @@ export function resultActions(result: LatestResult, { canSend, writes = true }: 
     case 'picture': return [action('enlarge'), action('save'), action('continue')];
     case 'code': return [action('open', !result.written.length), action('continue')];
     case 'text': return [action('ask'), action('copy')];
-    case 'failed': return [...lacksPictures(result) ? [] : [action('retry', !canSend || !result.request && !result.asks.some(ask => ask.images?.length))], action('continue')];
+    case 'failed': return [...lacksPictures(result) || asksNothing(result) ? [] : [action('retry', !canSend || !result.request && !result.asks.some(ask => ask.images?.length))], action('continue')];
   }
 }
 

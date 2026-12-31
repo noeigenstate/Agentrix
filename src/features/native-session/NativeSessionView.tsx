@@ -37,7 +37,7 @@ import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox
   takeOut, takeUnsent, typedOf, waitTurn, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
-import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, requestImages, roomMessages, runningStep, sentMessages, shellRound, type NativePending, type Recipients,
+import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, roomMessages, runningStep, sentMessages, shellRound, wentOn, type NativePending, type Recipients,
   type SentMessage } from './native-entries.ts';
 import { composerAction, isWholeCommand, shownCommands, type ListLine } from './native-composer.ts';
 import { BoxWords, onlyWords } from './composer-text.ts';
@@ -908,7 +908,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The lines of a compaction or a dropped result are no reply and no step of the round: its result is the one it would have without them. Only a settled
   // round has one, so the conversation is read for it then and not for each streamed piece.
   // A turn whose own message came back left the conversation at the round before it, which has nothing to do with how this one ended.
-  const opening = model.opener === null ? undefined : model.receipts[model.opener], returned = turnStatus !== 'completed' && opening === 'rejected';
+  // Main's 继续 is no message of the owner's: the one it went on with is still there, so what became of the 继续 takes nothing back.
+  const told = model.opener === null ? undefined : model.receipts[model.opener], opening = (told === 'rejected' || told === 'unknown') && wentOn(model) ? undefined : told;
+  const returned = turnStatus !== 'completed' && opening === 'rejected';
   const latest = useMemo(() => unknown || !settled || returned ? null
     : latestResult(entries.filter(entry => !isNotice(entry)), { idle: true, interrupted: stopped, stopped, failure: failed ? why ?? turnFailed(agent) : undefined, facts }),
   [entries, settled, returned, stopped, failed, unknown, why, facts]);
@@ -925,7 +927,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (asks.some(ask => { const { video, files: named } = splitNotes(ask.text); return !!video || named.length > 0; })) for (const { text: words, images = [] } of asks) {
       const again: Draft = { ...blankDraft(), ...apart({ text: words, images: [...images] }) };
       if (again.missing) setAside(terminalId, [again]); else void tellLead(again);
-    } else void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) });
+    } else void tellLead({ ...blankDraft(), text: request, images: asks.flatMap(({ images = [] }) => images) });
   }), resendPrompt = useSteady(resend);
   const whyCard = useSteady((id: string) => returnedWords(keptReason(model.reasons[id]), agent) ?? unexplained(agent));
   // A member quotes the room's record of the owner's message. Where the lead got that message as well, under the same id (sendOut), its bubble goes by the runtime's

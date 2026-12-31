@@ -8,6 +8,7 @@ import { roleCallOf, roleLines, type RoleCall } from '../../shared/role-steps.ts
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { copyTarget, unlisted, type RoomMember } from '../../shared/room-types.ts';
 import { leadingMark, memberLabel, opensRound, splitQuote, type DeliveryNote, type MentionTarget, type MessageEntry, type PendingPrompt, type RoomSent } from '../reading/feed-parts';
+import { goesOn } from '../reading/result-round.ts';
 import { splitNotes } from '../../shared/message-notes.ts';
 import type { FeedInsert } from '../reading/ConversationFeed';
 import type { RoomLiveItem } from '../room/RoomLive';
@@ -348,11 +349,9 @@ function roundStart(entries: readonly ConversationEntry[]) {
 // to send again.
 export const shellRound = (entries: readonly ConversationEntry[]) => entries.slice(roundStart(entries) + 1).some(entry => entry.id.startsWith('shell:'));
 
-// The pictures of the latest round's request, in the order of its words (LatestResult.request): the messages from the one that began the round on.
-export function requestImages(entries: readonly ConversationEntry[]): string[] {
-  const start = roundStart(entries);
-  return start < 0 ? [] : entries.slice(start).flatMap(entry => entry.role === 'user' && !entry.internal ? entry.images ?? [] : []);
-}
+// Whether the latest turn began with main's own 继续, which goes on with a message of the owner's that an earlier turn took: that one stands in the
+// conversation whatever became of the 继续.
+export const wentOn = (model: NativeModel) => itemsInOrder(model).some(item => internal(item) && idOf(item) === model.opener && goesOn(userText(item)));
 
 // The step the agent is on now, for the line that says what it is doing; null when no step runs.
 export const runningStep = (entries: readonly ConversationEntry[]) => entries.filter(entry => entry.tool && !entry.tool.done).at(-1)?.tool ?? null;
