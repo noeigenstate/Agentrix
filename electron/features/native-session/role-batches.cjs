@@ -22,6 +22,7 @@
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { resolveDbPath, openMemoryDb } = require('../memory/db.cjs');
 
 const CHECK_MS = 10_000;
 // How long a listed batch's end waits for the ends that come with it before it wakes the lead.
@@ -110,6 +111,26 @@ const NAMED_ROLES = 3;
 function roleNames(roles) {
   const names = roles.slice(0, NAMED_ROLES).map(role => role.seat + (role.own ? '' : ' of another conversation'));
   return names.join(', ') + (roles.length > NAMED_ROLES ? ` and ${roles.length - NAMED_ROLES} more` : '');
+}
+
+const DRAFT_LINES = 3, DRAFT_TITLE = 80;
+// The team memory drafts the runs `ids` left in the records of `cwd`, for the end of the notice that hands their work to the lead:
+// at most three lines, the last with the count of the others and the tool that settles them. Empty when there are none or the
+// records cannot be read. It only adds to a notice that goes anyway and never wakes the lead itself.
+function draftLines(cwd, ids) {
+  let db;
+  try {
+    if (!cwd || !ids.length) return '';
+    db = openMemoryDb(resolveDbPath(cwd, { fromFiles: true }).dbPath, { readOnly: true, waitForLock: false });
+    if (!db.available) return '';
+    const rows = db.prepare(`SELECT id,kind,title FROM team_entries WHERE state='draft' AND author_run IN (${ids.map(() => '?')}) ORDER BY rowid`).all(...ids);
+    const lines = rows.slice(0, DRAFT_LINES).map(({ id, kind, title }) => {
+      const name = [...title.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replaceAll('[Agentrix]', 'Agentrix')];
+      return `Draft ${id} · ${kind} · ${name.length > DRAFT_TITLE ? name.slice(0, DRAFT_TITLE - 1).join('') + '…' : name.join('')}`;
+    });
+    const more = rows.length - lines.length;
+    return lines.join('\n') + (lines.length ? `${more ? ` · and ${more} more` : ''} · settle with settle_memory` : '');
+  } catch { return ''; } finally { db?.close?.(); }
 }
 
 function once(release) {
@@ -504,4 +525,4 @@ function createRoleBatches(deps, send) {
   };
 }
 
-module.exports = { createRoleBatches, runProjectCheck, testScript, noCheck, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };
+module.exports = { createRoleBatches, draftLines, runProjectCheck, testScript, noCheck, changedCount, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };

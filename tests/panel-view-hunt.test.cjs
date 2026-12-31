@@ -64,7 +64,7 @@ test('giving up on a picture in the file picker leaves the settings open; Esc st
 // The routing dialog on its 团队记忆 tab, with one rule and one waiting entry.
 async function memoryTab(t, teamMemory = {}) {
   const rule = { id: 'r1', key: 'r1', version: 1, status: 'active', scopePaths: [], title: 'Rule', body: 'Body', createdAt: NOW, confirmedAt: NOW };
-  const entry = { id: 'e1', key: 'e1', version: 1, kind: 'decision', state: 'draft', task_id: null, title: 'Entry', fields: { statement: 'S', reason: 'R' }, paths: [],
+  const entry = { id: 'e1', key: 'e1', version: 1, kind: 'decision', state: 'verified', task_id: null, title: 'Entry', fields: { statement: 'S', reason: 'R' }, paths: [],
     author: { kind: 'role', seat: 'developer' }, created_at: NOW, anchors: [], events: [] };
   const routing = { state: 'trusted', remote: false, digest: 'd', actions: [] }, closed = [];
   const roles = team.roles.map(role => ({ ...role, source: 'builtin', kind: role.id === 'orchestrator' ? 'lead' : 'member', enabled: true, locked: [] }));
@@ -94,6 +94,7 @@ test('closing the routing dialog asks before the words typed for a rule are lost
 
 test('a form left for another keeps its words until it is given up or its target is settled', async t => {
   const revoked = [], view = await memoryTab(t, { revokeRule: async (_project, input) => { revoked.push(input); return { available: true }; } });
+  view.press('data-toggle');
   view.press('data-new-rule'); view.type('new-title', 'Never push');
   view.press('data-action', 'invalidate'); view.type('e1', 'Outdated');
   view.press('data-new-rule'); assert.equal(view.field('new-title').props.value, 'Never push');

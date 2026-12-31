@@ -39,7 +39,7 @@ export type OwnerRule = {
 export type MemoryUnavailable = { available: false; reason?: string };
 // The entry the owner locked that a confirmed draft would replace: the confirmation is asked again with replaceLocked.
 export type LockedEntry = { entry_id: string; key: string; version: number; title: string };
-export type MemoryEntries = { available: true; entries: MemoryEntry[]; has_more?: boolean } | MemoryUnavailable;
+export type MemoryEntries = { available: true; entries: MemoryEntry[]; has_more?: boolean; drafts?: number } | MemoryUnavailable;
 export type MemoryRules = { available: true; rules: OwnerRule[] } | MemoryUnavailable;
 // A write that was done answers the entry's new state, or the id of the rule version it made. The panel reads the lists again.
 export type MemoryReceipt = { available: true; entry_id?: string; state?: MemoryState; ruleId?: string; version?: number }

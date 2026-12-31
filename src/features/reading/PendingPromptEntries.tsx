@@ -5,7 +5,7 @@ import { withPictures } from './pasted-pictures';
 import { placePictures, splitQuote } from './message-quote';
 import { apartNotes } from '../../shared/message-notes.ts';
 import { videoLength, type VideoNote } from '../../shared/message-video.ts';
-import { AttachedFiles, type OpensFiles } from './AttachedFiles';
+import { AttachedFiles, isPictureFile, usePictureFiles, type OpensFiles } from './AttachedFiles';
 import { Markdown } from './Markdown';
 import './reading-quote.css';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
@@ -16,7 +16,7 @@ import { dayClock } from '../../shared/time';
 import { resourceWords } from '../../shared/project-state.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { CaretDown, FilmStrip, Image as ImageIcon, X } from '@phosphor-icons/react';
-import type { ConversationEntry } from '../../shared/types';
+import type { AttachedFile, ConversationEntry } from '../../shared/types';
 import { leadingMark, markedWords, memberLabel, shippedLabel, type DeliveryNote, type RoomSent, type TeamName } from './room-mentions.ts';
 import { quotedSpeaker } from './quoted-speaker.ts';
 import { isStart, type RoomDeliveryStatus } from '../../shared/room-types.ts';
@@ -78,11 +78,19 @@ export function UserMessage({ text, images, imagesOmitted = false, rendered = fa
   const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members, to);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
+  const card = video && <VideoCard video={video} sheets={sheets}><UserImages images={sheets} sheets /></VideoCard>;
+  const some = shown.images.length + sheets.length > 0 || files.some(file => isPictureFile(file));
   return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
     <Markdown text={markedWords(quote, lead, members)} cards={false} /></blockquote>}
-    {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
-    {video && <VideoCard video={video} sheets={sheets}><UserImages images={sheets} sheets /></VideoCard>}
-    <AttachedFiles files={files} {...opens} />{imagesOmitted && <OmittedPictures some={shown.images.length + sheets.length > 0} />}</>;
+    {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}
+    {files.length > 0 ? <WithFiles images={shown.images} files={files} {...opens}>{card}</WithFiles> : <>{shown.images.length > 0 && <UserImages images={shown.images} />}{card}</>}
+    {imagesOmitted && <OmittedPictures some={some} />}</>;
+}
+// All that goes with a message that has files: every picture in one row, those that went as files after the others (the message tells no order between the two),
+// then its video (children) and the card of each other file.
+function WithFiles({ images, files, children, ...opens }: { images: readonly string[]; files: readonly AttachedFile[]; children: ReactNode } & OpensFiles) {
+  const { thumbs, others } = usePictureFiles(files, opens);
+  return <>{(images.length > 0 || thumbs) && <UserImages images={images}>{thumbs}</UserImages>}{children}<AttachedFiles files={others} {...opens} /></>;
 }
 const isShown = (src: string | undefined) => !!src?.startsWith('data:');
 
@@ -106,18 +114,18 @@ export const OmittedPictures = ({ some }: { some: boolean }) =>
   <small className="reading-user-note" role="note">{some ? t('部分图片已省略。') : t('图片已省略，文字仍然保留。')}</small>;
 
 // A click shows the picture larger, in the popup over the conversation.
-// sheets: they are the sheets of a video's frames, and named so.
-export function UserImages({ images, numbers, sheets = false, onRemove }: {
-  images: readonly string[]; numbers?: readonly number[]; sheets?: boolean; onRemove?: (index: number) => void;
+// sheets: they are the sheets of a video's frames, and named so. children: the pictures that went as files (usePictureFiles), after them; all have one size then.
+export function UserImages({ images, numbers, sheets = false, onRemove, children }: {
+  images: readonly string[]; numbers?: readonly number[]; sheets?: boolean; onRemove?: (index: number) => void; children?: ReactNode;
 }) {
-  return <div className="reading-user-images">{images.map((src, index) => {
+  return <div className={`reading-user-images${children ? ' is-even' : ''}`}>{images.map((src, index) => {
     const name = t(sheets ? '视频画面 {n}' : '附加的图片 {n}', { n: numbers?.[index] ?? index + 1 });
     const unavailable = src === omittedPicture || src === unavailablePicture;
     const reason = unavailable ? t(src === omittedPicture ? '图片较大，未在此显示' : '图片文件已不存在或无法读取') : '';
     return <span key={index} className="reading-user-image"><button type="button" className={`reading-user-image-zoom${unavailable ? ' is-unavailable' : ''}`} disabled={!src || unavailable} title={reason || t('点击放大')} aria-label={reason ? `${name}：${reason}` : t('放大 {name}', { name })} onClick={() => { if (src && !unavailable) showPopup({ kind: 'picture', src, path: name }); }}>
       {unavailable ? <span className="reading-image-placeholder"><ImageIcon size={24} /><span>{reason}</span></span> : src ? <img src={src} alt={name} loading="lazy" decoding="async" /> : <ImageIcon size={24} aria-label={name} />}</button>
       {onRemove && <button type="button" className="reading-user-image-remove" title={t('移除这张图片')} aria-label={t('移除这张图片')} onClick={() => onRemove(index)}><X size={12} weight="bold" /></button>}</span>;
-  })}</div>;
+  })}{children}</div>;
 }
 
 // Messages sent from here that no record has shown yet. One the agent holds in its queue says it waits there for the

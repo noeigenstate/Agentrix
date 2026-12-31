@@ -102,6 +102,7 @@
     "tests/member-stop.test.cjs",
     "tests/member-stopped-card.test.cjs",
     "tests/memory-fixture-isolation.test.cjs",
+    "tests/memory-settle.test.cjs",
     "tests/message-diagnostics.test.cjs",
     "tests/message-files.test.cjs",
     "tests/message-focus.test.cjs",
@@ -156,6 +157,7 @@
     "tests/self-format-guard.test.cjs",
     "tests/session-files.test.cjs",
     "tests/settings-focus.test.cjs",
+    "tests/settle-memory-tool.test.cjs",
     "tests/ssh-config.test.cjs",
     "tests/ssh-runtime-size.test.cjs",
     "tests/start-box-words.test.cjs",
@@ -697,21 +699,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "fe878f1f36c398ac51af18b404b33e2be942faad1961b7d3b400841caf34d813"
+      "digest": "341542c5bd6e6db70b360330cae7d1e43231346a1187b32c85cd082a54a600fd"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "359e92122e6d96ac5f0080e852a3be83f39b0bd1e02c24a8cd27f386e8595301"
+      "digest": "17bb6d6fc7a4f6427294530e5df54f87922d49de981dc1c0f7da659547ffb7fe"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "76d4a4a2534a572a079508bf293b5c421b1d53d62a3d6dedeae6dffbf14a4ccf"
+      "digest": "b14b3fbadc45141ba4b6599ab2c57d0671f5e3f15e7c90369511b2b3e31dae89"
     },
     "electron/features/agy-acp/messages.cjs": {
       "targets": [
@@ -841,7 +843,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "2bea903a03a6ddcdab12c58cebd0e8f4abad53d72d5078bcf084624387390494",
+      "digest": "5f8539bc090c78b3c2d570cfab59e7afd93575927ee1c3237ab80b4c20c91534",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

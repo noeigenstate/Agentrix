@@ -6,18 +6,24 @@
 //             drafts of its own task and of the tasks under the same parent.
 //   reviewer  the same four kinds on the files the tasks under review changed; drafts proposed in those tasks.
 //   member    verified decisions, contracts and constraints; pitfalls and dead ends on the paths its brief names.
-// An invalidated entry reaches no model. A locked entry is the owner's: it leads every brief that may see it and no budget drops it.
+// An invalidated entry reaches no model, and neither does a draft nobody settled for 14 days. A locked entry is the owner's: it
+// leads every brief that may see it and no budget drops it. Any other entry reads as a fact only while the code holds its place.
 const { bytes, getRow, hasTeamEntries, prefixBytes } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
-const { anchorsReverted, openRunsByContract, revertedCommits, runsHoldingOlder } = require('./team-evidence.cjs');
+const { anchorsReverted, entryPlaces, openRunsByContract, placesOf, revertedCommits, runsHoldingOlder } = require('./team-evidence.cjs');
 
 const REVIEW = /^(review|审查)$/i;
 const LIVE = new Set(['verified', 'locked']);
 const FACTS = new Set(['decision', 'contract', 'constraint']);
+const RULES = new Set(['contract', 'constraint']);
+const DRAFT_MS = 14 * 24 * 60 * 60 * 1000;
+// The entries a role's brief carries beside the locked ones, the contracts and the constraints.
+const BRIEF_PICKS = 3;
 const BRIEF_ORDER = ['contract', 'constraint', 'decision', 'pitfall', 'dead_end'];
 const UNVERIFIED = 'UNVERIFIED 待核实';
 const LOCKED = 'LOCKED 已锁定';
-const TEAM_MEMORY_NOTE = 'Verified entries are facts to follow. An UNVERIFIED 待核实 entry is another role\'s guess: check it before relying on it. '
+const CHECK_FIRST = 'CHECK FIRST 先核对';
+const TEAM_MEMORY_NOTE = 'Unmarked and LOCKED entries are facts. Check CHECK FIRST 先核对 and UNVERIFIED 待核实 ones in the code first. '
   + 'Propose new knowledge with propose_memory and never assume it is shared.';
 // What a role is told about the two rules the program enforces at its handback, when its brief carries such an entry.
 const CONTRACT_NOTE = ' A contract version is checked at handback: an outdated one is refused once.';
@@ -50,7 +56,9 @@ function reviewScope(db, task) {
 }
 
 function sees(viewer, entry) {
-  if (viewer.kind === 'lead') return viewer.all || entry.state !== 'invalidated';
+  if (viewer.all) return true;
+  if (entry.state === 'draft' && entry.created_at < Date.now() - DRAFT_MS) return false;
+  if (viewer.kind === 'lead') return entry.state !== 'invalidated';
   if (entry.state === 'draft') return entry.task_id != null && viewer.tasks.has(entry.task_id);
   if (!LIVE.has(entry.state)) return false;
   if (viewer.kind === 'member' && FACTS.has(entry.kind)) return true;
@@ -61,7 +69,8 @@ function visibleRows(db, viewer) {
   const reader = hasTeamEntries(db) ? entryViewer(db, viewer) : null;
   if (!reader) return { kind: null, rows: [] };
   const rows = db.prepare('SELECT e.*,(SELECT v.evidence_kind FROM team_entry_events v WHERE v.entry_id=e.id AND v.to_state=e.state'
-    + ' ORDER BY v.seq DESC LIMIT 1) AS state_evidence FROM team_entries e ORDER BY e.created_at DESC,e.rowid DESC').all();
+    + ' ORDER BY v.seq DESC LIMIT 1) AS state_evidence,(SELECT v.occurred_at FROM team_entry_events v WHERE v.entry_id=e.id'
+    + " AND v.to_state='verified' ORDER BY v.seq DESC LIMIT 1) AS kept_at FROM team_entries e ORDER BY e.created_at DESC,e.rowid DESC").all();
   return { kind: reader.kind, rows: rows.filter(row => sees(reader, row)) };
 }
 
@@ -107,7 +116,7 @@ function loadEntryBatch(db, rows, history) {
   }
   const needsContracts = history && rows.some(row => LIVE.has(row.state) && row.kind === 'contract');
   return {
-    anchorsByEntry, eventsByEntry, tasksById,
+    anchorsByEntry, eventsByEntry, tasksById, places: placesOf(db, anchorsByEntry),
     reverted: commitShas.size ? revertedCommits(db, commitShas) : new Set(),
     openContracts: needsContracts ? openRunsByContract(db) : [],
   };
@@ -130,18 +139,22 @@ function entryOf(db, row, history, batch = null) {
     task_id: row.task_id, ...(task && { task: { id: task.id, title: task.title } }), title: row.title,
     fields: json(row.fields_json), paths: json(row.scope_paths_json),
     author: { kind: row.author_kind, seat: row.author_seat, agent: row.author_agent, model: row.author_model, run_id: row.author_run },
-    created_at: row.created_at, anchors, ...flagsOf(db, row, history, batch, anchors),
+    created_at: row.created_at, anchors, place: (batch?.places ?? placesOf(db, new Map([[row.id, anchors]]))).get(row.id) ?? 'none',
+    ...flagsOf(db, row, history, batch, anchors),
     ...(history && { events: events.map(({ from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at, note = null }) =>
       ({ from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at, note })) }),
   };
 }
 
-// The entries this reader may see, newest first. viewer: { lead: true }, or { runId, taskId } of a role's bound run.
-function teamEntries(db, viewer, { history = false, limit = 200 } = {}) {
-  const { kind, rows } = visibleRows(db, viewer);
+// The entries this reader may see, newest first. viewer: { lead: true }, or { runId, taskId } of a role's bound run. With
+// `countDrafts` the drafts are only counted, so they take no place of a settled entry.
+function teamEntries(db, viewer, { history = false, limit = 200, countDrafts = false } = {}) {
+  const { kind, rows: visible } = visibleRows(db, viewer);
+  const rows = countDrafts ? visible.filter(row => row.state !== 'draft') : visible;
   const page = rows.slice(0, limit);
   const batch = page.length ? loadEntryBatch(db, page, history) : null;
-  return { viewer: kind, entries: page.map(row => entryOf(db, row, history, batch)), has_more: rows.length > limit };
+  return { viewer: kind, entries: page.map(row => entryOf(db, row, history, batch)), has_more: rows.length > limit,
+    ...(countDrafts && { drafts: visible.length - rows.length }) };
 }
 
 const visibleEntryIds = (db, viewer) => visibleRows(db, viewer).rows.map(row => row.id);
@@ -177,35 +190,46 @@ const authorText = ({ seat, kind, model }) => `by ${seat ?? kind}/${model ?? 'mo
 function entryLine(entry, maxBytes, withFields = true) {
   const state = entry.state === 'draft' ? 'draft' : entry.state + (entry.state_evidence ? ' by ' + entry.state_evidence : '')
     + (entry.flags.includes('anchor_reverted') ? ', its commits were reverted' : '');
-  const head = '- ' + (entry.state === 'draft' ? UNVERIFIED + ' ' : entry.state === 'locked' ? LOCKED + ' ' : '') + entryName(entry);
+  const mark = entry.state === 'draft' ? UNVERIFIED : entry.state === 'locked' ? LOCKED : entry.place === 'valid' ? '' : CHECK_FIRST;
+  const head = '- ' + (mark && mark + ' ') + entryName(entry);
   const tail = `  (${state}; ${authorText(entry.author)}; ${clip(anchorText(entry.anchors), 160)})`;
   const room = maxBytes - bytes(head) - bytes(tail) - bytes(' — ');
   const body = withFields && room >= 16 ? ' — ' + clip(fieldText[entry.kind](entry.fields).replace(/\s+/g, ' '), room) : '';
   return head + body + tail;
 }
 
-// The lead reads verified decisions, contracts and constraints in full, pitfalls and dead ends by title, and for each task
-// the drafts that still wait for evidence.
-function leadLines(db, entries, itemBytes) {
-  const live = entries.filter(entry => LIVE.has(entry.state)), waiting = new Map();
-  for (const entry of entries.filter(item => item.state === 'draft')) waiting.set(entry.task_id, [...waiting.get(entry.task_id) ?? [], entry]);
-  const drafts = [...waiting].map(([taskId, list]) => {
-    const where = taskId ? `task ${taskId} (${clip(getRow(db, 'tasks', taskId)?.title ?? 'unknown', 80)})` : 'project level, the owner confirms';
-    return clip(`- ${UNVERIFIED} ${where}: ${list.length} awaiting verification: ${list.map(entryName).join('; ')}`, itemBytes);
-  });
-  return [...live.filter(entry => FACTS.has(entry.kind)).map(entry => entryLine(entry, itemBytes)),
-    ...live.filter(entry => !FACTS.has(entry.kind)).map(entry => entryLine(entry, itemBytes, false)), ...drafts];
+// The entries a role's brief carries of those that are neither locked nor a contract or constraint: kept ones before drafts, and
+// of each those whose place is valid first, then the newest. Files are read a page of entries at a time and only until enough are valid.
+function briefPicks(db, kept, drafts) {
+  const picks = [], PAGE = 12;
+  for (const [rows, at] of [[kept, 'kept_at'], [drafts, 'created_at']]) {
+    const newest = rows.toSorted((a, b) => b[at] - a[at]), valid = [], others = [];
+    for (let from = 0; from < newest.length && picks.length + valid.length < BRIEF_PICKS; from += PAGE) {
+      const page = newest.slice(from, from + PAGE), places = entryPlaces(db, page.map(row => row.id));
+      for (const row of page) (places.get(row.id) === 'valid' ? valid : others).push(row);
+    }
+    picks.push(...[...valid, ...others].slice(0, BRIEF_PICKS - picks.length));
+  }
+  return picks;
 }
 
 // Whole lines within room and how many of them are kept; a line that says how many were left out stands for the rest.
-// countAlone lists that line even when no entry fits, for a section that already shows locked entries.
-function fitLines(all, room, countAlone) {
-  const more = count => `- (${count} more: memory_search with kinds ["entry"])`, sizes = all.map(line => bytes(line) + 1);
-  if (sizes.reduce((sum, size) => sum + size, 0) <= room) return { lines: all, kept: all.length };
-  const reserve = bytes(more(all.length)) + 1;
-  let used = 0, kept = 0;
-  while (kept < all.length && used + sizes[kept] + reserve <= room) used += sizes[kept++];
-  return { lines: kept || countAlone && reserve <= room ? [...all.slice(0, kept), more(all.length - kept)] : [], kept };
+// countAlone lists that line even when no entry fits, for a section that already shows locked entries. lineAt makes a line
+// only when it may fit, so an entry left out has no file read for it.
+function fitLines(count, lineAt, room, countAlone) {
+  const more = left => `- (${left} more: memory_search with kinds ["entry"])`, lines = [];
+  let used = 0;
+  while (lines.length < count) {
+    const line = lineAt(lines.length), size = bytes(line) + 1;
+    if (used + size > room) break;
+    lines.push(line);
+    used += size;
+  }
+  if (lines.length === count) return { lines, kept: count };
+  const reserve = bytes(more(count)) + 1;
+  while (lines.length && used + reserve > room) used -= bytes(lines.pop()) + 1;
+  const kept = lines.length;
+  return { lines: kept || countAlone && reserve <= room ? [...lines, more(count - kept)] : [], kept };
 }
 
 // The owner's locked entries, never left out: in full while they fit the section, otherwise each by key and title with
@@ -216,28 +240,30 @@ function lockedLines(locked, room, itemBytes) {
   return locked.map(entry => `- ${LOCKED} ${entryName(entry)}  (locked by the owner; read it with memory_get entity_type entry, entity_id ${entry.id})`);
 }
 
-const liveKind = (entries, kind) => entries.filter(entry => entry.kind === kind && LIVE.has(entry.state));
-
 // The "## Team memory" section of a brief or a lead's context within maxBytes: locked entries first and always, then the
-// verified ones, drafts last, so the drafts yield first. The section closes with the sentence that tells a model how to
-// treat them. delivered names the contract versions a role's section carries, for the record of what that run was shown;
-// locked is the part of the section that never yields, for a brief that has room for nothing else.
+// verified contracts and constraints. A role reads at most three more entries (briefPicks), the lead every verified decision,
+// pitfalls and dead ends by title, and how many drafts wait to be settled. The section closes with the sentence that tells a
+// model how to treat them. delivered names the contract versions a role's section carries, for the record of what that run was
+// shown; locked is the part of the section that never yields, for a brief that has room for nothing else.
 function teamBrief(db, viewer, { maxBytes = 1000, itemBytes = 420 } = {}) {
-  const { viewer: kind, entries } = teamEntries(db, viewer), heading = '## Team memory\n', role = kind !== 'lead';
-  const rank = entry => (entry.state === 'draft' ? BRIEF_ORDER.length : 0) + BRIEF_ORDER.indexOf(entry.kind);
-  const shown = entries.filter(entry => entry.state === 'draft' || LIVE.has(entry.state)).sort((a, b) => rank(a) - rank(b));
-  const locked = shown.filter(entry => entry.state === 'locked'), others = shown.filter(entry => entry.state !== 'locked');
-  const note = TEAM_MEMORY_NOTE + (role && liveKind(shown, 'contract').length ? CONTRACT_NOTE : '')
-    + (role && liveKind(shown, 'constraint').some(entry => entry.fields.check) ? CHECK_NOTE : '');
+  const { kind, rows } = visibleRows(db, viewer), heading = '## Team memory\n', role = kind !== 'lead';
+  const live = rows.filter(row => LIVE.has(row.state)).sort((a, b) => BRIEF_ORDER.indexOf(a.kind) - BRIEF_ORDER.indexOf(b.kind));
+  const drafts = rows.filter(row => row.state === 'draft'), locked = live.filter(row => row.state === 'locked');
+  const kept = live.filter(row => row.state !== 'locked'), rules = kept.filter(row => RULES.has(row.kind));
+  const others = role ? [...rules, ...briefPicks(db, kept.filter(row => !RULES.has(row.kind)), drafts)] : kept;
+  const waiting = !role && drafts.length ? [`- ${drafts.length} draft${drafts.length > 1 ? 's' : ''} not settled yet: memory_search with kinds ["entry"], status "draft"`] : [];
+  const note = TEAM_MEMORY_NOTE + (role && live.some(row => row.kind === 'contract') ? CONTRACT_NOTE : '')
+    + (role && live.some(row => row.kind === 'constraint' && json(row.fields_json).check) ? CHECK_NOTE : '');
+  const sizeOf = lines => lines.reduce((sum, line) => sum + bytes(line) + 1, 0);
   // A line is no longer than the section can hold beside the line that counts the rest, so a small share still lists one.
   const room = maxBytes - bytes(heading) - bytes(note), lineBytes = Math.min(itemBytes, Math.max(120, room - 64));
-  const pinned = lockedLines(locked, room, lineBytes);
-  const rest = role ? others.map(entry => entryLine(entry, lineBytes)) : leadLines(db, others, lineBytes);
-  const lockedBytes = pinned.reduce((sum, line) => sum + bytes(line) + 1, 0);
-  const fitted = fitLines(rest, room - lockedBytes, pinned.length > 0), lines = [...pinned, ...fitted.lines];
-  const versions = list => role ? liveKind(list, 'contract').map(({ key, version }) => ({ key, version })) : [];
+  const pinned = lockedLines(locked.map(row => entryOf(db, row, false)), room, lineBytes), lockedBytes = sizeOf(pinned);
+  const lineAt = index => entryLine(entryOf(db, others[index], false), lineBytes, role || FACTS.has(others[index].kind));
+  const fitted = fitLines(others.length, lineAt, room - lockedBytes - sizeOf(waiting), pinned.length > 0);
+  const lines = [...pinned, ...fitted.lines, ...waiting];
+  const versions = list => role ? list.filter(row => row.kind === 'contract' && LIVE.has(row.state)).map(row => ({ key: row.entry_key, version: row.version })) : [];
   const markdown = lines.length ? heading + lines.join('\n') + '\n' + note : '';
-  return { lines, note, total: pinned.length + rest.length, delivered: versions([...locked, ...others.slice(0, fitted.kept)]),
+  return { lines, note, total: pinned.length + others.length + waiting.length, delivered: versions([...locked, ...others.slice(0, fitted.kept)]),
     locked: { lines: pinned, delivered: versions(locked) }, lockedBytes, markdown };
 }
 

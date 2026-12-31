@@ -13,10 +13,10 @@
 .tm-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .tm-section h3 { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
 .tm-section-head > .tm-hint { flex-basis: 100%; }
-.tm-task { display: flex; flex-direction: column; gap: 8px; }
-.tm-task > h4 { display: flex; gap: 8px; margin: 0; color: var(--text-1); font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .tm-filters, .tm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tm-filters { gap: 4px; }
+.tm-find { gap: 4px 12px; }
+.tm-find > .seats-search { flex: 0 1 320px; min-width: 160px; }
 
 .tm-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-card); }
 .tm-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; }
@@ -40,7 +40,8 @@
 .tm-card[data-state="locked"] .tm-state > svg { color: var(--text-1); }
 .tm-card:is([data-state="invalidated"], [data-status="revoked"]) .tm-state > svg { color: var(--danger); }
 .tm-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
-.tm-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.tm-meta > :is(span, code) { min-width: 0; overflow-wrap: anywhere; }
+.tm-meta > code { font-family: var(--font-mono); font-size: 12px; }
 .tm-count { display: inline-flex; align-items: center; gap: 4px; color: var(--text-1); }
 .tm-count > svg { flex: none; }
 .tm-card-body { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }

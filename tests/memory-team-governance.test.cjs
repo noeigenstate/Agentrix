@@ -267,7 +267,7 @@ test('the dead ends of a handback are stored once as drafts of the task of the r
   // A check verifies the dead end whose failure the program observed; the one that only names its run waits for a review or the owner.
   verify(memory, role.taskId, 'check_pass', passing);
   assert.deepEqual(stored.map(row => stateOf(db, row.id)), ['verified/team', 'draft/task']);
-  assert.match(teamSection(briefOf(memory, stranger, { allow: ['src/api/**'] })).find(line => line.includes(bundle.tried)), /^- \[dead_end .*\(verified by check_pass;/);
+  assert.match(teamSection(briefOf(memory, stranger, { allow: ['src/api/**'] })).find(line => line.includes(bundle.tried)), /^- CHECK FIRST 先核对 \[dead_end .*\(verified by check_pass;/);
   // A handback written before dead ends existed carries none: it is read and stores nothing.
   const legacy = startRole(f, { title: 'An older helper', allow: ['docs/**'] });
   handBack(memory, legacy);
@@ -432,7 +432,7 @@ test('a handback under an outdated contract is refused once with the new terms a
   const role = startRole(f, { title: 'Use the cache', brief: 'Read src/api/cache.js from the panel', allow: ['src/ui/**'] });
   // The brief lists the contract with its version, says it is checked at handback, and the program records what it delivered.
   const lines = teamSection(briefOf(memory, role, { allow: ['src/ui/**'] }, 'Read src/api/cache.js from the panel', fact => memory.writer.run_fact(fact)));
-  assert.match(lines[0], /^- \[contract api-shape v1\] Cache API — get\(key\): Returns undefined on a miss/);
+  assert.match(lines[0], /^- CHECK FIRST 先核对 \[contract api-shape v1\] Cache API — get\(key\): Returns undefined on a miss/);
   assert.match(lines.at(-1), / A contract version is checked at handback: an outdated one is refused once\.$/);
   const delivered = () => db.prepare("SELECT fact_json FROM run_facts WHERE run_id=? AND type='contracts-delivered' ORDER BY rowid").all(role.runId)
     .map(row => JSON.parse(row.fact_json)).map(fact => [fact.source, fact.contracts]);
@@ -496,7 +496,7 @@ test('a task that changed files under a constraint with a check is not verified 
   const role = startRole(f, { title: 'Fix the cache', allow: ['src/api/**'] });
   // The brief names how each rule is held.
   const lines = teamSection(briefOf(memory, role, { allow: ['src/api/**'] }));
-  assert.match(lines[0], /^- \[constraint api-no-sync-io v1\] No sync IO in the API — No fs\.\*Sync under src\/api \| check: node scripts\/no-sync\.mjs {2}\(/);
+  assert.match(lines[0], /^- CHECK FIRST 先核对 \[constraint api-no-sync-io v1\] No sync IO in the API — No fs\.\*Sync under src\/api \| check: node scripts\/no-sync\.mjs {2}\(/);
   assert.match(lines.at(-1), / Agentrix must see a "check:" command pass after your last edit; it sees only Claude and Codex roles\.$/);
   // The helper watches for that command, however its words are spaced, and for no other.
   assert.deepEqual(['node  scripts/no-sync.mjs', command + ' || true', 'node scripts/other.mjs'].map(line => memory.reader.isConstraintCheck(line)), [true, false, false]);

@@ -12,10 +12,16 @@
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-ui); white-space: normal; }
 .reading-user-images button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .reading-user-images img { display: block; max-width: 220px; max-height: 140px; object-fit: cover; }
+/* With picture files among them all have one size, which the place of one being read has already. */
+.reading-user-images.is-even :is(img, .reading-picture-waiting) { width: 160px; height: 100px; }
+.reading-picture-waiting { display: grid; place-items: center; color: var(--text-3); }
 .reading-user-images button:hover { border-color: var(--border-hover); }
 .reading-attachments .reading-user-images { margin: 0 0 0 8px; }
 /* Small above the message box, and beside the card of a video or a file. */
 :is(.reading-attachments .reading-user-images, .reading-user-images:has(~ :is(.attached-card, .attached-files))) img { max-width: 64px; max-height: 40px; border-radius: 4px; }
+:is(.reading-attachments .reading-user-images, .reading-user-images:has(~ :is(.attached-card, .attached-files))) .reading-picture-waiting { max-width: 64px; max-height: 40px; }
+/* Up to fourteen above the box: more than three rows of them scroll. The space above and beside them is for the corner of their remove buttons. */
+.reading-attachments .reading-user-images.is-even { box-sizing: border-box; max-height: 148px; padding: 4px 4px 0 0; overflow: hidden auto; }
 .reading-user-images .reading-user-image-remove { position: absolute; top: -4px; right: -4px; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; color: var(--text-1); background: var(--bg-selected); cursor: pointer; }
 .reading-user-images .reading-user-image-remove:hover { background: var(--bg-hover); }
 

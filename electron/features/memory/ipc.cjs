@@ -38,6 +38,7 @@ const ownerWrites = {
   'entry-lock': (writer, { evidence, ...input }) => writer.lockEntry(owner(evidence), input),
   'entry-unlock': (writer, { evidence, ...input }) => writer.unlockEntry(owner(evidence), input),
   'entry-invalidate': (writer, { evidence, ...input }) => writer.invalidateEntry(owner(evidence), input),
+  'entry-restore': (writer, { evidence, ...input }) => writer.restoreEntry(owner(evidence), input),
   'rule-save': (writer, { evidence, ...rule }) => {
     const saved = writer.confirmRule(owner(evidence), { ...rule, scope: rule.scope_paths.length ? 'module' : 'project' });
     return saved.available === false ? saved : { available: true, ruleId: saved.rule_id, version: saved.version };
@@ -46,6 +47,7 @@ const ownerWrites = {
 };
 // What the owner asked for and the record refuses as it stands: answered with its reason instead of an error.
 const OWNER_REFUSALS = new Set(['memory.entry_not_verified', 'memory.entry_not_locked', 'memory.entry_locked', 'memory.entry_invalidated',
+  'memory.entry_not_invalidated', 'memory.another_version_live',
   'memory.stale_rule', 'memory.unknown_record']);
 const waitingWrites = new Set([...Object.keys(ownerWrites), 'git', 'ci']);
 const corruptWarning = '项目记录库已损坏。Kapelo 会尝试从备份恢复，请保留现有的记录和备份文件。';
@@ -129,6 +131,7 @@ function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }
   ownerWrite('entry-confirm', input => entry(input) && { ...entry(input), replace_locked: input.replaceLocked === true });
   ownerWrite('entry-lock', entry);
   ownerWrite('entry-unlock', entry);
+  ownerWrite('entry-restore', entry);
   ownerWrite('entry-invalidate', input => entry(input) && words(input.reason, 600) && { ...entry(input), reason: input.reason });
   ownerWrite('rule-save', ({ ruleId, title, body, scopePaths = [] }) => (ruleId === undefined || token(ruleId)) && words(title, 200) && words(body, 4000)
     && Array.isArray(scopePaths) && scopePaths.length <= 20 && scopePaths.every(scope => words(scope, 200))
@@ -1478,7 +1481,10 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       return { available: result.available !== false && !result.dropped && !result.failed };
     }
     if (op === 'lead-handoff') return require('./owner-inputs.cjs').readLeadHandoff(db, data);
-    if (op === 'entries') return { available: true, ...createMemoryReader(db).teamEntries({ lead: true, all: true }, { history: true, limit: 500 }) };
+    if (op === 'entries') {
+      const listed = createMemoryReader(db).teamEntries({ lead: true, all: true }, { history: true, limit: 2000, countDrafts: true });
+      return { available: true, ...listed };
+    }
     if (op === 'rules') return { available: true, rules: createMemoryReader(db).listRules() };
     if (readRun) {
       await legacy;

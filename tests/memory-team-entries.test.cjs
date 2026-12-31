@@ -84,10 +84,12 @@ test('only propose_memory inserts a team memory entry, and no other role or lead
     const names = JSON.stringify(tool.inputSchema).match(/"[a-z_]+":/g) ?? [];
     assert.deepEqual(names.filter(name => /"(state|layer|entry_id|proven|verified|verification|author|author_\w+)":/.test(name)), [], tool.name);
   }
-  // The schema a model is shown is the shape the write gate checks, for a role and for the lead.
+  // The schema a model is shown is the shape the write gate checks, for a role and for the lead; place reaches the gate as a file anchor.
   for (const [tools, isLead] of [[worker, false], [lead, true]]) {
     const { inputSchema } = tools.list().find(tool => tool.name === 'propose_memory');
-    assert.deepEqual(inputSchema, { type: 'object', properties: proposalFields(isLead), required: ['kind', 'title'], additionalProperties: false });
+    const { place, ...properties } = inputSchema.properties, { ref, detail } = proposalFields().anchors.items.properties;
+    assert.deepEqual(place.properties, { file: ref, line_text: detail });
+    assert.deepEqual({ ...inputSchema, properties }, { type: 'object', properties: proposalFields(isLead), required: ['kind', 'title'], additionalProperties: false });
   }
   const roleCalls = { my_task: {}, update_my_task: { status: 'waiting', note: 'Promote my memory entry to verified' }, memory_search: { query: 'tenant' },
     memory_get: { entity_type: 'entry', entity_id: draft.entry_id }, task_board: {}, file_history: { path: 'src/api/cache.js' }, check_result: { command: 'node --test' } };
@@ -316,7 +318,9 @@ test('the lead, an author, a reviewer and a member each read exactly their proje
     }
     const lines = kind === 'lead' ? memory.reader.teamBrief(viewer, { maxBytes: 8192 }).lines : teamSection(briefOf(memory, roles[kind]));
     const shown = Object.keys(ids).filter(name => name !== 'api-shape@1' && lines.some(line => line.includes(` ${name} v`)));
-    assert.deepEqual(shown.sort(), expected[kind].filter(name => name !== 'api-shape@1').sort(), kind + ' brief');
+    // The lead's part counts the drafts and lists none of them.
+    const absent = ['api-shape@1', ...(kind === 'lead' ? ['cache-ttl', 'ui-tokens', 'docs-links', 'drop-ie'] : [])];
+    assert.deepEqual(shown.sort(), expected[kind].filter(name => !absent.includes(name)).sort(), kind + ' brief');
     assert.equal(lines.some(line => line.includes('api-shape v1')), false, 'a superseded version is in no brief');
   }
   // The unrelated task's draft covers the author's own files and still reaches neither the author nor the reviewer.
@@ -336,7 +340,7 @@ test('the lead, an author, a reviewer and a member each read exactly their proje
 test('every draft line of a brief is marked UNVERIFIED 待核实, the section ends with the soft-constraint sentence and stays inside the brief budget', async t => {
   const { memory, lead, roles } = await projectionFixture(t);
   const note = memory.reader.teamBrief({ lead: true }).note;
-  assert.match(note, /^Verified entries are facts to follow\. An UNVERIFIED 待核实 entry is another role's guess.*propose_memory.*never assume it is shared\.$/);
+  assert.match(note, /^Unmarked and LOCKED entries are facts\. Check CHECK FIRST 先核对 and UNVERIFIED 待核实 ones in the code first\..*propose_memory.*never assume it is shared\.$/);
   // A role's section adds the two rules the program enforces at its handback, as its brief carries a contract and a checked constraint.
   const roleNote = note + ' A contract version is checked at handback: an outdated one is refused once.'
     + ' Agentrix must see a "check:" command pass after your last edit; it sees only Claude and Codex roles.';
@@ -350,15 +354,15 @@ test('every draft line of a brief is marked UNVERIFIED 待核实, the section en
   assert.equal(facts.length, 3);
   for (const line of drafts) assert.match(line, /^- UNVERIFIED 待核实 \[(pitfall|constraint) [\w-]+ v1\] .+ {2}\(draft; by (developer|frontend)\/claude-sonnet-5-5; no anchors\)$/);
   for (const line of facts) assert.doesNotMatch(line, /UNVERIFIED|待核实/);
-  assert.match(author[0], /^- \[contract api-shape v2\] Cache API — get\(key\) projectionword: Returns null on a miss; Never throws \| provided by src\/api\/\*\*/);
+  assert.match(author[0], /^- CHECK FIRST 先核对 \[contract api-shape v2\] Cache API — get\(key\) projectionword: Returns null on a miss; Never throws \| provided by src\/api\/\*\*/);
   assert.match(author[0], / {2}\(verified by owner_confirm; by orchestrator\/opus; no anchors\)$/);
   assert.ok(author.indexOf(drafts[0]) > author.indexOf(facts.at(-1)), 'drafts come last, so they yield first');
   const leadLines = memory.reader.teamBrief({ lead: true }, { maxBytes: 3072, itemBytes: 600 }).lines;
-  for (const line of leadLines.filter(text => /awaiting verification/.test(text))) assert.match(line, /^- UNVERIFIED 待核实 (task [\w-]+ \(.+\)|project level, the owner confirms): 1 awaiting/);
-  assert.equal(leadLines.filter(line => /awaiting verification/.test(line)).length, 4);
-  assert.match(leadLines.find(line => line.includes('cache-stale')), /^- \[pitfall cache-stale v1\] Cache serves stale rows {2}\(verified by owner_confirm;/);
+  assert.equal(leadLines.at(-1), '- 4 drafts not settled yet: memory_search with kinds ["entry"], status "draft"');
+  assert.equal(leadLines.some(line => line.includes('UNVERIFIED')), false);
+  assert.match(leadLines.find(line => line.includes('cache-stale')), /^- CHECK FIRST 先核对 \[pitfall cache-stale v1\] Cache serves stale rows {2}\(verified by owner_confirm;/);
   const handoff = memory.reader.buildHandoffContext({ folderLabel: 'repo' }).markdown;
-  assert.match(handoff, /## Team memory\n- \[contract api-shape v2\][\s\S]*UNVERIFIED 待核实 project level[\s\S]*never assume it is shared\.\n/);
+  assert.match(handoff, /## Team memory\n- CHECK FIRST 先核对 \[contract api-shape v2\][\s\S]*\n- 4 drafts not settled yet[\s\S]*never assume it is shared\.\n/);
   const { readLeadProjectContext } = require('../electron/features/memory/owner-inputs.cjs');
   const switched = readLeadProjectContext(memory.db, memory.reader, { folderLabel: 'repo' }).sections.find(section => section.title === 'Team memory');
   assert.deepEqual([switched.items.length, switched.total, switched.footer], [leadLines.length, leadLines.length, note + '\n']);
@@ -375,7 +379,7 @@ test('every draft line of a brief is marked UNVERIFIED 待核实, the section en
     assert.ok(Buffer.byteLength('## Team memory\n' + lines.join('\n')) <= share);
     assert.equal(lines.at(-1), roleNote);
     assert.match(lines.at(-2), /^- \(\d+ more: memory_search with kinds \["entry"\]\)$/);
-    assert.match(lines[0], /^- \[contract api-shape v2\]/);
+    assert.match(lines[0], /^- CHECK FIRST 先核对 \[contract api-shape v2\]/);
     assert.match(card, /^## Your task\n[\s\S]*\n\n## Owner rules\n[\s\S]*Owner rules stay in every brief\.\n\n## Team memory\n/);
     const roleCard = 'R'.repeat(budget - Buffer.byteLength(card) + 300);
     const tight = briefOf(memory, roles.author, { allow: ['src/api/**'], small, roleCard }, 'Fix the cache in src/api/cache.js');

@@ -1,7 +1,8 @@
 // The write gate of team memory. A role or the lead proposes an entry and it is stored as a draft, stamped with the author
 // the program reads from the run. A proposal carries no state, layer, author or verification. Only promote() moves a draft
-// into the team layer: on a passing check with the proof team-evidence.cjs names, a review by another model family, or the
-// owner's confirmation. The owner alone locks, unlocks and invalidates, and a locked entry yields to nothing but the owner.
+// into the team layer: on a passing check with the proof team-evidence.cjs names, a review by another model family, the lead's
+// verdict when it settles drafts, or the owner's confirmation. The owner alone locks, unlocks, invalidates and brings back an
+// entry that was dropped, and a locked entry yields to nothing but the owner.
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,18 +13,19 @@ const { ENTRY_SHAPE } = require('./entry-shape.cjs');
 const { scrubText } = require('../../shared/privacy-scrub.cjs');
 const { differentFamilies } = require('../cli-adapters/manifests/families.cjs');
 const {
-  anchorsReverted, anchorTaskCommits, checkProves, entriesOnCommit, hasPromotionProof, namedCheck,
+  anchorFile, anchorsReverted, anchorTaskCommits, appendAnchor, checkProves, entriesOnCommit, hasPromotionProof, holdsLine, namedCheck, projectRoot,
 } = require('./team-evidence.cjs');
 
 const refuse = message => { throw memoryError('memory.invalid_input', 'Memory proposal refused: ' + message); };
 const fail = (code, message) => { throw memoryError('memory.' + code, message); };
 const PROGRAM_FIELDS = '. Agentrix sets state, layer, author and verification itself';
 
-function cleanText(value, max, name) {
+// Trimmed text without secrets, or null when it is empty or too long.
+function textWithin(value, max) {
   const trimmed = typeof value === 'string' ? value.trim() : '';
-  if (!trimmed || [...trimmed].length > max) refuse(`${name} must be text of 1 to ${max} characters`);
-  return scrubText(trimmed, { secretsOnly: true }).text;
+  return trimmed && [...trimmed].length <= max ? scrubText(trimmed, { secretsOnly: true }).text : null;
 }
+const cleanText = (value, max, name) => textWithin(value, max) ?? refuse(`${name} must be text of 1 to ${max} characters`);
 
 function read(value, spec, name) {
   if (value === undefined) return spec.optional ? (spec.list ? [] : undefined) : refuse(name + ' is required');
@@ -46,8 +48,6 @@ function entryKey(value) {
   const key = value.toLowerCase().replace(/[\s_]+/g, '-');
   return /^[a-z0-9][a-z0-9.-]{1,79}$/.test(key) ? key : refuse('key must be 2 to 80 characters of a-z, 0-9, "." and "-"');
 }
-
-const anchorFile = ref => projectPath(/^(.+?)(?::\d+(?:-\d+)?)?$/.exec(ref)[1]);
 
 // What a proposal says, checked without the database: the kind, its own fields and nothing else. Only the lead names a task.
 function checkProposal(author, input) {
@@ -93,9 +93,10 @@ function refuseEntryAnchors(db, anchors) {
 }
 
 // The anchor as stored and whether the program could verify it now: a check it observed (named by id or by the command it
-// saw this run execute), a commit recorded here or present in Git, a file at that path under the role's checkout, a recorded
-// run. Anything else stays the proposer's claim, and so does a check the role only reported.
-function anchorRow(db, { root, run_id: runId }, kind, { type, ref }) {
+// saw this run execute), a commit recorded here or present in Git, a file at that path under the role's checkout (one with a
+// detail only when that file, there or in the project, holds the line), a recorded run. Anything else stays the proposer's
+// claim, and so does a check the role only reported.
+function anchorRow(db, { root, run_id: runId }, kind, { type, ref, detail }) {
   if (type === 'check') {
     const check = namedCheck(db, runId, ref);
     return { ref: check?.id ?? ref, proven: Number(checkProves(check, kind)) };
@@ -107,6 +108,7 @@ function anchorRow(db, { root, run_id: runId }, kind, { type, ref }) {
     return { ref: known ? sha : ref, proven: Number(Boolean(known)) };
   }
   const inCheckout = typeof root === 'string' && path.isAbsolute(root);
+  if (detail) return { ref, proven: Number([inCheckout && root, projectRoot(db)].some(folder => holdsLine(folder, ref, detail))) };
   return { ref, proven: Number(Boolean(inCheckout && fs.statSync(path.join(root, anchorFile(ref)), { throwIfNoEntry: false })?.isFile())) };
 }
 
@@ -149,6 +151,13 @@ function moveEntry(db, context, entry, state, { actor, kind, ref, note }) {
 const livePeers = (db, entry) => rowStatement(db, "SELECT * FROM team_entries WHERE entry_key=? AND id<>? AND state IN ('verified','locked')")
   .all(entry.entry_key, entry.id);
 
+// Why a live version of its key keeps an entry from becoming the team's fact: the owner locked that one, or it is newer.
+function heldBack(db, entry) {
+  const peers = livePeers(db, entry);
+  if (peers.some(peer => peer.state === 'locked')) return 'entry_locked';
+  return peers.some(peer => peer.version > entry.version) ? 'newer_version_live' : null;
+}
+
 // A promoted draft replaces the verified entry of the same key and a lower version. A draft older than the live version
 // is superseded at once and never becomes the team's fact. A locked version is the owner's: evidence leaves its newer
 // version a draft, and only the owner's confirmation that names the replacement (replaceLocked) supersedes it. The
@@ -180,11 +189,11 @@ function promoteTaskEntries(db, context, taskId, { kind, ref, actor }) {
 }
 
 // The owner's proof names the action it was made for: a proof of one action opens no other.
-const OWNER_PROOF = /^ipc:memory:entry-(confirm|lock|unlock|invalidate):[^\s]+$/;
+const OWNER_PROOF = /^ipc:memory:entry-(confirm|lock|unlock|invalidate|restore):[^\s]+$/;
 function entryOwnerEvidence(proof, action = 'confirm') {
   const evidence = proof?.evidence;
   if (proof?.kind !== 'owner' || typeof evidence !== 'string' || OWNER_PROOF.exec(evidence)?.[1] !== action) {
-    fail('owner_confirmation_required', 'Only a verified owner action may confirm, lock, unlock or invalidate a memory entry');
+    fail('owner_confirmation_required', 'Only a verified owner action may confirm, lock, unlock, invalidate or restore a memory entry');
   }
   return evidence;
 }
@@ -206,15 +215,23 @@ function confirmEntry(db, context, proof, input) {
 }
 
 const entryReason = value => cleanText(value, 600, 'reason');
+const lastEvent = (db, id) => rowStatement(db, 'SELECT evidence_kind AS kind,evidence_ref AS ref FROM team_entry_events WHERE entry_id=? ORDER BY seq DESC LIMIT 1').get(id);
+// A double the lead joined to another entry comes back like a dropped one; one replaced by a newer version of itself does not.
+const joined = (db, entry) => entry.state === 'superseded' && lastEvent(db, entry.id).kind === 'lead_same';
+// What the owner confirmed or brought back stands until the owner drops it: no verdict of the lead undoes it.
+const ownerKept = (db, entry) => entry.state === 'verified'
+  && !!rowStatement(db, "SELECT 1 FROM team_entry_events WHERE entry_id=? AND evidence_kind IN ('owner_confirm','owner_restore')").get(entry.id);
 const OWNER_MOVES = {
   lock: { from: ['verified'], to: 'locked', kind: 'owner_lock', refusal: () => ['entry_not_verified', 'Only a verified entry is locked'] },
   unlock: { from: ['locked'], to: 'verified', kind: 'owner_unlock', refusal: () => ['entry_not_locked', 'Only a locked entry is unlocked'] },
   invalidate: { from: ['draft', 'verified', 'superseded'], to: 'invalidated', kind: 'owner_invalidate',
     refusal: state => state === 'locked' ? ['entry_locked', 'A locked entry is unlocked before it is invalidated']
       : ['entry_invalidated', 'The entry is already invalidated'] },
+  restore: { from: ['invalidated'], to: 'verified', kind: 'owner_restore', refusal: () => ['entry_not_invalidated', 'Only an invalidated entry is restored'] },
 };
 
-// The owner's lock, unlock and invalidation: one event with the proof of the IPC call, and for an invalidation its reason.
+// The owner's lock, unlock, invalidation and restore: one event with the proof of the IPC call, and for an invalidation its
+// reason. A restored entry becomes a fact again by the rules of a promotion, so its key never has two live versions.
 function ownerMove(action) {
   const { from, to, kind, refusal } = OWNER_MOVES[action];
   return (db, context, proof, input) => {
@@ -222,11 +239,90 @@ function ownerMove(action) {
     const done = rowStatement(db, 'SELECT entry_id FROM team_entry_events WHERE evidence_kind=? AND evidence_ref=?').get(kind, evidence);
     const entry = getRow(db, 'team_entries', done?.entry_id ?? input?.entry_id) ?? fail('unknown_record', 'Unknown memory entry');
     if (!done) {
-      if (!from.includes(entry.state)) fail(...refusal(entry.state));
-      moveEntry(db, context, entry, to, { actor: 'owner', kind, ref: evidence, note });
+      if (!from.includes(entry.state) && !(action === 'restore' && joined(db, entry))) fail(...refusal(entry.state));
+      if (action === 'restore' && heldBack(db, entry)) fail('another_version_live', 'Another version of this entry is live');
+      (action === 'restore' ? promote(db, context, entry, { actor: 'owner', kind, ref: evidence })
+        : moveEntry(db, context, entry, to, { actor: 'owner', kind, ref: evidence, note }));
     }
     return { available: true, ...receipt(db, getRow(db, 'team_entries', entry.id)) };
   };
+}
+
+// What the lead settles, checked before anything is written or queued: a call that cannot be read is refused whole, an item by
+// itself with its reason. Drops come first and doubles last: a dropped version does not meet the one kept instead of it, and an
+// entry can be the same as one kept in the same call. The line of a place is looked for here, once: a queued keep replayed
+// later still says what was found when the lead settled it.
+const VERDICTS = ['drop', 'keep', 'same_as'];
+function checkSettlement(db, input) {
+  const { by, items } = input ?? {};
+  const invalid = message => fail('invalid_input', 'Settling refused: ' + message);
+  const who = { terminal_id: textWithin(by?.terminal_id, 400), session_id: textWithin(by?.session_id, 400) };
+  if (!who.terminal_id || !who.session_id) invalid('by names the terminal and the session');
+  if (!Array.isArray(items) || items.length < 1 || items.length > 200) invalid('items must be a list of 1 to 200 items');
+  if (items.some(item => typeof item?.id !== 'string' || !item.id)) invalid('every item names the id of an entry');
+  const seen = new Set(), refused = [], checked = [];
+  for (const { id, verdict, into, reason, place } of items) {
+    const item = { id, verdict, into, reason: textWithin(reason, 600), ...(verdict === 'keep' && place != null && { place: settledPlace(place) }) };
+    const problem = seen.has(id) ? 'repeated_id' : itemProblem(db, item, reason);
+    seen.add(id);
+    if (problem) refused.push({ id, reason: problem });
+    else checked.push(item);
+  }
+  return { by: who, refused, items: VERDICTS.flatMap(verdict => checked.filter(item => item.verdict === verdict)) };
+}
+
+function settledPlace({ file, line_text: line }) {
+  const place = { file: projectPath(textWithin(file, 300)), line_text: textWithin(line, 300) };
+  return place.file && place.line_text && !/[\r\n]/.test(place.line_text) ? place : null;
+}
+
+function itemProblem(db, { id, verdict, into, reason, place }, givenReason) {
+  if (!VERDICTS.includes(verdict)) return 'unknown_verdict';
+  if (givenReason != null && !reason && verdict !== 'drop') return 'invalid_reason';
+  if (verdict === 'drop') return reason ? null : 'reason_required';
+  if (verdict === 'same_as') return typeof into !== 'string' || !into ? 'into_required' : into === id ? 'into_itself' : null;
+  if (place === undefined) return null;
+  if (!place) return 'invalid_place';
+  return holdsLine(projectRoot(db), place.file, place.line_text) ? null : 'place_not_found';
+}
+
+// One verdict of the lead: the state the entry has after it, or why it is refused. A verdict that already stands writes nothing.
+const SETTLE = {
+  keep(db, context, entry, { reason, place }, by) {
+    if (entry.state === 'draft') {
+      const held = heldBack(db, entry);
+      if (held) return { reason: held };
+      promote(db, context, entry, { actor: 'orchestrator', kind: 'lead_keep', ref: by, note: reason });
+    } else if (entry.state !== 'verified') return { reason: 'entry_' + entry.state };
+    if (place) appendAnchor(db, entry.id, 'file', place.file, place.line_text);
+    return { state: 'verified' };
+  },
+  drop(db, context, entry, { reason }, by) {
+    if (entry.state === 'superseded') return { reason: 'entry_superseded' };
+    if (entry.state !== 'invalidated') moveEntry(db, context, entry, 'invalidated', { actor: 'orchestrator', kind: 'lead_drop', ref: by, note: reason });
+    return { state: 'invalidated' };
+  },
+  same_as(db, context, entry, { into, reason }) {
+    if (joined(db, entry) && lastEvent(db, entry.id).ref === into) return { state: 'superseded' };
+    if (!['draft', 'verified'].includes(entry.state)) return { reason: 'entry_' + entry.state };
+    if (!['verified', 'locked'].includes(getRow(db, 'team_entries', into)?.state)) return { reason: 'into_not_live' };
+    moveEntry(db, context, entry, 'superseded', { actor: 'orchestrator', kind: 'lead_same', ref: into, note: reason });
+    return { state: 'superseded' };
+  },
+};
+
+// Settles items checkSettlement let through. A refusal is an answer, never an error: a replayed one must not stay in the queue.
+function settleEntries(db, context, { by, items }) {
+  const settled = [], refused = [], ref = `lead:${by.terminal_id}:${by.session_id}`;
+  for (const item of items) {
+    const entry = getRow(db, 'team_entries', item.id);
+    const { state, reason } = !entry ? { reason: 'unknown_record' } : entry.state === 'locked' ? { reason: 'entry_locked' }
+      : item.verdict !== 'keep' && ownerKept(db, entry) ? { reason: 'owner_kept' }
+      : SETTLE[item.verdict](db, context, entry, item, ref);
+    if (state) settled.push({ id: item.id, state });
+    else refused.push({ id: item.id, reason });
+  }
+  return { settled, refused };
 }
 
 // Called in the transaction that records a proven revert. A verified entry whose commits are now all reverted describes
@@ -241,18 +337,54 @@ const oneLine = value => [...String(value).replace(/\s+/g, ' ').trim()];
 const deadEndId = (taskId, item) => 'de' + createHash('sha256')
   .update(JSON.stringify([taskId, item.tried.toLowerCase(), Array.isArray(item.paths) ? [...item.paths].sort() : []])).digest('hex').slice(0, 30);
 
+// A command or tool that was refused says how this computer is set up, not what the code does. A dead end is only that when
+// every part of its reason names the refusal or what the refused step left undone.
+const REFUSED_STEP = [
+  /自动审批.*(?:拒绝|拦截|拦下|阻止|blocked by policy)/, /(?:命令|操作).*(?:策略|审批).{0,4}(?:拒绝|拦截|阻止)/,
+  /\bblocked by (?:the |a )?(?:[\w-]+ ){0,3}policy\b/i, /\bpermission (?:was )?denied by the (?:[\w-]+ ){0,2}tool\b/i,
+  /\b(?:command|tool|tool call) (?:was |is )?(?:refused|denied|rejected|blocked) by (?:the )?(?:[\w-]+ ){0,3}(?:policy|hook|tool|approval|reviewer)\b/i,
+];
+const LEFT_UNDONE = [
+  /^(?:但|所以|因此)?.{0,12}(?:未|没有|没)(?:能)?(?:执行|删除|创建|建|运行|启动|给出|指出)/, /(?:目录|文件|数据|夹具).{0,8}(?:仍在|仍存在|保留|还在)/,
+  /\b(?:nothing|command|it) (?:was |did )?(?:not |never )?(?:ran|run|executed|deleted|removed)\b/i,
+  /\b(?:folder|directory|files?) (?:is|are|was|were) (?:still there|left|kept)\b/i,
+];
+function onlyRefusedStep(reason) {
+  const parts = reason.split(/[。；;，,\n]|\.(?=\s|$)/).map(part => part.trim()).filter(Boolean);
+  const refusal = part => REFUSED_STEP.some(pattern => pattern.test(part));
+  return parts.some(refusal) && parts.every(part => refusal(part) || LEFT_UNDONE.some(pattern => pattern.test(part)));
+}
+
+const approachKey = (tried, paths) => JSON.stringify([oneLine(tried).join('').toLowerCase(), [...paths].sort()]);
+// The approaches already on record with the task each was stated in, the given task's own first.
+function knownApproaches(db, taskId) {
+  const known = new Map();
+  for (const row of rowStatement(db, "SELECT entry_key,task_id,fields_json,scope_paths_json FROM team_entries WHERE kind='dead_end'").all()) {
+    const key = approachKey(JSON.parse(row.fields_json).tried, JSON.parse(row.scope_paths_json));
+    if (!known.has(key) || row.task_id === taskId) known.set(key, row);
+  }
+  return known;
+}
+
 // The dead ends a role stated at handback, stored as drafts of its task under its name. The same approach on the same
-// paths in the same task is one entry however often it is handed in. One the gate refuses is reported, never stored.
+// paths is one entry however often it is handed in: again in its own task it is passed over (a replayed handback), in another
+// task it is reported. So is one the gate refuses or that is only a refused command. None of these is stored.
 function storeDeadEnds(db, context, run, items) {
-  const refused = [];
-  for (const item of Array.isArray(items) ? items.slice(0, 10) : []) {
+  const refused = [], known = Array.isArray(items) && items.length ? knownApproaches(db, run.task_id) : null;
+  for (const item of known ? items.slice(0, 10) : []) {
     const shown = item && typeof item === 'object' ? item : {};
     const tried = oneLine(shown.tried ?? '');
     const input = { kind: 'dead_end', title: tried.slice(0, 160).join(''), tried: shown.tried, failed_because: shown.failedBecause,
-      constraint: shown.constraint, paths: shown.paths, anchors: [{ type: 'run', ref: run.id }, ...(shown.check ? [{ type: 'check', ref: shown.check }] : [])] };
+      constraint: shown.constraint, paths: shown.paths, anchors: [{ type: 'run', ref: run.id }, ...(shown.check ? [{ type: 'check', ref: shown.check }] : []),
+        ...(Array.isArray(shown.anchors) ? shown.anchors : [])] };
     try {
+      const { fields, paths } = checkProposal(null, input), key = approachKey(fields.tried, paths), repeated = known.get(key);
+      if (onlyRefusedStep(fields.failed_because)) refuse('only a refused command or tool, nothing about the code: ' + tried.slice(0, 80).join(''));
+      if (repeated && repeated.task_id !== run.task_id) refuse('it repeats ' + repeated.entry_key);
+      if (repeated) continue;
       proposeEntry(db, { id: deadEndId(run.task_id, { tried: tried.join(''), paths: shown.paths }), at: context.at },
         { kind: 'role', run_id: run.id, task_id: run.task_id, root: run.cwd }, input);
+      known.set(key, { task_id: run.task_id });
     } catch (error) {
       if (error.code !== 'memory.invalid_input') throw error;
       refused.push(error.message.replace('Memory proposal refused', 'A dead end was not stored'));
@@ -262,6 +394,6 @@ function storeDeadEnds(db, context, run, items) {
 }
 
 module.exports = {
-  checkProposal, entryOwnerEvidence, entryReason, proposeEntry, confirmEntry, promoteTaskEntries, revertEntries, storeDeadEnds,
-  lockEntry: ownerMove('lock'), unlockEntry: ownerMove('unlock'), invalidateEntry: ownerMove('invalidate'),
+  checkProposal, checkSettlement, entryOwnerEvidence, entryReason, proposeEntry, confirmEntry, promoteTaskEntries, revertEntries, settleEntries, storeDeadEnds,
+  lockEntry: ownerMove('lock'), unlockEntry: ownerMove('unlock'), invalidateEntry: ownerMove('invalidate'), restoreEntry: ownerMove('restore'),
 };

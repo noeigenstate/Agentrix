@@ -412,6 +412,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     lock: memoryCall('memory:entry-lock'),
     unlock: memoryCall('memory:entry-unlock'),
     invalidate: memoryCall('memory:entry-invalidate'),
+    restore: memoryCall('memory:entry-restore'),
     rules: memoryCall('memory:rules'),
     saveRule: memoryCall('memory:rule-save'),
     revokeRule: memoryCall('memory:rule-revoke'),

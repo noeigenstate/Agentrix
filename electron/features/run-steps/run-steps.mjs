@@ -21,7 +21,7 @@ const TOOL_ACT = new Map(Object.entries({ read: 'read', notebookread: 'read', vi
 const ROLE_READ = new Set(['memory_search', 'memory_get', 'my_task', 'task_board', 'file_history', 'check_result']);
 const ROLE_TOOL_PHRASE = Object.freeze({
   start_roles: '同时安排角色', suggest_scope: '确认可改范围', waive_check: '跳过该项检查', edit_team: '调整团队角色',
-  long_wait: '等待耗时任务', reply_owner: '回复主人', propose_memory: '提交待核实记录', update_my_task: '更新任务状态',
+  long_wait: '等待耗时任务', reply_owner: '回复主人', propose_memory: '提交待核实记录', settle_memory: '整理团队记忆', update_my_task: '更新任务状态',
 });
 const AGENTRIX_TOOL = /^(?:mcp__agentrix(?:_role)?__|mcp_agentrix(?:_role)?_|agentrix(?:_role)?\.)?([a-z_]+)$/;
 const LOOK = /screenshot|browser|chrome|playwright|computer|preview/i;

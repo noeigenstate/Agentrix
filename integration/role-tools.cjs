@@ -12,14 +12,14 @@ const { promisify } = require('node:util');
 const { validateSmallScope, seatUnavailable, detachedRuns,
   renderDispatchLine, renderDispatchStart, loweredText, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
-  RETENTION, ORPHAN_RETENTION, validInput, words, sameFile, contains } = require('./role-artifacts.cjs');
+  RETENTION, ORPHAN_RETENTION, validInput, words, PLACE, sameFile, contains } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
 const { suggestScope, checkoutConflicts } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
 const { launchSeat, canonicalSeat, liveSeatMap, MAX_SEAT_REPLICAS, baseSeatId, replicaOfSeat, formatSeatReplica } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
-const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { readSessionMode, validRefusals, roleOutcome, placeAnchor } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { readHelperLogTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
@@ -61,7 +61,8 @@ const MEMORY_READS = [
 ];
 // One tool writes team memory and it only proposes: the input has no state, layer, author or verification, and the entry is stored
 // as a draft. The schema is written here, as an SSH helper carries no project memory, and a test holds it equal to the shape the
-// write gate checks (electron/features/memory/entry-shape.cjs). The gate names the key or field it refuses.
+// write gate checks (electron/features/memory/entry-shape.cjs), beside place,
+// which goes to the gate as a file anchor. The gate names the key or field it refuses.
 const listOf = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
 const part = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false });
 const proposalFields = lead => ({
@@ -70,15 +71,16 @@ const proposalFields = lead => ({
   statement: words(600), reason: words(600), alternatives: listOf(part({ option: words(200), rejected_because: words(300) }, ['option', 'rejected_because']), 5),
   subject: words(200), provider_paths: listOf(words(200), 20, 1), consumer_paths: listOf(words(200), 20), terms: listOf(words(300), 12, 1),
   rule: words(600), check: part({ command: words(300) }, ['command']), symptom: words(600), cause: words(600), avoid: words(600),
-  tried: words(600), failed_because: words(600), constraint: words(600), ...(lead && { task_id: words(200) }),
+  tried: words(600), failed_because: words(600), constraint: words(600), ...(lead && { task_id: words(200) }), place: PLACE,
 });
 const proposeMemory = lead => definition('propose_memory',
-  'Propose team memory: a decision, contract, constraint, pitfall or dead_end, stored as an UNVERIFIED 待核实 draft. Give only the fields of the kind: '
-  + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check (the command that must pass before a task '
-  + 'on its paths is verified); pitfall symptom, cause, avoid; dead_end tried, failed_because, constraint. paths (required for constraint, pitfall and dead_end): '
-  + 'the repository paths or globs it applies to. It is verified only with proof in anchors, a review by another model family or the owner’s confirmation. Proof is a check '
-  + 'Agentrix observed passing on the code you hand back (its id or exact command; a dead_end’s may fail) or a commit of the task; '
-  + 'what only finish_role reports, a file or a run proves nothing. Reuse key for a new version.',
+  'Propose team memory: an UNVERIFIED 待核实 draft the lead settles. '
+  + 'Only what a later task on these files would repeat, no refused commands or typos. '
+  + 'place: the exact line that shows it. Give only the fields of the kind: '
+  + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check (a command each task '
+  + 'on its paths must pass); pitfall symptom, cause, avoid; dead_end tried, failed_because, constraint. paths (required for constraint, pitfall and dead_end): '
+  + 'where it applies. Proof in anchors: a check Agentrix observed passing on the code you hand back (its id or exact command; a dead_end’s may fail) '
+  + 'or a commit of the task. Reuse key for a new version.',
   proposalFields(lead), ['kind', 'title']);
 const ROLE_MEMORY = [...MEMORY_READS, proposeMemory(false),
   definition('my_task', 'Read the task and upstream status.', {}, [], true),
@@ -109,6 +111,13 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
 ];
 const WAIVE = definition('waive_check', 'Record why these high-risk handbacks need no further check in this owner task.',
   { runIds: listOf(words(36), 100, 1), reason: words(1000) }, ['runIds', 'reason']);
+// Who settles is filled in from the bound conversation. The writer refuses an item by itself, so the schema asks only for its shape.
+const SETTLE = definition('settle_memory',
+  'Settle team memory notes. keep: true in the code and saves a later member time; give place, the exact line that proves it. '
+  + 'drop: the rest, with a reason. same_as: a double of into. If two cannot both be true and the code does not settle it, '
+  + 'ask the owner one question first, then settle.',
+  { items: listOf(part({ id: str, verdict: oneOf('keep', 'drop', 'same_as'), into: str, reason: str, place: part({ file: str, line_text: str }, ['file', 'line_text']) },
+    ['id', 'verdict']), 200, 1) }, ['items']);
 const editFile = path.join(runtime, 'features/team/edit-team.cjs');
 const EDIT = fs.existsSync(editFile) && require(editFile).editTeamTool(definition, validInput);
 const CI_WATCH_TOOLS = [
@@ -190,7 +199,7 @@ const TOOLS = [
   { name: 'stop_role', description: 'Stop a running role.', inputSchema: BY_ID },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
-  WAIVE, ...EDIT ? [EDIT.tool] : [],
+  WAIVE, SETTLE, ...EDIT ? [EDIT.tool] : [],
 ].map(tool => tool._meta ? tool : { ...tool, _meta: { 'anthropic/alwaysLoad': false } });
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
@@ -222,10 +231,24 @@ function updateBoundTask(memory, binding, args) {
   return writer.updateMyTask(run ? { ...binding, seat: run.seat } : binding, args);
 }
 
+// The place of a proposal reaches the write gate as one more file anchor.
+function withPlace(args) {
+  if (args?.place === undefined) return args;
+  const { place, ...rest } = args, { anchors = [] } = rest;
+  if (!validInput(place, PLACE)) throw new Error('Memory proposal refused: place is { file, line_text }, each of 1 to 300 characters.');
+  return { ...rest, anchors: Array.isArray(anchors) ? [...anchors, placeAnchor(place)] : anchors };
+}
+
+// The lead's verdicts on notes, signed with the pane and the conversation this tool server is bound to.
+function settleEntries(memory, conversation, { items }) {
+  if (!conversation) return memoryStatus('lead_conversation_unbound');
+  return memory.writer.settleEntries({ by: { terminal_id: conversation.projectId, session_id: conversation.id }, items });
+}
+
 // The author of a proposal is never an argument: a role's is its bound run, the lead's the orchestrator seat of this conversation.
 function proposeEntry(memory, { binding, env, cwd }, args) {
   const advice = 'Stored as an UNVERIFIED draft. Agentrix promotes it when its task is verified and it cites an observed check or a commit of the task, '
-    + 'on a review by another model family, or on the owner’s confirmation.';
+    + 'on a review by another model family, or when the lead keeps it.';
   let result;
   if (binding) {
     const pending = memory.pendingRunWrites?.(binding.runId);
@@ -239,7 +262,7 @@ function proposeEntry(memory, { binding, env, cwd }, args) {
   return result?.available === false ? result : { ...result, next: advice };
 }
 
-function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, openMemory, fingerprint, observedCheck, conductor, gitTools }) {
+function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, openMemory, fingerprint, observedCheck, conductor, gitTools, conversation }) {
   // Team memory is read as the caller: the lead sees every entry, a role what its bound run may see (team-projection.cjs).
   const viewer = conductor ? { lead: true } : { runId: binding?.runId, taskId: binding?.taskId };
   return Object.fromEntries(definitions.map(({ name, inputSchema, annotations }) => [name, async (args = {}) => {
@@ -263,7 +286,8 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
       }
       let result;
       if (Object.hasOwn(readOps, name)) result = await memory.reader[readOps[name]](args, viewer);
-      else if (proposal) result = proposeEntry(memory, { binding, env, cwd }, args);
+      else if (proposal) result = proposeEntry(memory, { binding, env, cwd }, withPlace(args));
+      else if (name === SETTLE.name) result = settleEntries(memory, conversation(), args);
       else if (name === 'check_result') {
         const state = await fingerprint(cwd, env);
         if (!state) return memoryStatus('code_fingerprint_unavailable');
@@ -277,7 +301,11 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
         result = memory.writer.reportBug({ ...leadActor, model: found_by_model?.trim() || undefined }, bug);
       } else if (name === 'plan_task') result = memory.writer.planTask(args);
       else result = memory.writer[writeOps[name]](leadActor, args);
-      if (result?.available === false) return { available: false, reason: result.reason, ...(result.spooled && { spooled: true }) };
+      if (result?.available === false) {
+        // Of a settling cut off by a busy database: what was done and refused before it. The items in neither list are queued.
+        const { reason, spooled, settled, refused } = result;
+        return { available: false, reason, ...(spooled && { spooled: true }), ...(settled && { settled, refused }) };
+      }
       if (name === 'memory_get' && result) return boundedEntry(result, args.byte_offset ?? 0);
       return result ?? (readOnly ? null : { saved: true });
     } finally { memory?.close?.(); }
@@ -1334,7 +1362,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   };
   const gitTools = { record_commit: (memory, folder, input) => recordCommit(memory, folder, input, gitExec),
     sync_ci: (memory, folder, input) => syncCi(memory, folder, input, gitExec) };
-  Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }),
+  Object.assign(tools, checkedMemoryTools([...LEAD_MEMORY, SETTLE], { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools,
+    conversation: () => { bindConversation(); return channel; } }),
     ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }));
   if (!ssh) tools.waive_check = async args => {
     if (!validInput(args, WAIVE.inputSchema) || !args.reason.trim() || !args.runIds.every(runId)) throw new Error('Invalid waive_check arguments');
@@ -1348,7 +1377,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, bootstrap, cwd);
   // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
   // start, so a lead started in native mode can call roles once the owner switches it.
-  return { tools, list: () => ssh ? TOOLS.filter(tool => tool.name !== WAIVE.name) : TOOLS };
+  return { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : TOOLS };
 }
 
 function dependencyRefusal(blockers) {

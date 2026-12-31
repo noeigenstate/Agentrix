@@ -9,7 +9,7 @@ const {
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
 const { teamBrief, teamEntries, visibleEntry, visibleEntryIds } = require('./team-projection.cjs');
-const { isConstraintCheck, outdatedContracts } = require('./team-evidence.cjs');
+const { entryPlaces, isConstraintCheck, outdatedContracts } = require('./team-evidence.cjs');
 const { gateFactTypes, readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
 const {
   createCheckEvaluationContext, isPlaceholderBug, isSettledTask, isStaleWaitingTask, supersededCheckVerdict,
@@ -150,8 +150,11 @@ function search(db, args = {}, viewer = null) {
   const order = fts ? 'rank,occurred_at DESC,search_index.rowid DESC' : 'occurred_at DESC,search_index.id DESC';
   const rows = db.prepare('SELECT ' + columns + ' FROM ' + source + filter + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?')
     .all(...(fts ? [] : [terms[0] ?? '']), ...values, max + 1, offset);
-  const items = rows.slice(0, max).map(item => {
-    const result = { ...item, title: clip(item.title), snippet: clip(item.snippet, 400), paths: json(item.paths).slice(0, 20) };
+  const shown = rows.slice(0, max), entries = shown.filter(item => item.entity_type === 'entry').map(item => item.entity_id);
+  const places = entries.length ? entryPlaces(db, entries) : null;
+  const items = shown.map(item => {
+    const result = { ...item, ...(item.entity_type === 'entry' && { place: places.get(item.entity_id) }),
+      title: clip(item.title), snippet: clip(item.snippet, 400), paths: json(item.paths).slice(0, 20) };
     while (result.paths.length && sizeOf(result) > RESPONSE_BYTES - 256) result.paths.pop();
     return result;
   });

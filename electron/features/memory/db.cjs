@@ -637,7 +637,7 @@ const ENTRY_CONTENT = 'id,entry_key,version,kind,task_id,title,fields_json,scope
 const ENTRY_DOCUMENT = ['team_entries', 'e.task_id', 'e.author_seat', 'e.created_at', 'e.title', 'e.fields_json', 'e.scope_paths_json'];
 const protectRows = table => ['UPDATE', 'DELETE'].map(op => `CREATE TRIGGER protect_${table}_${op} BEFORE ${op} ON ${table}
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;`).join('\n');
-const OWNER_ENTRY_EVENTS = "'owner_confirm','owner_lock','owner_unlock','owner_invalidate','owner_replace'";
+const OWNER_ENTRY_EVENTS = "'owner_confirm','owner_lock','owner_unlock','owner_invalidate','owner_replace','owner_restore'";
 const entryAnchorsTable = (name = 'team_entry_anchors') => `
 CREATE TABLE ${name} (
   entry_id    TEXT NOT NULL REFERENCES team_entries(id),
@@ -660,13 +660,16 @@ CREATE TABLE ${name} (
   actor_kind    TEXT NOT NULL CHECK (actor_kind IN ('owner','orchestrator','role','system','ci')),
   evidence_kind TEXT NOT NULL CHECK (evidence_kind IN (
                   'proposed','check_pass','review_pass','owner_confirm','superseded',
-                  'owner_lock','owner_unlock','reverted','contract_changed','owner_invalidate','owner_replace'
+                  'owner_lock','owner_unlock','reverted','contract_changed','owner_invalidate','owner_replace',
+                  'lead_keep','lead_drop','lead_same','owner_restore'
                 )),
   evidence_ref  TEXT,
   occurred_at   INTEGER NOT NULL,
   note          TEXT,
   CHECK (evidence_kind NOT IN (${OWNER_ENTRY_EVENTS}) OR (actor_kind = 'owner' AND ifnull(evidence_ref, '') LIKE 'ipc:memory:entry-%')),
-  CHECK (evidence_kind <> 'reverted' OR actor_kind = 'system')
+  CHECK (evidence_kind <> 'reverted' OR actor_kind = 'system'),
+  CHECK (evidence_kind NOT IN ('lead_keep','lead_drop','lead_same') OR (actor_kind = 'orchestrator' AND evidence_ref IS NOT NULL)),
+  CHECK (evidence_kind <> 'lead_drop' OR note IS NOT NULL)
 );`;
 // What guards the three tables beside their own checks. The upgrade of an earlier shape drops and recreates these.
 const TEAM_MEMORY_GUARDS = `
@@ -724,17 +727,18 @@ ${indexDocumentTriggers('entry', ENTRY_DOCUMENT)}
 ${entryAnchorsTable()}
 ${entryEventsTable()}
 ${TEAM_MEMORY_GUARDS}`;
-// The shape of the release that introduced team memory: no anchor origin, no event note, no owner_invalidate or owner_replace.
-const TEAM_MEMORY_UPGRADE = `
+// An earlier shape rebuilt in place. The release that introduced team memory had no anchor origin and no event note (first);
+// the next one lacked only the event kinds of the lead's settling and the owner's restore.
+const teamMemoryUpgrade = first => `
 DROP TRIGGER gate_team_entries_state;
 ${entryAnchorsTable('team_entry_anchors_next')}
-INSERT INTO team_entry_anchors_next(entry_id, seq, anchor_type, ref, detail, proven)
-  SELECT entry_id, seq, anchor_type, ref, detail, proven FROM team_entry_anchors ORDER BY rowid;
+INSERT INTO team_entry_anchors_next(entry_id, seq, anchor_type, ref, detail, proven${first ? '' : ', origin'})
+  SELECT entry_id, seq, anchor_type, ref, detail, proven${first ? '' : ', origin'} FROM team_entry_anchors ORDER BY rowid;
 DROP TABLE team_entry_anchors;
 ALTER TABLE team_entry_anchors_next RENAME TO team_entry_anchors;
 ${entryEventsTable('team_entry_events_next')}
-INSERT INTO team_entry_events_next(seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at)
-  SELECT seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at FROM team_entry_events ORDER BY seq;
+INSERT INTO team_entry_events_next(seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at${first ? '' : ', note'})
+  SELECT seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at${first ? '' : ', note'} FROM team_entry_events ORDER BY seq;
 DROP TABLE team_entry_events;
 ALTER TABLE team_entry_events_next RENAME TO team_entry_events;
 ${TEAM_MEMORY_GUARDS}`;
@@ -1257,13 +1261,14 @@ function ensureRunStepSchema(db) {
   });
 }
 const hasTeamEntries = db => hasTable(db, 'team_entry_events');
-const hasCurrentTeamMemory = db => tableSql(db, 'team_entry_events').includes("'owner_replace'");
+const teamEventsHold = (db, kind) => tableSql(db, 'team_entry_events').includes("'" + kind + "'");
+const hasCurrentTeamMemory = db => teamEventsHold(db, 'owner_restore');
 function ensureTeamMemorySchema(db) {
   if (hasTeamEntries(db) && hasCurrentTeamMemory(db)) return;
   // The checks under the write lock let concurrent opens add or upgrade the tables once.
   runInTx(db, () => {
     if (!hasTeamEntries(db)) db.exec(TEAM_MEMORY);
-    else if (!hasCurrentTeamMemory(db)) db.exec(TEAM_MEMORY_UPGRADE);
+    else if (!hasCurrentTeamMemory(db)) db.exec(teamMemoryUpgrade(!teamEventsHold(db, 'owner_replace')));
   });
 }
 

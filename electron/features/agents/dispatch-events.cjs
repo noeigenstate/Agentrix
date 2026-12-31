@@ -504,6 +504,9 @@ function readRoleResult(input) {
   return Object.fromEntries([...required, ...optional].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
 }
 
+// The place of a team memory note, as the file anchor it is stored as.
+const placeAnchor = ({ file, line_text }) => ({ type: 'file', ref: file, detail: line_text });
+
 function readSessionMode(text) {
   const format = 'agentrix.session-mode';
   const { mode } = readKeyValue(text, { format });
@@ -526,5 +529,5 @@ function readLeadSeat(text) {
 module.exports = {
   SEAT_REPLICA_PATTERN,
   REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, admitDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
-  WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, leftOpenStep, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
+  WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, leftOpenStep, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, placeAnchor, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

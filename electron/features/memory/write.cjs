@@ -6,8 +6,8 @@ const {
   prepareReceipt, publishReceipt, runInTx, settleReceipt, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
 const {
-  checkProposal, confirmEntry, entryOwnerEvidence, entryReason, invalidateEntry, lockEntry, promoteTaskEntries, proposeEntry, revertEntries,
-  storeDeadEnds, unlockEntry,
+  checkProposal, checkSettlement, confirmEntry, entryOwnerEvidence, entryReason, invalidateEntry, lockEntry, promoteTaskEntries, proposeEntry,
+  restoreEntry, revertEntries, settleEntries, storeDeadEnds, unlockEntry,
 } = require('./team-entries.cjs');
 const { anchorCommitToEntries, handbackState, missingChecksText, missingConstraintChecks, resolveCheckAnchors, runScopeFiles } = require('./team-evidence.cjs');
 const { commandKey: protectionCommandKey } = require('./path-scopes.cjs');
@@ -1577,7 +1577,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
 const operations = {
   planTask: plan, createRun, confirmRun, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
-  proposeEntry, confirmEntry, lockEntry, unlockEntry, invalidateEntry,
+  proposeEntry, confirmEntry, lockEntry, unlockEntry, invalidateEntry, restoreEntry, settleEntries,
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
@@ -1617,6 +1617,7 @@ const PRECHECKS = {
   confirmEntry: proof => entryOwnerEvidence(proof, 'confirm'),
   lockEntry: proof => entryOwnerEvidence(proof, 'lock'),
   unlockEntry: proof => entryOwnerEvidence(proof, 'unlock'),
+  restoreEntry: proof => entryOwnerEvidence(proof, 'restore'),
   invalidateEntry: (proof, input) => { entryOwnerEvidence(proof, 'invalidate'); entryReason(input?.reason); },
 };
 
@@ -1651,6 +1652,19 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning,
       }
     };
   }
+  const settle = writer.settleEntries;
+  // Each item is a write of its own. Once the database cannot take one, the rest wait behind it in the queue: an entry in
+  // neither list of the answer is queued.
+  writer.settleEntries = input => {
+    const { by, items, refused } = checkSettlement(db, input), settled = [], waiting = [];
+    for (const item of items) {
+      const one = { by, items: [item] };
+      const result = waiting.length ? buffered(spoolDir, 'settleEntries', { id: randomUUID(), at: Date.now(), args: [one] }, db, null, onWarning) : settle(one);
+      if (result.available === false) waiting.push(result);
+      else { settled.push(...result.settled); refused.push(...result.refused); }
+    }
+    return { ...(waiting.find(result => !result.spooled) ?? waiting[0] ?? { available: true }), settled, refused };
+  };
   // Steps skip the durable queue: a view of the run is not worth an fsync per batch or a replay after a restart.
   writer.appendRunSteps = (runId, steps, removed) => appendRunSteps(db, runId, steps, removed);
   return writer;

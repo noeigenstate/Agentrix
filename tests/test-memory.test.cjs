@@ -26,7 +26,7 @@ const [APART, FAR, NEAR] = ['tests/apart.test.cjs', 'tests/far.test.cjs', 'tests
 
 function project(t, extra = {}) {
   const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-test-memory-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };
   for (const [file, text] of Object.entries({ ...FILES, ...extra })) write(file, text);
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: root, windowsHide: true, stdio: 'ignore' });

@@ -4,6 +4,7 @@ import { t } from '../../shared/i18n';
 import { fileSize } from '../../shared/file-size.ts';
 import { fileIcon, folderIcon } from '../files/file-icons';
 import { localFilePath, pastedPicture, UserImages } from '../reading/feed-parts';
+import { usePictureFiles } from '../reading/AttachedFiles';
 import { MAX_FILES, takeFiles, type AttachedFile } from './attached-files';
 import { draftOf, draftsOf, holdBox, holderOf, reviseDraft, writeBox, type Draft } from './draft-handoff.ts';
 import { beginRead, countRead, offeredFile, offerFile, readsNow, readsOf, stopRead, videoRead, watchReads, type DraftRead } from './draft-reads.ts';
@@ -23,7 +24,8 @@ function AddingChip({ read, onStop }: { read: DraftRead; onStop: () => void }) {
   </li>;
 }
 
-// The files and folders that go with the next message, above the box: each with its icon, name, size and a way to take it off, then those still being added.
+// The files and folders that go with the next message, above the box (its picture files are in the row of its pictures): each with its icon, name, size
+// and a way to take it off, then those still being added.
 export function FileChips({ files, adding, onStop, onRemove }: { files: readonly AttachedFile[]; adding: readonly DraftRead[]; onStop: (read: DraftRead) => void;
   onRemove: (file: AttachedFile) => void }) {
   if (!files.length && !adding.length) return null;
@@ -128,6 +130,8 @@ export function useAttaching({ terminalId, projectId, box, writable, input, hold
     },
   };
   const write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
+  const removeFile = (file: AttachedFile) => { if (box) write({ files: box.files.filter(each => each !== file) }); refocus(); };
+  const pictured = usePictureFiles(box?.files ?? [], { projectId, onError: message => { if (box) alsoUnread(box.id, message); } }, removeFile);
   // The owner's answer to the offer of a video that could not be read; what was said of it goes with it.
   const answerOffer = (id: string, attached: boolean) => {
     const file = offeredFile(id);
@@ -135,15 +139,14 @@ export function useAttaching({ terminalId, projectId, box, writable, input, hold
     if (file && attached) { pastes.current++; attachFiles(id, [file]); }
     refocus();
   };
-  const chipsOf = ({ id, images, clip, files }: Draft) => {
-    const filming = videoRead(id);
+  const chipsOf = ({ id, images, clip }: Draft) => {
+    const filming = videoRead(id), count = images.length + pictured.count;
     return <div className="attached-chips">
-      {images.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: images.length })}
-        <UserImages images={images} onRemove={index => write({ images: images.filter((_, at) => at !== index) })} /></div>}
+      {count > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count })}
+        <UserImages images={images} onRemove={index => write({ images: images.filter((_, at) => at !== index) })}>{pictured.thumbs}</UserImages></div>}
       <VideoChip clip={clip} reading={filming} offer={offeredFile(id)?.name} onStop={() => { if (filming) stopRead(id, filming); refocus(); }}
         onRemove={() => { write({ clip: null }); refocus(); }} onAttach={() => answerOffer(id, true)} onDismiss={() => answerOffer(id, false)} />
-      <FileChips files={files} adding={readsOf(id).filter(({ kind }) => kind === 'files')} onStop={read => { stopRead(id, read); refocus(); }}
-        onRemove={file => { write({ files: files.filter(each => each !== file) }); refocus(); }} />
+      <FileChips files={pictured.others} adding={readsOf(id).filter(({ kind }) => kind === 'files')} onStop={read => { stopRead(id, read); refocus(); }} onRemove={removeFile} />
     </div>;
   };
   const label = t('附加图片、视频或文件'), button = <>

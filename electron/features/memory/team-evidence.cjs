@@ -5,7 +5,11 @@
 //   entry whose commit anchors were all reverted no longer describes the code.
 //   A contract has a version: the program records which version a run was shown and compares it at handback.
 //   A constraint with a check command is held by an observed pass of that command on the code that was handed back.
-const { getRow, hasRunFacts, insertRow, rowStatement } = require('./db.cjs');
+//   A place is a proven file anchor whose detail is one line of that file. Whether the file still holds it is read each time.
+const { isUtf8 } = require('node:buffer');
+const fs = require('node:fs');
+const path = require('node:path');
+const { getRow, hasRunFacts, insertRow, isSelfMemoryPath: isInside, projectPath, rowStatement } = require('./db.cjs');
 const { commandKey, pathOf, scopesIntersect } = require('./path-scopes.cjs');
 
 const OBSERVED = new Set(['tool_observation', 'ci_github']);
@@ -79,8 +83,65 @@ function hasPromotionProof(db, entry) {
   });
 }
 
+const PLACE_BYTES = 1024 ** 2;
+const anchorFile = ref => projectPath(/^(.+?)(?::\d+(?:-\d+)?)?$/.exec(ref)[1]);
+
+// The checkout a database belongs to, by where it lies: beside the files, in the repository's own Git folder, or in the Git
+// folder of a submodule, whose config names its checkout. null for an SSH project, whose files are on the other computer.
+function projectRoot(db) {
+  const folder = path.dirname(db.dbPath ?? ''), parent = path.dirname(folder);
+  if (path.basename(folder) === '.agentrix') return parent;
+  if (path.basename(folder) !== 'agentrix') return null;
+  if (path.basename(parent) === '.git') return path.dirname(parent);
+  try {
+    const tree = /^\s*worktree\s*=\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(parent, 'config'), 'utf8'));
+    return tree && path.resolve(parent, tree[1]);
+  } catch { return null; }
+}
+
+// The lines of a text file inside root, without their indentation (an anchor's detail is stored trimmed). null for a file that
+// is gone, reached through a link that leaves root, larger than PLACE_BYTES or not UTF-8 text.
+function linesOf(root, file) {
+  try {
+    const base = fs.realpathSync.native(root), target = fs.realpathSync.native(path.join(base, file)), info = fs.statSync(target);
+    if (!isInside(target, base) || !info.isFile() || info.size > PLACE_BYTES) return null;
+    const content = fs.readFileSync(target);
+    return content.includes(0) || !isUtf8(content) ? null : new Set(content.toString('utf8').split(/\r\n|[\r\n]/).map(line => line.trim()));
+  } catch { return null; }
+}
+const holdsLine = (root, ref, line) => Boolean(root && linesOf(root, anchorFile(ref))?.has(line.trim()));
+
+// The place of each entry now: 'valid' while the project's file holds the line, 'changed' when it does not or cannot be read,
+// 'none' without a place. The newest one counts. anchorsOf: entry id -> its anchors in order. Each file is read once.
+function placesOf(db, anchorsOf) {
+  const places = new Map(), wanted = new Map();
+  for (const [id, anchors] of anchorsOf) {
+    const place = anchors.findLast(anchor => anchor.type === 'file' && anchor.proven && anchor.detail);
+    places.set(id, place ? 'changed' : 'none');
+    if (!place) continue;
+    const file = anchorFile(place.ref);
+    wanted.set(file, [...wanted.get(file) ?? [], [id, place.detail.trim()]]);
+  }
+  const root = wanted.size ? projectRoot(db) : null;
+  if (root) for (const [file, list] of wanted) {
+    const lines = linesOf(root, file);
+    for (const [id, line] of list) if (lines?.has(line)) places.set(id, 'valid');
+  }
+  return places;
+}
+
+function entryPlaces(db, ids) {
+  const anchorsOf = new Map(ids.map(id => [id, []]));
+  const rows = rowStatement(db, `SELECT entry_id,anchor_type AS type,ref,detail,proven FROM team_entry_anchors
+    WHERE anchor_type='file' AND entry_id IN (SELECT value FROM json_each(?)) ORDER BY entry_id,seq`).all(JSON.stringify(ids));
+  for (const row of rows) anchorsOf.get(row.entry_id).push(row);
+  return placesOf(db, anchorsOf);
+}
+
 function appendAnchor(db, entryId, type, ref, detail) {
-  const held = rowStatement(db, 'SELECT 1 FROM team_entry_anchors WHERE entry_id=? AND anchor_type=? AND ref=? AND proven=1').get(entryId, type, ref);
+  // A file can prove an entry with another line than before; every other anchor is named by its ref alone.
+  const held = rowStatement(db, `SELECT 1 FROM team_entry_anchors WHERE entry_id=? AND anchor_type=? AND ref=? AND proven=1
+    AND (anchor_type<>'file' OR detail=?)`).get(entryId, type, ref, detail);
   if (held) return;
   const { seq } = rowStatement(db, 'SELECT coalesce(max(seq),-1)+1 AS seq FROM team_entry_anchors WHERE entry_id=?').get(entryId);
   insertRow(db, 'team_entry_anchors', { entry_id: entryId, seq, anchor_type: type, ref, detail, proven: 1, origin: 'program' });
@@ -234,6 +295,8 @@ function runsHoldingOlder(db, contract, preloaded = null) {
 }
 
 module.exports = {
-  anchorCommitToEntries, anchorsReverted, anchorTaskCommits, checkProves, entriesOnCommit, handbackState, hasPromotionProof, isConstraintCheck,
-  missingChecksText, missingConstraintChecks, namedCheck, openRunsByContract, outdatedContracts, resolveCheckAnchors, revertedCommits, runScopeFiles, runsHoldingOlder,
+  anchorCommitToEntries, anchorFile, anchorsReverted, anchorTaskCommits, appendAnchor, checkProves, entriesOnCommit, entryPlaces, handbackState,
+  hasPromotionProof, holdsLine, isConstraintCheck,
+  missingChecksText, missingConstraintChecks, namedCheck, openRunsByContract, outdatedContracts, placesOf, projectRoot, resolveCheckAnchors,
+  revertedCommits, runScopeFiles, runsHoldingOlder,
 };

@@ -63,9 +63,11 @@ const list = (items, maxItems) => ({ type: 'array', items, ...(maxItems && { max
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 // Dead-end handback schema; kept equal to dead_end entry shape by test (SSH omits memory module).
 const words = maxLength => ({ ...string, minLength: 1, maxLength });
+// Where a note can be seen in the code: a file and the exact line, in the sizes of the file anchor it is stored as (placeAnchor).
+const PLACE = object({ file: words(300), line_text: words(300) });
 const deadEnd = object({ tried: words(600), failedBecause: words(600), constraint: words(600),
-  paths: { ...list(words(200), 20), minItems: 1 }, check: words(300) }, ['tried', 'failedBecause', 'constraint', 'paths']);
-const DEAD_ENDS_REQUIRED = 'Handback refused: finish_role needs deadEnds. List every approach you tried and abandoned as '
+  paths: { ...list(words(200), 20), minItems: 1 }, check: words(300), place: PLACE }, ['tried', 'failedBecause', 'constraint', 'paths']);
+const DEAD_ENDS_REQUIRED = 'Handback refused: finish_role needs deadEnds. List every approach you abandoned that a later task on these files would repeat as '
   + '{ tried, failedBecause, constraint, paths } (add check, the id or exact command of a check that shows the failure, when there is one), '
   + 'or pass deadEnds: [] to state that there was none. Then call finish_role again.';
 const repoRelative = file => {
@@ -90,9 +92,10 @@ const finishRole = {
       unverified: list(string),
     }),
     deadEnds: { ...list(deadEnd, 10),
-      description: 'Required. Every approach you tried and abandoned. paths: repo-relative paths or globs (no leading /, drive, ., .., or trailing /), '
+      description: 'Required. Every approach you tried and abandoned that a later task on these files would repeat, no refused commands or typos. '
+        + 'place: the exact line that shows it. paths: repo-relative paths or globs, '
         + 'e.g. "src/api/**"; for a failed external/temp script, the affected repo path. '
-        + '[] states that you abandoned none. Each becomes an UNVERIFIED 待核实 team memory draft.' },
+        + '[] states that you abandoned none. Each becomes a memory draft.' },
   }, ['answer', 'deadEnds']),
 };
 
@@ -396,7 +399,7 @@ function createRoleResultTools(options) {
       if (!validInput(input, finish.inputSchema) || !input.answer.trim() || Buffer.byteLength(input.answer) > ANSWER_BYTES) {
         throw new Error('Invalid finish_role arguments: provide an answer up to 200 KiB in UTF-8 and use the listed field shapes and limits.');
       }
-      const outside = input.deadEnds.flatMap(item => item.paths).find(file => !repoRelative(file));
+      const outside = input.deadEnds.flatMap(item => item.place ? [...item.paths, item.place.file] : item.paths).find(file => !repoRelative(file));
       if (outside !== undefined) throw new Error('Handback refused: deadEnds paths are repository-relative paths or globs '
         + `(no leading /, drive, ., .., or trailing /; e.g. "src/api/**", or the affected repo path for an external/temp script), not "${outside}".`);
       await checkResultFolder(folder, runId);
@@ -538,4 +541,4 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
 
 module.exports = { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
-  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, words, sameFile, contains, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };
+  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, words, PLACE, sameFile, contains, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };

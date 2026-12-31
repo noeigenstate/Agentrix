@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto');
 const { createRepoCache, diffStatsBetween, matches, ownsOf, snapshot, statKeyOf } = require('../../boundaries.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { isReadOnly } = require('../cli-adapters/workers.cjs');
+const { placeAnchor } = require('./dispatch-events.cjs');
 
 const STEP_INTERVAL = 500, STEP_FRAME_LIMIT = 50, STEP_FRAME_BYTES = 14000;
 const MEMORY_ADMISSION_FAILURES = new Map([
@@ -646,6 +647,13 @@ function memoryChange(before, after, dirtyBytes, changed, allow, outOfScope) {
   };
 }
 
+// The dead ends of a handback as project memory takes them: the place of one is a file anchor.
+const deadEndRows = items => items?.map(item => {
+  if (!item?.place) return item;
+  const { place, ...rest } = item;
+  return { ...rest, anchors: [placeAnchor(place)] };
+});
+
 function memoryFinalInput(runId, taskId, report) {
   const { result, answer, reason, exitCode, needsDecision, codeState, startCodeState, measured, change, route, verdict, sessionId, refused, confirmed } = report;
   const handedBack = result?.source === 'finish-role';
@@ -666,7 +674,8 @@ function memoryFinalInput(runId, taskId, report) {
     checks,
     // What the program saw itself, kept apart from the report above: the commands it observed, the code state at handback
     // and the files that changed during the run (the record keeps those in the run's scope).
-    ...(report.changed?.length && { run_changed_files: report.changed }), observed_checks: report.observed ?? [], code_state: handedBack ? codeState : null, dead_ends: handedBack ? result.deadEnds : undefined,
+    ...(report.changed?.length && { run_changed_files: report.changed }), observed_checks: report.observed ?? [], code_state: handedBack ? codeState : null,
+    dead_ends: handedBack ? deadEndRows(result.deadEnds) : undefined,
     provider_session_id: confirmed ? sessionId : null, observed_model: confirmed ? route.model : 'unreported',
     effort: confirmed ? route.effort : null, fast: confirmed ? route.fast : null, routing_verdict: confirmed ? verdict : null,
     active_ms: measured.activeMs, input_tokens: measured.inputTokens, cached_tokens: measured.cachedTokens, output_tokens: measured.outputTokens,
@@ -703,7 +712,7 @@ function saveRoleHandback(binding, env, result) {
     const writer = memory.pendingRunWrites(binding.runId).size ? memory.deferWrites() : memory.writer;
     const saved = writer.saveRunHandback({ run_id: binding.runId, task_id: binding.taskId, answer: result.answer, calls: result.calls,
       needsDecision: result.needsDecision, needsApproval: result.needsApproval, findings: result.findings, verification: result.verification,
-      deadEnds: result.deadEnds });
+      deadEnds: deadEndRows(result.deadEnds) });
     if (saved?.available === false && !saved.spooled) throw new Error('The project could not retain the role handback.');
   } finally { memory.close(); }
 }

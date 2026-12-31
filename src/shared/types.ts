@@ -5,7 +5,7 @@ import type { RoleCall } from './role-steps';
 import type { MemoryNote } from './memory-steps';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
 import type { RoomCopy, RoomHistoryApi, TeamChangeAnswer } from './room-types';
-import type { TeamMemoryApi } from './team-memory-types';
+import type { MemoryReceipt, TeamMemoryApi } from './team-memory-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, ShownTarget, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -769,7 +769,8 @@ type Bridge = {
   onTitlebarNavigate(callback: (view: TitlebarView) => void): () => void;
   runView(projectId: string, runId: string): Promise<RunView | RemoteRunView | null>;
   onRunSteps(callback: (change: RunStepsChange) => void): () => void;
-  teamMemory: TeamMemoryApi;
+  // restore: brings back an entry that was dropped; an app started before it was added has none.
+  teamMemory: TeamMemoryApi & { restore?(projectId: string, input: { entryId: string }): Promise<MemoryReceipt> };
 };
 declare global { interface Window { agentrix: Bridge; } }
 

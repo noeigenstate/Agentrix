@@ -452,6 +452,11 @@ test('the owner locks, unlocks, invalidates and replaces team memory and saves a
     assert.match(event(second, 'owner_invalidate').evidence_ref, proof('entry-invalidate'));
     assert.deepEqual(await call('entry-invalidate', { entryId: second, reason: 'Again' }), { available: false, reason: 'entry_invalidated' });
     assert.deepEqual(await call('entry-lock', { entryId: 'no-such-entry' }), { available: false, reason: 'unknown_record' });
+    // A dropped entry comes back with the same kind of proof, once; what was replaced meanwhile does not.
+    assert.equal((await call('entry-restore', { entryId: second })).state, 'verified');
+    assert.match(event(second, 'owner_restore').evidence_ref, proof('entry-restore'));
+    assert.deepEqual(await call('entry-restore', { entryId: second }), { available: false, reason: 'entry_not_invalidated' });
+    await call('entry-invalidate', { entryId: second, reason: 'The API was removed' });
     // The owner's list keeps what no model reads any more, with why.
     const listed = await handlers.get('memory:entries')('test-project');
     assert.deepEqual(listed.entries.map(entry => [entry.id, entry.state, entry.flags, entry.events.at(-1).note]),
@@ -478,12 +483,12 @@ test('the owner locks, unlocks, invalidates and replaces team memory and saves a
       await assert.rejects(call('rule-save', input), /无效的团队记忆请求/);
     }
     await assert.rejects(call('rule-revoke', { ruleId: next.ruleId }), /无效的团队记忆请求/);
-    assert.equal(sent.length, 8);
+    assert.equal(sent.length, 10);
 
     const remote = new Map();
     registerMemoryIpc({ handle: (key, handler) => remote.set(key, handler), findProject: () => ({ kind: 'ssh' }),
       openProjectMemory: () => assert.fail('an SSH project opened desktop team memory') });
-    for (const name of ['entry-lock', 'entry-unlock', 'entry-invalidate', 'rule-save', 'rule-revoke']) {
+    for (const name of ['entry-lock', 'entry-unlock', 'entry-invalidate', 'entry-restore', 'rule-save', 'rule-revoke']) {
       const input = { entryId: first, ruleId: saved.ruleId, reason: 'Why', title: 'T', body: 'B' };
       assert.deepEqual(await remote.get('memory:' + name)('test-project', input), { available: false, reason: 'ssh_memory_on_desktop' }, name);
     }
@@ -517,14 +522,9 @@ test('the owner lists team memory and confirms a draft over IPC with a proof mad
     const handlers = new Map(), broadcasts = [];
     registerMemoryIpc({ handle: (key, handler) => handlers.set(key, handler), findProject: () => project, openProjectMemory: memory.openProjectMemory,
       broadcast: () => broadcasts.push('changed') });
-    const listed = await handlers.get('memory:entries')('test-project');
-    const shown = listed.entries.filter(entry => entry.id !== loose);
-    assert.deepEqual([listed.available, listed.viewer, shown.map(entry => [entry.id, entry.state, entry.author.model, entry.events.length])],
-      [true, 'lead', [[draft.entry_id, 'draft', 'opus', 1]]]);
-    // An entry of a task names that task beside its id, for an owner to whom the id says nothing; one of no task names none.
-    assert.deepEqual([shown[0].task_id, shown[0].task], [taskId, { id: taskId, title: 'Choose the cache store' }]);
-    const free = listed.entries.find(entry => entry.id === loose);
-    assert.deepEqual([free.task_id, 'task' in free], [null, false]);
+    // What the lead has still to settle is only counted: it takes no place of an entry the team uses.
+    const unsettled = await handlers.get('memory:entries')('test-project');
+    assert.deepEqual([unsettled.entries, unsettled.drafts, unsettled.has_more], [[], 2, false]);
     // The window names the entry and nothing else: a proof it sends is not read.
     const forged = { entryId: draft.entry_id, proof: { kind: 'role' }, evidence: 'ipc:memory:entry-confirm:forged' };
     const confirmed = await handlers.get('memory:entry-confirm')('test-project', forged);
@@ -533,6 +533,14 @@ test('the owner lists team memory and confirms a draft over IPC with a proof mad
     assert.deepEqual([event.actor_kind, event.evidence_kind], ['owner', 'owner_confirm']);
     assert.match(event.evidence_ref, /^ipc:memory:entry-confirm:[0-9a-f-]{36}$/);
     assert.deepEqual(broadcasts, ['changed']);
+    await handlers.get('memory:entry-confirm')('test-project', { entryId: loose });
+    const listed = await handlers.get('memory:entries')('test-project');
+    const byId = id => listed.entries.find(entry => entry.id === id), shown = byId(draft.entry_id), free = byId(loose);
+    assert.deepEqual([listed.available, listed.viewer, listed.entries.length, listed.drafts, shown.state, shown.author.model, shown.events.length],
+      [true, 'lead', 2, 0, 'verified', 'opus', 2]);
+    // An entry of a task names that task beside its id, for an owner to whom the id says nothing; one of no task names none.
+    assert.deepEqual([shown.task_id, shown.task], [taskId, { id: taskId, title: 'Choose the cache store' }]);
+    assert.deepEqual([free.task_id, 'task' in free], [null, false]);
     await assert.rejects(handlers.get('memory:entry-confirm')('test-project', { entryId: draft.entry_id }), { code: 'memory.entry_not_draft' });
     await assert.rejects(handlers.get('memory:entry-confirm')('test-project', {}), /无效的团队记忆请求/);
     assert.throws(() => handlers.get('memory:entries')('not a project id'), /无效的团队记忆请求/);

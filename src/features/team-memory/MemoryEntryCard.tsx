@@ -1,16 +1,16 @@
-// One team memory entry: what it says, who wrote it, how it reached its state, and its evidence in two rows that never
+// One team memory entry: what it says, who wrote it, how it reached its state, where it is proven, and its evidence in two rows that never
 // mix: what the program verified itself, and what the proposer only claimed.
-import { CaretDown, CaretRight, CheckCircle, CircleDashed, ClockCounterClockwise, Prohibit, PushPin, Question, SealCheck, Warning } from '@phosphor-icons/react';
+import { CaretDown, CaretRight, CheckCircle, CircleDashed, ClockCounterClockwise, MapPin, Prohibit, PushPin, Question, SealCheck, Warning } from '@phosphor-icons/react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { t } from '../../shared/i18n';
 import { modelName } from '../../shared/model-name';
 import { relativeTime } from '../../shared/time';
 import type { MemoryAnchor, MemoryEntry } from '../../shared/team-memory-types';
-import { anchorDetail, anchorRef, anchorWord, eventWord, fieldRows, flagText, invalidReason, kindWord, splitAnchors, stateWords, underWay, type FieldRow } from './team-memory';
+import { anchorDetail, anchorRef, anchorWord, comesBack, droppedReason, eventWord, fieldRows, flagText, kindWord, placeOf, splitAnchors, stateWords, underWay, type FieldRow } from './team-memory';
 import type { TeamMemory } from './useTeamMemory';
 
 const STATE_ICONS: Record<string, typeof CircleDashed> = {
-  draft: CircleDashed, verified: CheckCircle, locked: PushPin, invalidated: Prohibit, superseded: ClockCounterClockwise,
+  verified: CheckCircle, locked: PushPin, invalidated: Prohibit, superseded: ClockCounterClockwise,
 };
 export type SeatName = (seat: string) => string;
 // Esc in a form is the form's own: it cancels when that loses nothing and never reaches the dialog, which would close on it.
@@ -54,7 +54,7 @@ function ProofRow({ proven, anchors }: { proven: boolean; anchors: MemoryAnchor[
   </Row>;
 }
 
-// The reason and the confirmation of a step that cannot be taken back, in one place.
+// The reason and the confirmation of a step, in one place.
 export function ReasonForm({ memory, label, hint, submitWord, returnTo }: {
   memory: TeamMemory; label: string; hint: string; submitWord: string; returnTo: string;
 }) {
@@ -73,21 +73,6 @@ export function ReasonForm({ memory, label, hint, submitWord, returnTo }: {
   </form>;
 }
 
-// Main said this draft replaces an entry the owner locked. That is its own decision, so it is asked by itself.
-function ReplaceForm({ memory, returnTo }: { memory: TeamMemory; returnTo: string }) {
-  const { form } = memory;
-  if (form?.kind !== 'replace') return null;
-  const cancel = () => memory.closeForm(returnTo);
-  return <div className="tm-form" data-form="replace" role="group" onKeyDown={escapeTo(cancel)}>
-    <div className="seats-banner is-warn"><Warning size={16} aria-hidden="true" />
-      <span>{t('这是你钉住的「{title}」（第 {version} 版）的新版本。确认后它替换旧版本并接过钉住，旧版本移到历史。', form.locked)}</span></div>
-    <div className="tm-actions">
-      <button type="button" className="seats-btn" data-cancel autoFocus onClick={cancel}>{t('取消')}</button>
-      <button type="button" className="seats-btn" data-submit onClick={() => { void memory.submit(); }}>{t('确认并替换')}</button>
-    </div>
-  </div>;
-}
-
 export function Failure({ memory, target }: { memory: TeamMemory; target: string }) {
   return memory.failure?.target === target
     ? <div className="seats-banner is-bad" role="alert" data-failure><Prohibit size={16} aria-hidden="true" /><span>{memory.failure.message}</span></div> : null;
@@ -95,30 +80,27 @@ export function Failure({ memory, target }: { memory: TeamMemory; target: string
 
 function EntryActions({ entry, memory }: { entry: MemoryEntry; memory: TeamMemory }) {
   const { busy, form } = memory, at = `[data-entry="${entry.id}"]`;
-  if (form?.kind === 'replace' && form.id === entry.id) return <ReplaceForm memory={memory} returnTo={`${at} [data-action="confirm"]`} />;
   if (form?.kind === 'invalidate' && form.id === entry.id) {
-    return <ReasonForm memory={memory} label={t('作废原因（必填）')} hint={t('作废后角色不再读到这条，记录留在历史里。这一步不能撤回。')}
-      submitWord={t('确认作废')} returnTo={`${at} [data-action="invalidate"]`} />;
+    return <ReasonForm memory={memory} label={t('丢弃原因（必填）')} submitWord={t('确认丢弃')}
+      hint={t(memory.canRestore ? '丢弃后成员不再读到这条。它留在「已丢弃」里，随时可以恢复。' : '丢弃后成员不再读到这条，记录留在「已丢弃」里。')} returnTo={`${at} [data-action="invalidate"]`} />;
   }
-  const button = (action: string, word: string, run: () => void, look = '') =>
-    <button type="button" className={'seats-btn' + look} data-action={action} disabled={!!busy} onClick={run}>{word}</button>;
-  const invalidate = button('invalidate', t('作废…'), () => memory.openForm({ kind: 'invalidate', id: entry.id, reason: '' }));
-  if (entry.state === 'draft') return <div className="tm-actions">{button('confirm', t('确认'), () => { void memory.confirm(entry); }, ' is-primary')}{invalidate}</div>;
+  const button = (action: string, word: string, run: () => void) =>
+    <button type="button" className="seats-btn" data-action={action} disabled={!!busy} onClick={run}>{word}</button>;
+  const invalidate = button('invalidate', t('丢弃…'), () => memory.openForm({ kind: 'invalidate', id: entry.id, reason: '' }));
   if (entry.state === 'verified') return <div className="tm-actions">{button('lock', t('钉住'), () => { void memory.lock(entry); })}{invalidate}</div>;
   if (entry.state !== 'locked') return null;
   return <div className="tm-actions">{button('unlock', t('取消钉住'), () => { void memory.unlock(entry); })}
-    <span className="tm-hint">{t('钉住的条目不会被自动替换或丢弃；要作废，先取消钉住。')}</span></div>;
+    <span className="tm-hint">{t('钉住的条目不会被自动替换或丢弃；要丢弃，先取消钉住。')}</span></div>;
 }
 
 function EntryBody({ entry, memory, id }: { entry: MemoryEntry; memory: TeamMemory; id: string }) {
-  const { proven, claimed } = splitAnchors(entry.anchors), now = Date.now(), reason = invalidReason(entry);
+  const { proven, claimed } = splitAnchors(entry.anchors), now = Date.now();
   return <div id={id} className="tm-card-body">
     <dl className="tm-fields">
       {fieldRows(entry).map(row => <Row key={row.label} label={row.label} mark="field"><FieldValue row={row} /></Row>)}
       {entry.paths?.length > 0 && <Row label={t('适用文件')} mark="paths"><PathList paths={entry.paths} /></Row>}
       <ProofRow proven anchors={proven} />
       <ProofRow proven={false} anchors={claimed} />
-      {reason && <Row label={t('作废原因')} mark="reason"><p className="tm-text">{reason}</p></Row>}
       {(entry.events?.length ?? 0) > 0 && <Row label={t('状态记录')} mark="trail"><ol className="tm-trail">{entry.events!.map((event, at) =>
         <li key={at}>{eventWord(event)}<span className="tm-hint">{relativeTime(event.occurred_at, now)}</span></li>)}</ol></Row>}
       <Row label={t('条目编号')} mark="key"><code className="tm-code">{entry.key}</code><span className="tm-hint">{t('第 {version} 版', { version: entry.version })}</span></Row>
@@ -127,21 +109,30 @@ function EntryBody({ entry, memory, id }: { entry: MemoryEntry; memory: TeamMemo
   </div>;
 }
 
-// byDefault: whether the card starts unfolded. A draft does, since the owner has to read it to decide.
+function Place({ entry }: { entry: MemoryEntry }) {
+  const place = placeOf(entry);
+  if (!place) return null;
+  if (!place.file) return <p className="tm-meta" data-place="check"><span className="tm-count"><Question size={12} aria-hidden="true" />{t(place.none ? '没有出处：成员会先核对再用' : '出处变了：成员会先核对再用')}</span></p>;
+  return <p className="tm-meta" data-place="valid"><span className="tm-count"><MapPin size={12} aria-hidden="true" />{t('出处')}</span><code>{place.file}</code><code>{place.line}</code></p>;
+}
+
+// byDefault: whether the card starts unfolded, as one with a notice does.
 export function MemoryEntryCard({ entry, memory, seatName, byDefault }: { entry: MemoryEntry; memory: TeamMemory; seatName: SeatName; byDefault: boolean }) {
   const open = memory.isOpen(entry.id, byDefault), words = stateWords(entry), { proven, claimed } = splitAnchors(entry.anchors);
   const Icon = STATE_ICONS[entry.state] ?? CircleDashed, body = `tm-entry-${entry.id}`, Caret = open ? CaretDown : CaretRight;
   const seat = entry.author?.seat ? seatName(entry.author.seat) : t(entry.author?.kind === 'orchestrator' ? '总指挥' : '角色');
   // An action's result says that it is still under way until main has answered.
   const how = memory.busy?.target === entry.id ? underWay(memory.busy.action) : words.how;
-  const model = entry.author?.model ? modelName(entry.author.model) : t('模型未知');
+  const model = entry.author?.model ? modelName(entry.author.model) : t('模型未知'), gone = entry.state === 'invalidated' || entry.state === 'superseded';
   return <article className="tm-card" data-entry={entry.id} data-state={entry.state}>
     <div className="tm-card-head">
       <button type="button" className="tm-fold" data-toggle aria-expanded={open} aria-controls={open ? body : undefined} onClick={() => memory.toggle(entry.id, byDefault)}>
         <Caret size={12} aria-hidden="true" /><span className="seats-tag" data-entry-kind={entry.kind}>{kindWord(entry.kind)}</span>
-        <span className="tm-title">{entry.title}</span>
+        <span className="tm-title" id={body + '-title'}>{entry.title}</span>
       </button>
       <span className="tm-state" data-state-mark><Icon size={16} aria-hidden="true" /><span>{[words.state, how].filter(Boolean).join(' · ')}</span></span>
+      {comesBack(entry) && memory.canRestore && <button type="button" className="seats-btn" data-action="restore" aria-describedby={body + '-title'}
+        disabled={!!memory.busy} onClick={() => { void memory.restore(entry.id); }}>{t('恢复')}</button>}
     </div>
     <p className="tm-meta">
       <span data-author>{t('写的人：{seat} · {model}', { seat, model })}</span>
@@ -150,6 +141,8 @@ export function MemoryEntryCard({ entry, memory, seatName, byDefault }: { entry:
       <span className="tm-count is-claimed" data-claimed={claimed.length}><Question size={12} aria-hidden="true" />{t('仅为声称 {count}', { count: claimed.length })}</span>
       <span>{relativeTime(entry.created_at, Date.now())}</span>
     </p>
+    <Place entry={entry} />
+    {gone && <dl className="tm-fields"><Row label={t('为什么不再用')} mark="reason"><p className="tm-text">{droppedReason(entry)}</p></Row></dl>}
     {entry.flags?.map(flag => <div key={flag} className="seats-banner is-warn" data-flag={flag}><Warning size={16} aria-hidden="true" />
       <span>{flagText(flag, entry, seatName)}</span></div>)}
     <Failure memory={memory} target={entry.id} />

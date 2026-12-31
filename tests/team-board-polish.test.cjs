@@ -210,7 +210,7 @@ test('a second passing in the member window redraws its times, not its steps or 
 });
 
 test('typing why a memory entry is invalidated redraws its card alone, and the other cards still work', async t => {
-  const entry = index => ({ id: 'e' + index, key: 'k' + index, version: 1, kind: 'decision', state: 'draft', task_id: 'task', title: 'E' + index, fields: { statement: 'S', reason: 'R' },
+  const entry = index => ({ id: 'e' + index, key: 'k' + index, version: 1, kind: 'decision', state: 'verified', task_id: 'task', title: 'E' + index, fields: { statement: 'S', reason: 'R' },
     paths: [], author: { kind: 'role', seat: 'developer', model: 'opus' }, created_at: NOW, anchors: [], events: [] });
   const rule = index => ({ id: 'r' + index, key: 'r' + index, version: 1, status: 'active', scopePaths: [], title: 'R' + index, body: 'B', createdAt: NOW, confirmedAt: NOW });
   const many = (count, make) => Array.from({ length: count }, (_, index) => make(index));
@@ -223,6 +223,7 @@ test('typing why a memory entry is invalidated redraws its card alone, and the o
   const field = () => root.draw(element).find(node => node.type === 'textarea');
   const cards = ran => [ran('MemoryEntryCard'), ran('RuleCard')];
   assert.equal(find('data-entry').length, 60);
+  for (const at of [0, 5]) find('data-toggle')[at].props.onClick();
   find('data-action', 'invalidate')[0].props.onClick(); root.draw(element);
   assert.deepEqual(cards(root.ran(element, () => field().props.onChange({ target: { value: '过' } }))), [1, 0]);
   assert.deepEqual(cards(root.ran(element, () => field().props.onChange({ target: { value: '过时' } }))), [1, 0]);
@@ -317,7 +318,7 @@ test('a new language redraws the earlier conversations, their receipts and their
 
 test('the team memory’s cards and its reason to show none, and the member window, follow a new language', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: NOW });
-  const entry = { id: 'e', key: 'k', version: 1, kind: 'decision', state: 'draft', task_id: null, title: 'E', fields: { statement: 'S', reason: 'R', alternatives: [{ option: 'Overlay', rejected_because: 'Covers it' }] },
+  const entry = { id: 'e', key: 'k', version: 1, kind: 'decision', state: 'verified', flags: ['anchor_reverted'], task_id: null, title: 'E', fields: { statement: 'S', reason: 'R', alternatives: [{ option: 'Overlay', rejected_because: 'Covers it' }] },
     paths: [], author: { kind: 'role', seat: 'developer', model: 'opus' }, created_at: NOW, anchors: [], events: [] };
   const off = { available: false, reason: 'remote' }, api = projectId => projectId === 'p' ? { available: true, entries: [entry], rules: [] } : off;
   stubGlobals(t, { ...languagePage(), window: { agentrix: { teamMemory: { entries: async id => api(id), rules: async id => api(id) }, routingSeats: async () => TEAM, onRouting: () => () => {} } } }, () => root.dispose());

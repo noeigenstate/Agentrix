@@ -10,6 +10,7 @@ const { createAttachmentPruner } = require('../electron/app/images.cjs');
 const { createAttachedFiles, safeName } = require('../electron/app/attached-files.cjs');
 const { translate } = require('../electron/i18n.cjs');
 const { withFiles } = require('../src/shared/message-files.ts');
+const { openBox, own, pictureReader, settle } = require('./helpers/attach-box.cjs');
 
 const MB = 1024 * 1024, DAY = 86_400_000;
 const bytesOf = text => new TextEncoder().encode(text).buffer;
@@ -231,4 +232,21 @@ test('a message never overtakes one whose files are looked at, and none waits lo
   t.mock.timers.tick(2000);
   assert.equal(await slow, 'sent');
   t.mock.timers.reset();
+});
+
+test('above the box a picture that goes as a file stands among the pictures: counted, removed and told about there, and no chip', async t => {
+  pictureReader(t);
+  const view = openBox(t, 'af-pictures'), of = name => ({ name, size: 4, path: `C:\\${name}` }), png = of('e.png'), pdf = of('a.pdf');
+  const row = () => view.find((_, type) => type?.name === 'UserImages'), said = () => JSON.stringify(view.find(({ className }) => className === 'reading-attachments')?.children ?? null);
+  view.pick(view.file('application/pdf', 'a.pdf'), view.file('image/bmp', 'e.png')); await settle();
+  view.takes[0].resolve({ files: [pdf, png], error: null }); await settle();
+  assert.deepEqual([row().images, row().children.map(({ props }) => props.file), view.fileChips().files], [[], [png], [pdf]]);
+  view.paste(view.file('image/png', 'one.png')); await settle();
+  assert.deepEqual(row().images, [own]);
+  assert.match(said(), /已附加 2 张图片/);
+  row().children[0].props.onError('找不到这张图片。');
+  assert.deepEqual(view.alerts(), ['找不到这张图片。']);
+  row().children[0].props.onRemove();
+  assert.deepEqual([row().children, view.fileChips().files], [false, [pdf]]);
+  assert.match(said(), /已附加 1 张图片/);
 });

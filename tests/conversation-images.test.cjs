@@ -7,6 +7,11 @@ const { pathToFileURL } = require('node:url');
 const { ConversationLog, codexConversation, claudeConversation, setThumbnailer } = require('../electron/conversation.cjs');
 const { ClaudeImageLine, IMAGE_LIMIT, IMAGE_OMITTED: RAW_OMITTED, readTranscriptChunk } = require('../electron/oversized-record.cjs');
 const { omitted: IMAGE_OMITTED, unavailable: missing } = require('../electron/picture-values.json');
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { settle } = require('./helpers/attach-box.cjs');
+const { withNotes } = require('../src/shared/message-notes.ts');
 
 const small = 'data:image/jpeg;base64,SMALL';
 function png(width = 8, height = 8) {
@@ -270,7 +275,7 @@ test('image placeholders have readable labels and cannot open broken image popup
   assert.equal((html.match(/disabled=""/g) || []).length, 2);
   assert.equal((html.match(/<img /g) || []).length, 1);
   assert.ok(!html.includes('src="agentrix-image:'));
-  for (const child of element.props.children) child.props.children[0].props.onClick();
+  for (const child of element.props.children[0]) child.props.children[0].props.onClick();
   assert.equal(opened.length, 1); assert.equal(opened[0].src, small);
 });
 
@@ -318,4 +323,64 @@ test('non-image data fields with escaped quotes or over IMAGE_LIMIT stay intact 
   assert.equal(splitOut.length, 1);
   assert.deepEqual(splitOut[0].message.content[1].source.data, RAW_OMITTED);
   assert.equal(splitOut[0].message.content[0].text, 'pic');
+});
+
+// ── Picture files: the pictures past the fourth, which went as files ──
+const attached = name => ({ name, size: 4, path: `C:\\p\\${name}` }), ATTACHED = 'src/features/reading/AttachedFiles.tsx';
+const pageParts = { './i18n': { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]), currentLanguage: () => 'zh' }, './Timeline': {}, './Markdown': {},
+  '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) };
+
+test('a sent message draws its picture files in the row of its pictures, after them, and every other file as a card below', () => {
+  const React = require('react'), { renderToStaticMarkup } = require('react-dom/server');
+  const { UserMessage } = rendererLoader(pageParts, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/reading/PendingPromptEntries.tsx');
+  const text = withNotes('look', { clip: null, files: ['e.png', 'plan.pdf', 'f.JPG', 'g.svg'].map(attached) }, 1);
+  const draw = more => renderToStaticMarkup(React.createElement(UserMessage, { text, images: [small, small], ...more })), opens = { projectId: 'p', onError() {} };
+  const [row, cards] = draw(opens).split('<ul class="attached-files"');
+  assert.deepEqual([...row.matchAll(/aria-label="放大 ([^"]+)"/g)].map(([, name]) => name), ['附加的图片 1', '附加的图片 2', 'e.png', 'f.JPG']);
+  assert.equal(row.match(/class="reading-user-images/g).length, 1);
+  assert.deepEqual([...cards.matchAll(/<b>([^<]+)/g)].map(([, name]) => name), ['plan.pdf', 'g.svg']);
+  assert.match(draw({ ...opens, images: [] }), /reading-user-images is-even.*e\.png/s, 'also without any that went as a picture');
+  assert.equal(draw({}).match(/attached-face/g).length, 4, 'where no project can read them they stay cards');
+});
+
+test('a picture file is read once it is near the view, holds its place until then, and one that cannot be shown becomes a card', async t => {
+  const asked = [], lost = [], opened = [];
+  let near, watching = 0, answer;
+  stubGlobals(t, { window: { agentrix: { fileCard: (...args) => { asked.push(args); return new Promise((resolve, reject) => { answer = { resolve, reject }; }); } } },
+    IntersectionObserver: class { constructor(tell) { near = isIntersecting => { if (watching) tell([{ isIntersecting }]); }; } observe() { watching = 1; } disconnect() { watching = 0; } } });
+  const parts = { ...pageParts, './open-attached': { openAttached: (...args) => opened.push(args) } }, file = attached('e.png'), onError = () => {}, onLost = path => lost.push(path);
+  const show = () => {
+    const view = hookHarness(ATTACHED, parts, { useRef: () => ({ current: {} }) });
+    const zoom = () => view.render('PictureFile', { file, projectId: 'p', onError, onLost }).result.props.children[0];
+    return { zoom, close: () => view.dispose() };
+  };
+  const view = show();
+  assert.equal(view.zoom().props['aria-busy'], true); near(false);
+  assert.deepEqual(asked, []);
+  near(true); near(true);
+  assert.deepEqual([asked, view.zoom().props.children.props.className], [[['p', file.path]], 'reading-picture-waiting']);
+  answer.resolve({ ok: true, value: { kind: 'image', path: file.path, picture: small } }); await settle();
+  assert.deepEqual([view.zoom().props.children.props.src, view.zoom().props['aria-busy'], lost], [small, false, []]);
+  view.zoom().props.onClick();
+  assert.deepEqual(opened, [['p', file, onError]]);
+  view.zoom().props.children.props.onError(); view.close();
+  assert.deepEqual([lost, watching], [[file.path], 0]);
+  for (const end of [() => answer.resolve({ ok: false, error: '找不到这张图片。' }), () => answer.reject(new Error('gone'))]) {
+    const next = show(); next.zoom(); near(true); end(); await settle(); next.close();
+  }
+  assert.equal(lost.length, 3);
+  const left = show(); left.zoom(); near(true); left.close(); answer.resolve({ ok: false, error: 'x' }); await settle();
+  assert.equal(lost.length, 3, 'one that left the page tells nothing');
+
+  const files = hookHarness(ATTACHED, parts), row = () => files.render('usePictureFiles', [file, attached('a.pdf'), attached('f.png')], { projectId: 'p', onError }).result;
+  assert.deepEqual([row().count, row().others.map(({ name }) => name)], [2, ['a.pdf']]);
+  row().thumbs[0].props.onLost(file.path);
+  assert.deepEqual([row().count, row().others.map(({ name }) => name)], [1, ['e.png', 'a.pdf']]);
+});
+
+test('in a row with picture files a picture, and the place of one being read, have one size', () => {
+  const css = readCss('src/features/reading/pending-prompts.css');
+  assertRule(css, '.reading-user-images.is-even :is(img, .reading-picture-waiting)', { width: '160px', height: '100px' });
+  assertRule(css, ':is(.reading-attachments .reading-user-images, .reading-user-images:has(~ :is(.attached-card, .attached-files))) .reading-picture-waiting',
+    { 'max-width': '64px', 'max-height': '40px' });
 });

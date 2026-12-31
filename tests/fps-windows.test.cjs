@@ -216,7 +216,7 @@ test('the dashboard draws only the charts with new numbers, and the pointer over
 });
 
 test('team memory read again draws no card whose entry is the same', async t => {
-  const entry = at => ({ id: `d${at}`, key: `k${at}`, version: 1, kind: 'decision', title: `entry ${at}`, state: 'draft', layer: 'project',
+  const entry = at => ({ id: `d${at}`, key: `k${at}`, version: 1, kind: 'decision', title: `entry ${at}`, state: 'verified', layer: 'project',
     statement: 's', reason: 'r', paths: [], anchors: [], flags: [], events: [], created_at: 1, author: null, task: null });
   const entries = Array.from({ length: 50 }, (_, at) => entry(at));
   const api = { entries: async () => structuredClone({ available: true, entries }), rules: async () => ({ available: true, rules: [] }) };

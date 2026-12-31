@@ -30,6 +30,7 @@ The events' envelope and types are contract §1 (`src/shared/agent-events.ts`). 
 - `electron/features/cli-adapters/*.mjs` (native permission capability)
 - `src/features/reading/ConversationFeed.tsx`
 - `src/features/reading/feed-parts.ts`
+- `src/features/reading/AttachedFiles.tsx` (usePictureFiles: the attached picture files in the row of pictures above the box)
 - `src/features/files/file-icons.tsx` (the icon of an attached file, as the file list draws it)
 - `src/features/agents/action-text.ts`
 - `src/features/voice/voice-input.ts` and `src/features/voice/voice-audio.ts` (the sound of an attached video as a WAV)

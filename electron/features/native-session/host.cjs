@@ -13,7 +13,7 @@ const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnos
 const { createStartGate } = require('./start-gate.cjs');
 const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadRunFile, readLeadRoles, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
-const { createRoleBatches, runProjectCheck, testScript, noCheck, HOLD_MS } = require('./role-batches.cjs');
+const { createRoleBatches, draftLines, runProjectCheck, testScript, noCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -830,7 +830,9 @@ function createRoleDelivery(deps) {
     if (!system && project.kind === 'ssh' && !notice.saved) {
       try { saveRemoteEnd(pending.directory, notice); } catch (error) { deps.report(error); }
     }
-    const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh), notice.note].filter(Boolean));
+    // Only a role that handed back leaves notes; the lead settles them in the turn this notice starts anyway.
+    const drafts = systemText || project.kind === 'ssh' ? '' : draftLines(project.path, fresh.filter(end => end.result?.source === 'finish-role').map(end => end.event.id));
+    const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh), notice.note, drafts].filter(Boolean));
     const names = fresh.map(noticeName);
     for (const name of names) inFlight.add(name);
     const inputId = notice.retry ?? (system || members?.length > 1 ? null : (event ?? members[0].event).id);

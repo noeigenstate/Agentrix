@@ -162,10 +162,11 @@ test('terminal actions recognize all role tools synced with role-steps and filte
     ['r4', 'mcp__agentrix_role__long_wait', { what: 'build', minutes: 10, done: 'ok' }],
     ['r5', 'mcp__agentrix_role__reply_owner', { message_id: 'm1', text: '收到' }],
     ['r6', 'mcp__agentrix__unknown_tool', { title: 'x' }],
+    ['r7', 'mcp__agentrix__settle_memory', { items: [{ id: 'e1', verdict: 'keep' }] }],
   ]) claudeRecord(log, use(id, name, input), cwd);
   assert.deepEqual(log.list.map(action => action.role ?? null), [
     { call: 'start_roles' }, { call: 'suggest_scope', title: '改按钮' }, { call: 'waive_check' },
-    { call: 'long_wait' }, { call: 'reply_owner' }, null,
+    { call: 'long_wait' }, { call: 'reply_owner' }, null, { call: 'settle_memory' },
   ]);
 
   const codex = new ActionLog(), at = '2026-10-03T08:00:00.000Z';
