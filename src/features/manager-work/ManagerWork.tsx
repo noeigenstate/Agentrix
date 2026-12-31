@@ -25,7 +25,7 @@ import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.t
 import type { Project, ProjectTerminal, SeatsInfo, WorkTask } from '../../shared/types';
 import { useNow, wakeAt } from '../../shared/useNow.ts';
 import { useSeatNames } from '../../shared/useSeatNames.ts';
-import { groupsOf, keyOf, markOf, PART_WORDS, partsBack, taskAtWork, titleOf, withHeld, WORK_WORDS, type HeldMark, type ShownPart, type ShownTask, type WorkMark } from './work-list.ts';
+import { groupsOf, keyOf, markOf, PART_WORDS, partsBack, stoppedAt, taskAtWork, titleOf, withHeld, WORK_WORDS, type HeldMark, type ShownPart, type ShownTask, type WorkMark } from './work-list.ts';
 import '../agents/team-directory.css';
 import './manager-work.css';
 
@@ -56,9 +56,11 @@ function PartRow({ part, openPart, names }: { part: ShownPart; openPart: OpenPar
     <span className="work-part-title">{title}</span></button></li>;
 }
 
-type RowProps = { task: ShownTask; mark: WorkMark; openPart: OpenPart; names: SeatNames; language: string };
-function DrawnTask({ task, mark, openPart, names }: RowProps) {
-  const [open, setOpen] = useState(false), id = useId(), { no, last, parts } = task, at = knownTime(task.since) ?? knownTime(task.at), word = t(WORK_WORDS[mark]);
+// stopped: when a task marked so was stopped, null where nobody knows.
+type RowProps = { task: ShownTask; mark: WorkMark; stopped: number | null; openPart: OpenPart; names: SeatNames; language: string };
+function DrawnTask({ task, mark, stopped, openPart, names }: RowProps) {
+  const [open, setOpen] = useState(false), id = useId(), { no, last, parts } = task, word = t(WORK_WORDS[mark]);
+  const at = mark === 'stopped' ? stopped : knownTime(task.since) ?? knownTime(task.at);
   const inner = <><Mark state={mark} /><span className="work-title">{titleOf(task, t)}</span>
     {at === null || mark === 'stuck' ? <span /> : mark === 'working' ? <Elapsed since={at} /> : <Ago at={at} />}
     <span className="work-meta">{mark === 'question' ? <span className="soft-tag">{word}</span> : <span>{word}</span>}
@@ -74,7 +76,8 @@ function DrawnTask({ task, mark, openPart, names }: RowProps) {
   </li>;
 }
 // Main sends the whole project anew with every step of a working member: a task that says the same is not drawn for it.
-const TaskRow = memo(DrawnTask, (before, after) => before.mark === after.mark && before.openPart === after.openPart && before.names === after.names && before.language === after.language
+const TaskRow = memo(DrawnTask, (before, after) => before.mark === after.mark && before.stopped === after.stopped
+  && before.openPart === after.openPart && before.names === after.names && before.language === after.language
   && JSON.stringify(before.task) === JSON.stringify(after.task));
 
 const CARD: Partial<Record<PositionState, string>> = { decide: 'awaiting', stuck: 'stuck', memory: 'resources', working: 'working', error: 'failed', stopped: 'resources' };
@@ -147,11 +150,14 @@ export function ManagerWorkPanel({ project, language, onShowRoom }: { project: P
     for (const { id } of project.terminals) for (const split of splitsOf(getSplits(), id)) closeSplit(split.terminalId, split.callId);
     showPosition(project.id, 'manager');
   };
-  const current = taskAtWork(project.work)?.no, shown = (given: WorkTask) => { const task = withHeld(given, held); return { task, mark: markOf(task, state, current) }; };
+  const current = taskAtWork(project.work)?.no, shown = (given: WorkTask) => {
+    const task = withHeld(given, held), mark = markOf(task, state, current);
+    return { task, mark, stopped: mark === 'stopped' ? stoppedAt(task, state, manager) : null };
+  };
   const halted = under.every(task => shown(task).mark === 'stopped');
   const rows = (tasks: WorkTask[]) => <ul className="work-list">{tasks.map(given => {
-    const { task, mark } = shown(given);
-    return <TaskRow key={keyOf(task)} task={task} mark={mark} openPart={openPart} names={names} language={language} />;
+    const row = shown(given);
+    return <TaskRow key={keyOf(row.task)} {...row} openPart={openPart} names={names} language={language} />;
   })}</ul>;
   return <div className="team-directory"><section className="team-directory-members" aria-label={t('任务')}>
     <ManagerCard project={project} terminal={manager} info={info} state={state} onOpen={() => void open()} />

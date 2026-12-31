@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { cloneElement, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type RefObject, type TextareaHTMLAttributes } from 'react';
 import { flushSync } from 'react-dom';
 import { ArrowDown, ArrowUp, X } from '@phosphor-icons/react';
 import type { GitDiff } from '../../shared/types';
+import { followEscape, stayInEditor } from './editor-commands.ts';
 import { findMatches, matchFrom, stepMatch, type Match } from './editor-find';
 import { rowOf, textLines, widthsTo, type TextLines } from './find-lines.ts';
 import { lineMarks, type Conflict } from '../git/editor-git';
@@ -87,7 +88,7 @@ export type FindWords = { query: string; matchCase: boolean };
 type FilePart = { find: (words: FindWords) => Promise<string | null>; words: FindWords | null };
 export function CodeEditor({ editor, text, diff, conflicts, locked, part = null, onResolve, children }: {
   editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[]; locked: boolean; part?: FilePart | null;
-  onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode;
+  onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactElement<TextareaHTMLAttributes<HTMLTextAreaElement>>;
 }) {
   const lines = useMemo(() => textLines(text), [text]);
   const view = useEditorView(editor, lines);
@@ -95,7 +96,8 @@ export function CodeEditor({ editor, text, diff, conflicts, locked, part = null,
   return <>{find.bar}<div className="file-editor">
     <EditorGutter view={view} count={lines.starts.length} diff={diff} />
     <div className="editor-surface">{find.matches.length > 0 && <FindLayer view={view} lines={lines} matches={find.matches} current={find.index} editor={editor} />}
-      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} locked={locked} onResolve={onResolve} />}{children}</div>
+      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} locked={locked} onResolve={onResolve} />}
+      {children && cloneElement(children, { 'aria-description': t('按 Esc 后再按 Tab 离开编辑框') })}</div>
   </div></>;
 }
 
@@ -186,11 +188,18 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, lines: Tex
         flushSync(show); input.current?.focus(); input.current?.select();
       } else if (open && event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
       else if (open && event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+      // Last, when it is known whether this Escape closed the bar.
+      followEscape(event, node);
     };
+    const stay = () => stayInEditor(node);
     // Pressed elsewhere it reaches the page last, after a place that has taken it.
     const elsewhere = (event: KeyboardEvent) => { if (event.key.toLowerCase() === 'f' && !event.defaultPrevented && opensFind(event.target, node)) key(event); };
     node.addEventListener('keydown', key); document.addEventListener('keydown', elsewhere);
-    return () => { node.removeEventListener('keydown', key); document.removeEventListener('keydown', elsewhere); };
+    node.addEventListener('blur', stay); document.addEventListener('pointerdown', stay, true);
+    return () => {
+      node.removeEventListener('keydown', key); document.removeEventListener('keydown', elsewhere);
+      node.removeEventListener('blur', stay); document.removeEventListener('pointerdown', stay, true);
+    };
   }, [editor, open, index, matches]);
   const keys = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;

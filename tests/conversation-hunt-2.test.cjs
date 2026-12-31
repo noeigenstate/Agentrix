@@ -113,7 +113,7 @@ test('↑ brings a message to the lead and a member back with both marks, and En
   view.type('mine');
   assert.deepEqual(await view.press('ArrowUp'), ['看下', ['orchestrator', 'qa']]);
   await view.press('Enter');
-  assert.deepEqual([view.sends, view.talks, view.draw()], [['@总指挥 @测试 看下'], [[[{ seat: 'qa' }], '看下', true]], ['', []]]);
+  assert.deepEqual([view.sends, view.talks, view.draw()], [['@总指挥 @测试 看下'], [[[{ seat: 'qa' }], '看下', true]], ['mine', []]]);
 });
 
 test('↑ offers a message to members alone in its place by time, sent here or recorded before, and it goes to them alone, a chosen copy by its run', async t => {

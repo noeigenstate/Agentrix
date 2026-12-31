@@ -5122,5 +5122,21 @@
   "成员窗口现在会显示每一步，运行记录也放进了项目自己的私有文件夹。": "The member window now shows every step, and run records are kept in a private folder of the project.",
   "提示跟着语言走": "Notices follow your language",
   "切换语言后，已经显示的提示和消息状态也会跟着换。": "After you switch languages, notices and message states already on screen change too.",
-  "研究员没在运行": "the Researcher is not running"
+  "研究员没在运行": "the Researcher is not running",
+  "已一并打开指挥家模式": "Conductor mode turned on with it",
+  "研究员和工程经理各开一个新的对话。": "The Researcher and the Engineering Manager each start a new conversation.",
+  "按 Esc 后再按 Tab 离开编辑框": "Press Esc, then Tab to leave the editor",
+  "找不到 {names}，没有带回。": "{names} could not be found and was left out.",
+  "Git 显示的内容和磁盘上的文件对不上（过滤器、ident 或编码转换改动了它），还原会丢掉或改掉没有显示的内容，所以没有改动任何内容；请在编辑器里手动改回，或先备份这个文件再到终端里用 git 还原。": "What Git shows does not match the file on disk (a filter, ident or an encoding conversion changes it). Reverting would lose or alter content that is not shown, so nothing was changed. Change it back by hand in the editor, or back up the file first and revert it with Git in a terminal.",
+  "自适应": "adaptive",
+  "还原只动这一处": "Git blocks stay exact",
+  "在 Git 视图里保留、取消或还原一处改动，现在只会动你点的那一处。以前遇到两段一样的内容，可能改到另一段；有些文件整份的换行也会被改写。": "Keeping, unstaging or reverting one block in the Git view now changes only the block you clicked. Before, with two identical passages it could change the other one, and in some files it rewrote every line ending.",
+  "找回整条消息": "Whole messages come back",
+  "按 ↑ 取回以前的消息时，引用、文件、图片和视频也一起回来。你正在写的内容会完整留着。": "Pressing ↑ now brings back an earlier message with its quote, files, pictures and video. What you were writing is kept whole.",
+  "两个岗位更好找": "Two positions, easier to find",
+  "「团队与模型」里一直能看到「两个岗位」开关，打开时会一并打开指挥家模式。新项目第一次打开它，不再白白用掉一轮对话。": "The switch for two positions is always there in Team & models, and turns conductor mode on with it. In a new project it no longer uses up a turn.",
+  "成员在做什么": "See your members work",
+  "研究员单独派出的成员，现在在对话里有一行状态。成员有一步等确认时也会直说，不再显示已完成。": "A member the Researcher starts alone now has a line in the conversation. One that waits for an approval says so instead of reading as finished.",
+  "窄窗口和键盘": "Narrow windows and keyboard",
+  "窄窗口里项目菜单不再消失，按 Esc 或点旁边就能收起右栏。在编辑框里先按 Esc 再按 Tab 可以离开。": "The project menu no longer disappears in a narrow window, and Esc or a click outside closes the right column. In the editor, Esc and then Tab moves on."
 }

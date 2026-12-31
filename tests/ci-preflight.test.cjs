@@ -150,7 +150,7 @@ test('portable passes derive Python from remote-linux and deduplicate npm test a
   assert.equal(extras.length, 1);
   assert.equal(extras[0].kind, 'python');
   assert.equal(extras[0].run, parsed.jobs['remote-linux'].steps.find(step => step.run?.startsWith('python3')).run);
-  assert.deepEqual(pythonCommand(extras[0].run), ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'remote_worker_test.py', '-v']);
+  assert.deepEqual(pythonCommand(extras[0].run), ['-m', 'unittest', 'discover', '-s', 'tests', '-p', 'remote_*_test.py', '-v']);
   assert.deepEqual(portablePlan(parsed, selectSteps(steps, { from: 'npm test' })), extras);
   // Resuming after the first part covers only some of npm test, so it runs once in full.
   const resumed = portablePlan(parsed, selectSteps(steps, { from: 'windows-tests/2/run-unit-and-integration-tests' }));

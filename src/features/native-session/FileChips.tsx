@@ -43,10 +43,12 @@ export function FileChips({ files, adding, onStop, onRemove }: { files: readonly
 // What the owner attaches to the draft of a message box, the same for the box of a conversation and that of a pane without one (terminal/LeadStart): from a drop, a
 // paste or the picker, with the chips above the box. A picture joins the ones that go with the next message; one the runtime would not take as a picture, or past the
 // fourth, goes as a file. Everything is read by the window (draft-reads.ts) into its draft, wherever that is by then, so it goes on whatever becomes of the view.
-// box: the draft the box shows, null while it shows none; hold: the id of the one to attach to; onAttach: called before anything is read.
+// box: the draft the box shows, null while it shows none; hold: the id of the one to attach to or change, which makes a message shown over the draft the draft;
+// onAttach: called before anything is read; onError: hears what is told of a file of such a message.
 // pastes: how often the owner attached something. area: what the view that takes a drop listens to.
-export function useAttaching({ terminalId, projectId, box, writable, input, hold = holdBox, onAttach }: {
+export function useAttaching({ terminalId, projectId, box, writable, input, hold = holdBox, onAttach, onError }: {
   terminalId: string; projectId: string; box: Draft | null; writable: boolean; input: RefObject<HTMLTextAreaElement | null>; hold?: (terminalId: string) => string; onAttach?: () => void;
+  onError?: (message: string) => void;
 }) {
   const [dropping, setDropping] = useState(false), picker = useRef<HTMLInputElement>(null), pastes = useRef(0);
   // What is being read, begun or ended: its progress is the chips' own to draw.
@@ -129,9 +131,9 @@ export function useAttaching({ terminalId, projectId, box, writable, input, hold
       if (writable) attach([...event.dataTransfer.files]);
     },
   };
-  const write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
+  const write = (patch: Parameters<typeof writeBox>[1]) => { hold(terminalId); writeBox(terminalId, patch); };
   const removeFile = (file: AttachedFile) => { if (box) write({ files: box.files.filter(each => each !== file) }); refocus(); };
-  const pictured = usePictureFiles(box?.files ?? [], { projectId, onError: message => { if (box) alsoUnread(box.id, message); } }, removeFile);
+  const pictured = usePictureFiles(box?.files ?? [], { projectId, onError: message => { if (box && found(box.id)) alsoUnread(box.id, message); else onError?.(message); } }, removeFile);
   // The owner's answer to the offer of a video that could not be read; what was said of it goes with it.
   const answerOffer = (id: string, attached: boolean) => {
     const file = offeredFile(id);

@@ -380,10 +380,10 @@ export function focusLaidOut(input: RefObject<HTMLTextAreaElement | null>) {
   return stop;
 }
 
-// A sent message ↑ brought. to: whom its own marks name, null where the draft's stand for it (neither names a member, so both are the lead's).
-// proof: whether main's team bears those marks out, until it answered.
-type Walked = { text: string; to: Recipients | null; proof?: Promise<boolean> };
-const TO_LEAD: Recipients = { targets: [], gone: undefined, nobody: undefined };
+// A sent message ↑ brought, whole, as a draft that is nowhere among the terminal's yet. proof: whether main's team bears its marks out, until it answered.
+type Walked = { draft: Draft; proof?: Promise<boolean> };
+type AsksFiles = Pick<Window['agentrix']['nativeSession'], 'goneFiles'>;
+const TO_LEAD: Recipients = { targets: [] };
 const marksOf = ({ targets, gone }: Recipients) => JSON.stringify([targets.map(wayOf), gone]);
 
 type SessionProps = {
@@ -408,17 +408,20 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const { drafts, type, typedBefore, unnamed } = useDrafts(terminalId, handoff);
-  const { box, unsent, hidden, rooms, alone } = drafts, { images: carried, quote, clip, files } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
-  // A sent message ↑ brought is shown over the draft's own words and marks, which stay until it is edited or sent.
-  const [brought, drawWalked] = useState<Walked | null>(null), walked = brought?.text ?? null, text = walked ?? box.text, walk = useRef<Walked | null>(null);
-  const whom = brought?.to ?? box, { targets } = whom;
+  const { box, unsent, hidden, rooms, alone } = drafts, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
+  // A sent message ↑ brought is shown in place of the draft, which stays whole under it: sent, it takes only its own parts; changed, it is the draft (own).
+  const [brought, drawWalked] = useState<Walked | null>(null), shown = brought?.draft ?? box, walk = useRef<Walked | null>(null);
+  const walked = brought?.draft.text ?? null, { text, images: carried, quote, clip, files, targets } = shown;
+  // The files of a message ↑ brought that are gone, by its draft's id: named as long as that draft is shown.
+  const [leftOut, setLeftOut] = useState<{ id: string; names: string } | null>(null);
   // Any change of the shown words comes by here, also one that is undone again: a send still waiting for a member's mark was for the words before it.
   const setWalked = (value: Walked | null) => { if (newestSend.current) newestSend.current.dropped = true; walk.current = value; drawWalked(value); };
   // The words as they are at a key or a click: those typed, brought or sent since this was drawn are in them (useDrafts).
-  const textNow = () => walk.current?.text ?? draftsOf(terminalId).box.text, [, redraw] = useState(0);
+  const textNow = () => walk.current?.draft.text ?? draftsOf(terminalId).box.text, [, redraw] = useState(0);
   // A command that is taken leaves the box without its words: typed ones go, those ↑ brought go from over the draft, which stays as it is. The next Enter
-  // or send button within DOUBLE_PRESS_MS is that press's second one and does nothing to what is left. pressAt: when the newest press was, by its event;
-  // commanded: when the one that ran the command was, and the draft it left once the command was taken.
+  // or send button within DOUBLE_PRESS_MS of it, and each one as soon after that, is of the same row and does nothing to what is left. pressAt: when the newest press was, by its event;
+  // commanded: when the one that ran the command was, and the draft it left once the command was taken. One that sent a message ↑ brought counts as well, from when
+  // it went: the draft is in the box again, and nobody asked for that to go.
   const pressAt = useRef(0), commanded = useRef<{ at: number; left: Draft | null }>({ at: 0, left: null });
   const takeCommand = () => { if (walk.current === null) edit(''); else settle(); commanded.current.left = draftsOf(terminalId).box; };
   const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
@@ -431,7 +434,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: takeCommand,
     restore: (words, here, reason) => {
-      if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
+      if (here && !walk.current && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
     }, talked: () => drawn.current.entries.length > 0, onError: setError });
   // The session's error, but for an automatic denial, which has a line of its own (useDenial).
   const trouble = DENIALS.has(model.error?.code ?? null) ? null : model.error;
@@ -477,24 +480,39 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
   // a terminal, and "@" for a file. Nothing opens while the box is shut. Every change of the box's words that is not the owner's walk through the
   // history goes through edit, which leaves that walk and opens the list again. What was sent is read only at the owner's ↑ or ↓, from what is drawn then.
-  const drawn = useRef({ entries, prompts: pending.prompts });
-  drawn.current = { entries, prompts: pending.prompts };
+  const drawn = useRef({ entries, pending });
+  drawn.current = { entries, pending };
   // A walk through them changes the box's words as typing does: what was asked to open over the box before it is void.
-  const sentBefore = () => sentMessages(drawn.current.entries, drawn.current.prompts, { lead: speaker.lead, members: speaker.members, room: roomMessages(roomInserts), receipts });
+  const sentBefore = () => sentMessages(drawn.current.entries, drawn.current.pending.prompts, { lead: speaker.lead, members: speaker.members, room: roomMessages(roomInserts), receipts,
+    missing: drawn.current.pending.missing });
   const offered = useRef<ReturnType<typeof sentBefore>>([]);
-  // The marks of a message brought back are shown by the team as last told, and the team is read again: a send waits for that, and goes only where they stand.
+  // Its parts come back as those of a refused message do (asDraft). Its marks are shown by the team as last told, and the team is read again: a send waits for
+  // that, and goes only where they stand.
   const bring = (place: number | null) => {
     if (place === null) { setWalked(null); return; }
-    const { text: value, to } = offered.current[place], { box: under } = draftsOf(terminalId);
-    if (!to.length) { setWalked({ text: value, to: under.nobody || under.targets.some(target => !target.lead) ? TO_LEAD : null }); return; }
-    const mine: Walked = { text: value, to: recipientsNow(to, mentions.lastTeam()) };
-    mine.proof = mentions.readTeam().then(team => {
-      if (walk.current !== mine) return false;
-      const now = team ? recipientsNow(to, team) : mine.to!;
-      drawWalked(walk.current = { text: value, to: now });
-      return !!team && marksOf(now) === marksOf(mine.to!);
-    });
-    setWalked(mine);
+    const { text: value, to, whole: { images = [], missing, ...sentAs } } = offered.current[place], { quote: of, text: noted } = unquoted(sentAs.text);
+    const draft: Draft = { ...asDraft({ clientMessageId: crypto.randomUUID(), text: noted, images: [...images], missing }), text: value, quote: of,
+      ...(to.length ? recipientsNow(to, mentions.lastTeam()) : TO_LEAD) };
+    const proof = to.length ? mentions.readTeam().then(team => {
+      const current = walk.current;
+      if (current?.draft.id !== draft.id) return false;
+      const now = team ? recipientsNow(to, team) : draft;
+      drawWalked(walk.current = { draft: { ...current.draft, targets: now.targets, gone: now.gone, nobody: now.nobody } });
+      return !!team && marksOf(now) === marksOf(draft);
+    }) : undefined;
+    setWalked({ draft, proof });
+    void leaveGone(draft);
+  };
+  // Its files that are gone are left out and named, once main has looked: of that message alone, still shown or changed meanwhile and now the draft.
+  // A send that waits was for all of it, so it does not go.
+  const leaveGone = async ({ id, files: attached }: Draft) => {
+    const asked = attached.filter(({ folder }) => !folder).map(({ path }) => path), bridge = nativeBridge() as AsksFiles | null;
+    const answer = asked.length ? await bridge?.goneFiles?.(terminalId, asked).catch(failure) : null;
+    const gone = answer?.ok ? answer.value : [], left = (kept: Draft) => ({ files: kept.files.filter(({ path }) => !gone.includes(path)) });
+    const current = walk.current, { box: inBox } = draftsOf(terminalId);
+    if (!gone.length || current?.draft.id !== id && inBox.id !== id) return;
+    if (current?.draft.id === id) setWalked({ ...current, draft: { ...current.draft, ...left(current.draft) } }); else write(left(inBox));
+    setLeftOut({ id, names: attached.filter(({ path }) => gone.includes(path)).map(({ name }) => name).join(t('、')) });
   };
   const recall = useComposerHistory({ messages: () => (offered.current = sentBefore()).map(message => message.text), draft: text,
     setDraft: (_, place) => bring(place), input, onRecall: () => actions.forget() });
@@ -507,10 +525,16 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
     complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
   const settle = () => { setWalked(null); palette.dismiss(false); recall.forget(); actions.forget(); };
-  // What the owner changes of a message brought back with marks of its own is the draft from then on, marks included.
-  const own = () => { const { current } = walk; if (current?.to) { write({ text: current.text, ...current.to }); settle(); } };
-  const mark = (marks: MentionTarget[]) => { own(); write({ targets: marks }); };
-  const edit = (value: string) => { own(); write({ text: value }); settle(); }, typed = (value: string) => { own(); type(value); settle(); };
+  // A message brought back is the draft from the owner's first change of it on, and the draft under it waits whole among the unsent ones.
+  const own = () => {
+    const { current } = walk;
+    if (!current) return;
+    if (isBlank(current.draft)) { setAside(terminalId, [{ ...draftsOf(terminalId).box, kept: true }]); emptyBox(terminalId); }
+    else { setAside(terminalId, [current.draft]); takeUnsent(terminalId, current.draft.id); }
+    settle();
+  };
+  const revise: typeof write = patch => { own(); write(patch); }, mark = (marks: MentionTarget[]) => revise({ targets: marks });
+  const edit = (value: string) => { revise({ text: value }); settle(); }, typed = (value: string) => { own(); type(value); settle(); };
   // The draft as it was before the marks main has not answered for yet.
   const unmarked = useRef<Draft | null>(null);
   const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || !!position || isCommandDraft(text), recalled: recall.recalled, edit, onError: setError, targets,
@@ -700,34 +724,38 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   // Everything is read from the box as it is at the press, not as it was drawn: a second Enter before the next drawing finds it empty.
   const send = async () => {
-    const shown = textNow(), value = shown.trim(), { box: inBox } = draftsOf(terminalId);
-    if (!(value || inBox.images.length || inBox.clip || inBox.files.length) || !sendable) return;
-    const at = pressAt.current, { at: ranAt, left } = commanded.current;
-    if (left === inBox && at - ranAt <= DOUBLE_PRESS_MS) { commanded.current.left = null; return; }
+    const recalled = walk.current, { box: inBox } = draftsOf(terminalId), asked = recalled?.draft ?? inBox, value = asked.text.trim();
+    if (!(value || asked.images.length || asked.clip || asked.files.length) || !sendable) return;
+    const at = pressAt.current, began = performance.now(), { at: ranAt, left } = commanded.current;
+    if (!recalled && left === inBox && at - ranAt <= DOUBLE_PRESS_MS) { commanded.current.at = at; return; }
     const action = composerAction(value, kind);
     // What the box runs by itself is for the session it stands in, so it waits for the new one.
     if (action && !open) { setError(t('正在切换运行方式，稍后继续')); return; }
     if (action) { commanded.current = { at, left: null }; void actions.run(action, value); return; }
     // The line over the box says it (whom).
-    if ((walk.current?.to ?? inBox).nobody) return;
+    if (asked.nobody) return;
     const to = open ? undefined : move?.to ?? undefined, goBack = placeToKeep(to);
-    const press: { dropped?: true } = newestSend.current = {}, asked = inBox;
-    const proof = walk.current?.to ? walk.current.proof : asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
+    const press: { dropped?: true } = newestSend.current = {};
+    const proof = recalled ? recalled.proof : asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
     if (proof) {
       const running = readsOf(asked.id), pasted = pastes.current;
       follow(to);
       const borne = await proof, now = draftsOf(terminalId).box;
       if (newestSend.current !== press) return;
       // A picture the box was already reading goes with it; one attached or taken off since is a change like any other.
-      const changed = press.dropped || now.id !== asked.id || now.text !== asked.text || textNow() !== shown || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
+      // Any change of a message ↑ brought drops the send (setWalked); the draft under it is no part of it.
+      const changed = press.dropped || !recalled && (now.id !== asked.id || now.text !== asked.text || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
         || pastes.current !== pasted || !!asked.clip && now.clip !== asked.clip || asked.images.some(picture => !now.images.includes(picture))
-        || asked.files.some(file => !now.files.includes(file));
+        || asked.files.some(file => !now.files.includes(file)));
       if (!borne || !openNow.current || running.some(read => read.failed) || changed) { goBack(); return; }
     }
-    // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
-    if (walk.current !== null) write({ text: walk.current.text, ...walk.current.to });
-    const { box: draft } = draftsOf(terminalId), waits = waitTurn(terminalId);
-    if (!waits) emptyBox(terminalId);
+    // One ↑ brought goes by itself, behind those that wait (waitTurn), and the draft under it is in the box again.
+    const { box: typedNow, unsent: listed } = draftsOf(terminalId), draft = walk.current?.draft ?? typedNow;
+    const waits = walk.current ? listed.some(each => !!each.waits) : waitTurn(terminalId);
+    if (walk.current) {
+      if (waits) setAside(terminalId, [{ ...draft, waits: [], kept: true }]);
+      commanded.current = { at: at + performance.now() - began, left: typedNow };
+    } else if (!waits) emptyBox(terminalId);
     settle(); setError(null);
     if (!waits) await goOut(draft, to, goBack);
   };
@@ -787,7 +815,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Any change of the box that dictation did not make (typing, sending, taking a message back) ends the offer to restore the raw words.
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // Everything attached is read by the window (draft-reads.ts), so it goes on whatever becomes of this view.
-  const { pastes, paste: pasteFiles, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box, writable, input, onAttach: () => { wakeUp(); setError(null); } });
+  const { pastes, paste: pasteFiles, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box: shown, writable, input, onError: setError,
+    hold: id => { own(); return holdBox(id); }, onAttach: () => { wakeUp(); setError(null); } });
   // A refused message of a conversation this window did not send it in is a card; it is sent again only by the owner's click, and then the card goes.
   const discard = (prompt: PendingPrompt) => hideCard(terminalId, prompt.id);
   const resend = (prompt: PendingPrompt) => {
@@ -874,7 +903,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const result = latest?.unanswered ? null : latest, unanswered = latest?.unanswered && opening !== 'unknown' ? latest : null;
   // The handlers the conversation calls keep one identity and run the newest closure, so a key typed in the box gives the conversation nothing new.
   // Only the owner's click on a message's 引用 gets to quoteMessage.
-  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(ownWords(words)); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
+  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(ownWords(words)); if (excerpt) { revise({ quote: { who, excerpt } }); input.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !textNow()) edit(prefill); input.current?.focus(); });
   const retry = useSteady((request: string) => {
     const asks = latest?.asks ?? [];
@@ -926,7 +955,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
 
   // That somebody may have got it already is said in the list and in the box alike.
   const maybe = t('送达状态未知，重发可能重复'), unsure = (draft: Draft) => isUnsure(terminalId, draft) && maybe;
-  const boxNotes = [mayHaveArrived(box) && maybe, picturesLost(box, t), readsLost(box, t)].filter(Boolean);
+  const boxNotes = [mayHaveArrived(shown) && maybe, picturesLost(shown, t), readsLost(shown, t),
+    leftOut?.id === shown.id && t('找不到 {names}，没有带回。', { names: leftOut.names })].filter(Boolean);
   // A reason is never left out: words told in full above the list are pointed to.
   const unsentWords: UnsentWords = { t, lead: speaker.name, alerts: true, wayOf, unsure, labelOf: target => memberLabel(target, t),
     missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
@@ -975,14 +1005,14 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {routingNote.standing && <NativeToast standing text={routingNote.standing.text} onDismiss={routingNote.standing.dismiss} />}
     {actions.reopening && <div className="reading-attachments" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</div>}
     {error && !toldAtEnd(error) && <p className="form-error native-error" role="alert">{error}</p>}
-    {box.unread && <p className="form-error native-error" role="alert">{savedWords(box.unread, t)}</p>}
-    {(whom.nobody || whom.gone) && <p className="form-error native-error" role="alert">{whomLost({ ...box, ...brought?.to }, t)}</p>}
+    {shown.unread && <p className="form-error native-error" role="alert">{savedWords(shown.unread, t)}</p>}
+    {(shown.nobody || shown.gone) && <p className="form-error native-error" role="alert">{whomLost(shown, t)}</p>}
     {resumable ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={cutOff ? model.session?.reason ?? null : endLine} conversation={model.conversation}>
       {!cutOff || join ? <>{!cutOff && renew}{join}</> : false}</NativeCutOff> : over && <div className="native-ended"><span>{endLine}</span>{renew}{join}</div>}
     {chips}
     {unsentList(rows, t, Warning)}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
-    {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
+    {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { revise({ quote: null }); input.current?.focus(); }} />}
     {!!actions.membersAsk && <NewConversationAsk count={actions.membersAsk}
       onAnswer={stop => { actions.answerMembers(stop); if (!stop) input.current?.focus(); }} />}
     {commandList(palette)}

@@ -28,6 +28,7 @@ import { LeadStop, type CustomText } from './SeatsBatchModels';
 import type { ModelPlan } from './seats-batch-models.ts';
 import { batchOf, batchWithout, copyId, pickRange, renamedBatch, roomFor, undoBatch, undoLosses, withoutRoles, type Batch, type RolePick } from './seats-batch';
 import { catalogError, choiceLabel, DetailsColumn, ListNote, useRenamed, type Renamed } from './SeatsDetails';
+import { hasSpoken, withConductor, withPositions } from './seats-draft.ts';
 import { ROLE_CARDS, RoleActions, RoleLibrary, TeamRoster } from './SeatsList';
 import './seats-dialog.css';
 
@@ -416,12 +417,31 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
   return moved && clashes.length ? { names: asked(moved), settle } : null;
 }
 
-// 两个岗位 as the shown draft has it. Only a project on this computer in conductor mode can have it; the template never.
+// 两个岗位 as the shown draft has it. Only a project on this computer can have it, and is always offered it; the template never.
 function draftPositions(info: SeatsInfo, { scope, projectId, config, saved, lead, seats }: {
   scope: Scope; projectId?: string; config: RoutingConfig; saved: RoutingConfig; lead?: TeamRole; seats: SeatMap;
 }) {
   const positionable = scope === 'project' && !!projectId && !info.routing.remote, split = positionable && isSplit(config);
-  return { positionable, canSplit: positionable && !!config.conductor, split, wasSplit: positionable && isSplit(saved), ...draftLeads(lead, split, seats) };
+  return { positionable, split, wasSplit: positionable && isSplit(saved), ...draftLeads(lead, split, seats) };
+}
+
+// Whether the project has a conversation the manager would go on with, looked up as the window opens and as the switch is pressed. Until it is known there is one.
+function useSpoken(projectId: string | undefined, split: boolean) {
+  const [spoken, setSpoken] = useState(true);
+  useEffect(() => {
+    const api = window.agentrix;
+    if (!projectId || !api?.getState) return;
+    let alive = true;
+    const look = async () => {
+      const state = await api.getState(), project = state.ok && state.value.projects.find(item => item.id === projectId);
+      if (!project) return;
+      const found = await Promise.all(project.terminals.map(terminal => hasSpoken(terminal, nativeBridge())));
+      if (alive) setSpoken(found.includes(true));
+    };
+    void look().catch(() => {});
+    return () => { alive = false; };
+  }, [projectId, split]);
+  return spoken;
 }
 
 // Two positions, or changes left from when there were: the draft the right column and the window share (seats-draft.ts). Else one that lives as long as the window.
@@ -495,9 +515,14 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
   };
   const switchMode = () => {
     store.modeBy[scope] = 'owner';
-    putConfig({ ...config, conductor: !config.conductor });
+    putConfig(withConductor(config, !config.conductor));
   };
-  const switchPositions = () => putConfig({ ...config, roles: { ...config.roles, [RESEARCHER]: { ...config.roles[RESEARCHER], enabled: !positions.split } } });
+  // Conductor mode is then no longer the first member's to take along.
+  const switchPositions = () => {
+    if (!positions.split) store.modeBy[scope] = config.conductor ? 'owner' : 'positions';
+    putConfig(withPositions(config, !positions.split));
+  };
+  const modeWithPositions = store.modeBy[scope] === 'positions' && positions.split && !positions.wasSplit;
   const setConfig = (next: RoutingConfig, editing = false, batch = current.batch) => putConfig(withMode(next), editing, batch);
   const putConfig = (next: RoutingConfig, editing = false, batch = current.batch) => {
     stay();
@@ -555,7 +580,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0, asks: unsaved.template > 0 || unsaved.project > 0 && !stays, store, shared, clean, saved: current.base.config,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order || !!clean.discussion, discussion,
-    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn,
+    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, modeWithPositions,
     switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, drop, discard, slow,
   };
 }
@@ -1017,7 +1042,7 @@ function useDialogState(props: SeatsDialogProps) {
   const catalog = useCatalog(props), seatDraft = useDraft(catalog, props);
   const draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved, asks: seatDraft.asks || memoryUnsaved, memoryUnsaved };
   useSharedEnd(seatDraft);
-  const switches = usePaneSwitches(props.projectId, catalog.setNotice);
+  const switches = usePaneSwitches(props.projectId, catalog.setNotice), spoken = useSpoken(props.projectId, seatDraft.split);
   const source = { ...catalog, ...routingNames(catalog, draft) };
   const panels = usePanels(draft), popup = useMenu(panels, draft.renamed, props.seat);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
@@ -1068,7 +1093,7 @@ function useDialogState(props: SeatsDialogProps) {
   };
   // An open role editor holds the focus: the rest of the dialog rests.
   const covered = !!roles.editor;
-  return { props, source, draft, switches, panels: { ...panels, close }, quit, popup, edits, drag, reorder, selection, tab, switchTab, keys, roles, review, shown, choose, covered,
+  return { props, source, draft, spoken, switches, panels: { ...panels, close }, quit, popup, edits, drag, reorder, selection, tab, switchTab, keys, roles, review, shown, choose, covered,
     memoryCount, setMemoryCount, setMemoryUnsaved };
 }
 export type DialogState = ReturnType<typeof useDialogState>;

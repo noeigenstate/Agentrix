@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { roomRecord, roomRunRecord, readRoomRecords, readRoomHandback } = require('../electron/features/memory/room-records.cjs');
+const { handback } = require('../electron/app/room-runs.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'sonnet', modelVerified: true, runId: null };
 const role = runId => ({ kind: 'agent', role: 'role', seatId: 'backend', seatName: '后端', agent: 'codex', model: 'gpt-test', modelVerified: true, runId });
@@ -38,6 +39,8 @@ test('readRoomHandback and readRoomRecords expose taskId and next run for the sa
   writer.createRun({ id: r2, task_id: taskA, seat: 'backend', role: '执行', agent: 'codex', started_at: 200 });
   writer.finalizeRun({ run_id: r2, end_reason: 'killed', ended_at: 250 });
   writer.createRun({ id: r3, task_id: taskA, seat: 'backend', role: '执行', agent: 'codex', started_at: 300 });
+  const approval = { action: 'git push', reason: '需要批准' };
+  writer.finalizeRun({ run_id: r3, end_reason: 'exit', ended_at: 360, answer_text: '交回。', needs_approval: [approval] });
 
   writer.planTask({ id: taskB, title: '另一项任务', description: 'task B', seat: 'backend', role: '执行', created_at: 290 });
   writer.createRun({ id: other, task_id: taskB, seat: 'backend', role: '执行', agent: 'codex', started_at: 350 });
@@ -62,6 +65,8 @@ test('readRoomHandback and readRoomRecords expose taskId and next run for the sa
   const hb3 = readRoomHandback(db, { runId: r3 });
   assert.equal(hb3.taskId, taskA);
   assert.equal('next' in hb3, false);
+  assert.deepEqual(JSON.parse(hb3.run.needs_approval_json), [approval]);
+  assert.equal(handback(hb3, null, undefined, null, {}).needsApproval, 1, 'a report says that a step waits for approval');
 
   const page = readRoomRecords(db, { terminalId: 'pane', segmentId: 'segment' });
   const byRun = new Map(page.rows.filter(({ entry }) => entry.blocks[0].kind === 'run-stop').map(({ entry }) => [entry.blocks[0].runId, entry.blocks[0]]));

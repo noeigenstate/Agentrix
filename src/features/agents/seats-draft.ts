@@ -1,6 +1,8 @@
 // The unsaved team changes of a project with two positions: one draft for the right column and the team window, kept while neither shows, also once the
 // two are joined elsewhere. Any other project with one lead and the template keep theirs in the window (privateDraft). No React here: a view follows its store and draws itself again.
-import type { DiscussionSetting, RoutingConfig, Seat, SeatId } from '../../shared/types';
+import type { DiscussionSetting, ProjectTerminal, RoutingConfig, Seat, SeatId } from '../../shared/types';
+import type { NativeBridge, NativeSnapshot } from '../native-session/native-bridge.ts';
+import { RESEARCHER } from './position-seats.ts';
 import type { Batch } from './seats-batch.ts';
 
 type Scope = 'template' | 'project';
@@ -24,8 +26,8 @@ export function privateDraft() {
   const views = new Set<() => void>();
   const store = {
     drafts: {} as Drafts, sending: null as Sending,
-    // The models each role held here, for going back to one, and who last set each scope's conductor mode: the owner, or the first member that joined.
-    held: {} as Partial<Record<Scope, Record<SeatId, Seat[]>>>, modeBy: {} as Partial<Record<Scope, 'owner' | 'member'>>,
+    // The models each role held here, for going back to one, and who last set each scope's conductor mode: the owner, the first member that joined, or 两个岗位.
+    held: {} as Partial<Record<Scope, Record<SeatId, Seat[]>>>, modeBy: {} as Partial<Record<Scope, 'owner' | 'member' | 'positions'>>,
     // How many changes of the project are not saved, as the last view or save weighed them.
     unsaved: 0,
     follow: (view: () => void) => { views.add(view); return () => { views.delete(view); }; },
@@ -68,3 +70,26 @@ export function windowOpens() {
   return () => { windows--; tell(); };
 }
 export const windowOpen = () => windows > 0;
+
+/** 两个岗位 pressed. The two need conductor mode, so it goes on with them; it stays as it is when they go. */
+export const withPositions = (config: RoutingConfig, on: boolean): RoutingConfig =>
+  ({ ...config, ...(on && { conductor: true }), roles: { ...config.roles, [RESEARCHER]: { ...config.roles[RESEARCHER], enabled: on } } });
+
+/** 指挥家模式 pressed. The two positions go with it, and do not come back by themselves. */
+export function withConductor(config: RoutingConfig, on: boolean): RoutingConfig {
+  const next = { ...config, conductor: on };
+  return !on && config.roles[RESEARCHER]?.enabled ? withPositions(next, false) : next;
+}
+
+const SAID = new Set(['turn.started', 'turn.completed', 'context.compacted', 'item.dropped']);
+// As main weighs it before it tells a pane of its position (isBlankConversation, electron/features/native-session/host.cjs).
+const isBlank = ({ events, hasEarlier }: NativeSnapshot) => !hasEarlier && !events.some(({ type, payload }) => SAID.has(type)
+  || type === 'item.upsert' && payload.kind !== 'letter' && (payload.content as { unsent?: boolean } | undefined)?.unsent !== true);
+
+/** Whether something was ever said in a pane. A CLI may number a conversation as it opens, so the open session tells more than the saved number. Unsure counts as said. */
+export async function hasSpoken({ id, ownerShell, savedConversation, nativeRuntimeSessionId, cliActive }: ProjectTerminal, bridge: Pick<NativeBridge, 'snapshot'> | null): Promise<boolean> {
+  if (ownerShell) return false;
+  if (!nativeRuntimeSessionId || !bridge) return !!savedConversation || cliActive;
+  const answer = await bridge.snapshot(id).catch(() => null);
+  return !answer?.ok || !answer.value || !isBlank(answer.value);
+}

@@ -86,6 +86,20 @@ test('one that handed back with a step to approve says so in the member list’s
   assert.match(said, /审核 Sonnet 5\.6 已交回，有一步等确认/); assert.match(said, /测试 Sonnet 5\.6 已完成/);
 });
 
+test('a step to approve in the room’s own record is said on the group’s line and in an ordinary report, with its words; an older record has none', () => {
+  const asks = answer('a', 'reviewer', 6, '改好了，还没推送。');
+  Object.assign(asks.blocks[0], { needsApproval: 2, approvalText: 'git push\n角色不能推送' });
+  const group = live.liveItems([run('a', 'reviewer', 'done', 1), asks, run('b', 'qa', 'done', 2), answer('b', 'qa', 7, '放在边缘。')])[0], folded = text(draw(group));
+  assert.match(folded, /审核 Sonnet 5\.6 已交回，有一步等确认/); assert.match(folded, /测试 Sonnet 5\.6 已完成/); assert.doesNotMatch(folded, /git push/);
+  const alone = text(draw(live.liveItems([run('a', 'reviewer', 'done', 1, { discussion: undefined }), asks])[0]));
+  assert.match(alone, /已交回，有一步等确认 另有 1 件 git push 角色不能推送/);
+  asks.blocks[0].needsDecision = 1;
+  assert.match(text(draw(live.liveItems([run('a', 'reviewer', 'done', 1, { discussion: undefined }), asks])[0])), /1 件事待总指挥决定.*已交回，有一步等确认/);
+  unfolded = true;
+  assert.match(text(draw(group)), /已交回，有一步等确认 另有 1 件 git push/);
+  assert.doesNotMatch(text(draw(live.liveItems([run('c', 'qa', 'done', 1, { discussion: undefined }), answer('c', 'qa', 7, '放在边缘。')])[0])), /等确认/);
+});
+
 test('a line asks for its member window, and says when the Researcher sent the run', () => {
   const asked = [], sent = { ...run('a', 'reviewer', 'running', 1), speaker: agent('lead', 'research-lead', null, 'claude-opus-5-5') };
   for (const entry of [sent, run('a', 'reviewer', 'running', 1)]) {

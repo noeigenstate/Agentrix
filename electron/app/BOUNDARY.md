@@ -3,6 +3,7 @@
 Assembles terminal sessions, IPC, window state and presentation from application shell dependencies.
 Room history keeps the prior conversation segments of a pane and joins bounded saved snapshots with project memory.
 Sender-checked room IPC also exposes pane members, addressed messages and authenticated role replies.
+A role's handback in the room carries how many steps it left to approve and the words of the first one, only when it left any (`tests/research-lone-member.test.cjs`).
 
 ## Owns
 - `electron/app/terminal-lifecycle.cjs`
@@ -50,7 +51,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/routing/store.cjs` (remote guide payload)
 - `electron/features/cli-adapters/capabilities.mjs` (owner session eligibility)
 - `electron/features/cli-adapters/registry.mjs` and `electron/features/cli-adapters/registry.cjs` (the quota model's provider and the terminal's hook capability, and the CLIs' install commands for the process job)
-- `electron/project-svg.cjs` (project image ink normalization)
+- `electron/project-svg.cjs` (project image ink normalization) and `electron/app/attached-files.cjs` (`createGoneFiles`: which files of a message brought back are gone)
 - `electron/app/mac-menu.cjs` (native menu template)
 - `electron/i18n.cjs`, `electron/shared/app-name.cjs` and `electron/shared/positions.mjs` (main-process translation, the app's shown name, and which pane holds which position)
 - `electron/features/agents/handoff.cjs`, `electron/atomic-write.cjs`, `electron/file-retry.cjs` and `electron/features/agents/dispatch-events.cjs` (startup notes and bounded, atomically published handoff files, the mark of a running app, and the seat of a role that was cut off)

@@ -128,9 +128,9 @@ test('a refusal of main is said in words, and joining says what becomes of the t
   assert.deepEqual([box.asked, words(box.find('data-kind', 'error'))], [[['join', 'p1']], '没有合回一个总指挥：工程经理正在停止。']);
 });
 
-test('the switch is offered only for a local project in conductor mode, never in the template', t => {
+test('the switch is always offered for a local project, never over SSH or in the template', t => {
   const offered = options => !!dialog(t, options).find('data-positions'), box = dialog(t, { info: teamInfo({ config: split }) });
-  assert.equal(offered({ info: teamInfo({ config: { roles: {} } }) }), false);
+  assert.equal(offered({ info: teamInfo({ config: { roles: {} } }) }), true);
   assert.equal(offered({ info: teamInfo({ routing: { ...teamInfo().routing, remote: true } }) }), false);
   assert.equal(offered({ projectId: null }), false);
   box.press('data-scope', 'template');

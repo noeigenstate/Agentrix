@@ -111,7 +111,7 @@ test('Enter pressed again before the next drawing sends nothing more: neither a 
   assert.deepEqual([picture.sends, picture.pictures], [['look'], [1]]);
 });
 
-test('a send that waits for a member’s mark goes once as well, and not at all once ↑ put other words into the box', async t => {
+test('a draft with a mark and a picture stays whole beside an older message sent again, and a waiting send does not go once ↑ put other words into the box', async t => {
   const reads = [], lead = { seat: 'orchestrator', name: '总指挥' }, team = { ok: true, value: [lead] };
   const room = { send: none, members: () => new Promise(answer => reads.push(() => answer(team))) };
   const marked = async id => {
@@ -124,10 +124,10 @@ test('a send that waits for a member’s mark goes once as well, and not at all 
     return view;
   };
   const once = await marked('typing-8');
-  once.press('ArrowUp'); once.draw(); once.press('Enter'); once.press('Enter'); await settle();
-  assert.deepEqual(once.sends, [], 'it waits');
+  once.press('ArrowUp'); once.draw(); once.press('Enter'); await settle();
+  assert.deepEqual(once.sends, ['sent before'], 'the older message has no mark to wait for');
   reads.shift()(); await settle(); once.press('Enter'); await settle();
-  assert.deepEqual([once.sends, once.pictures], [['sent before'], [1]]);
+  assert.deepEqual([once.sends, once.pictures], [['sent before', ''], [0, 1]], 'the draft goes after it, with its own picture');
   const other = await marked('typing-9');
   other.type('mine'); other.draw(); other.press('Enter'); other.node.setSelectionRange(0, 0); other.press('ArrowUp');
   reads.shift()(); await settle();

@@ -6,6 +6,7 @@
 import { isStart, knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
   type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold, type TeamChangeBlock } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
+import { SEAT_OF } from '../../shared/position-panes.ts';
 import type { AgentCall, DiscussionRef, Workspace } from '../../shared/types';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -32,8 +33,8 @@ type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
 // stopped midway, a change of task with nothing handed back; decision: the question main recorded for the lead with a handback that leaves decisions
-// (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it; behind: of the others, those that wait for
-// the owner's word.
+// (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it; behind: the others
+// themselves, for the conversation that says each of them (ownerItems).
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; decision: Said<'role-question'> | null; stop: Of<'run-stop'> | null;
   speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true; behind?: RunItem[] };
@@ -195,8 +196,8 @@ function onePerRole(runs: RunItem[]): RunItem[] {
     const owner = awaitsOwner(run) - awaitsOwner(held), prefer = owner ? owner > 0 : (run.at ?? 0) > (held.at ?? 0);
     const [keep, drop] = prefer ? [run, held] : [held, run];
     keep.others = held.others + 1; drop.others = 0;
-    const behind = [...held.behind ?? [], ...(drop.dispatch?.state === 'waiting' ? [drop] : [])];
-    delete drop.behind; if (behind.length) keep.behind = behind;
+    keep.behind = [...held.behind ?? [], drop];
+    delete drop.behind;
     kept.set(seat, keep); dropped.add(drop);
   }
   return runs.filter(run => !dropped.has(run));
@@ -323,14 +324,16 @@ export function liveItems(entries: Iterable<LiveEntry>, mine?: ReadonlySet<strin
 }
 
 // What the Researcher's conversation has of the room, which is the owner's and the Researcher's: the owner's own messages, changes of the team, and of a member only what the owner must see:
-// words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. The rest is in the member's window. A discussion is the Researcher's own.
+// words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. Any other run the Researcher sent is one line
+// (isLone). The rest is in the member's window. A discussion is the Researcher's own.
+const needed = (run: RunItem) => run.dispatch?.state === 'failed' || run.dispatch?.state === 'waiting' || !!run.handback && (run.handback.mentionsOwner || run.dispatch?.toOwner === true)
+  || !!run.question && (run.question.mentionsOwner || awaitsOwner(run) > 0);
+export const isLone = (run: RunItem) => run.lead?.seatId === SEAT_OF.researcher && !needed(run);
 export function ownerItems(items: readonly LiveItem[]): LiveItem[] {
-  const needed = (run: RunItem) => run.dispatch?.state === 'failed' || run.dispatch?.state === 'waiting' || !!run.handback && (run.handback.mentionsOwner || run.dispatch?.toOwner === true)
-    || !!run.question && (run.question.mentionsOwner || awaitsOwner(run) > 0);
   const kept = items.flatMap((item): LiveItem[] => item.kind === 'say' ? item.speaker.kind === 'owner' || item.mentionsOwner || item.replyTo ? [item] : []
-    : item.kind === 'run' ? [...item.behind ?? [], item].filter(needed).map(run => ({ ...run, others: 0, current: false }))
+    : item.kind === 'run' ? [...item.behind ?? [], item].filter(run => needed(run) || isLone(run)).map(({ behind: _, ...run }) => ({ ...run, others: 0, current: false }))
     : item.kind === 'team' ? [item] : item.kind === 'discussion' ? [{ ...item, current: false }] : []);
-  return withCurrent(kept);
+  return withCurrent(kept.sort(byTime));
 }
 
 // The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which

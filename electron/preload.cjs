@@ -229,6 +229,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     typedDrafts: () => ipcRenderer.invoke('drafts:typed'),
     keepTyped: (terminalId, typed) => { ipcRenderer.send('drafts:keep', terminalId, typed); return ipcRenderer.invoke('drafts:typed', terminalId); },
     onDraftsClosed: callback => listen('drafts:closed', callback),
+    goneFiles: (terminalId, paths) => ipcRenderer.invoke('agent:goneFiles', terminalId, paths),
     start: (terminalId, options) => ipcRenderer.invoke('native:start', terminalId, options),
     resume: (terminalId, options) => ipcRenderer.invoke('native:resume', terminalId, options),
     openPrevious: (terminalId, changeId) => ipcRenderer.invoke('native:open-previous', terminalId, changeId),

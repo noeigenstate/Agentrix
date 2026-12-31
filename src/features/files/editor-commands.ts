@@ -1,8 +1,8 @@
 // Editing commands for the file editor, a plain textarea, on VS Code's keys: Ctrl+/ comments or uncomments the
 // selected lines, Shift+Alt+A puts a block comment around the selection, Tab and Shift+Tab (or Ctrl+] and Ctrl+[)
 // indent and outdent lines, Alt+Up/Down move them, Shift+Alt+Up/Down copy them, Ctrl+Shift+K deletes them, Ctrl+L
-// selects the line, Ctrl+Enter opens a line below and Enter keeps the indentation. Each command maps the text and
-// selection to new ones; the editor replaces only the span that changed, as one edit that Ctrl+Z undoes whole.
+// selects the line, Ctrl+Enter opens a line below and Enter keeps the indentation; Escape, then Tab leaves
+// the editor. Each command maps the text and selection to new ones; the editor replaces only the span that changed, as one edit that Ctrl+Z undoes whole.
 export type EditorState = { text: string; start: number; end: number };
 export type Syntax = { line?: string; block?: [string, string]; indentAfter?: RegExp; indent?: string };
 
@@ -214,12 +214,25 @@ export function commandFor(event: Key): Command | null {
   return null;
 }
 
+// Escape that closed nothing lets the next Tab or Shift+Tab move the focus on instead of indenting: without it the keyboard never leaves the editor.
+// Any other key ends that (Shift alone is part of Shift+Tab), and so does stayInEditor: a click, or the focus gone elsewhere.
+// The Escape itself is kept, as something further up the page may still take it.
+const leaving = new WeakMap<HTMLTextAreaElement, KeyboardEvent>();
+export function stayInEditor(node: HTMLTextAreaElement) { leaving.delete(node); }
+export function followEscape(event: KeyboardEvent, node: HTMLTextAreaElement) {
+  const { key } = event, mod = event.ctrlKey || event.metaKey || event.altKey;
+  if (key === 'Shift' || (key === 'Tab' && !mod)) return;
+  if (key === 'Escape' && !mod && !event.shiftKey && !event.isComposing && event.keyCode !== 229) leaving.set(node, event);
+  else stayInEditor(node);
+}
+const leaves = (node: HTMLTextAreaElement) => leaving.get(node)?.defaultPrevented === false;
+
 // Runs the command for a key pressed in the editor, and says whether there was one. The changed span is selected and
 // typed over (execCommand keeps it on the textarea's undo stack, and React's onChange sees it), then the command's
 // selection is set.
 export function runEditorKey(event: KeyboardEvent, node: HTMLTextAreaElement, path: string): boolean {
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return false;
-  const command = commandFor(event);
+  const command = event.key === 'Tab' && leaves(node) ? null : commandFor(event);
   if (!command) return false;
   event.preventDefault();
   const old = node.value, next = command({ text: old, start: node.selectionStart, end: node.selectionEnd }, editorSyntax(path));

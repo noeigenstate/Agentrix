@@ -6,6 +6,7 @@ const nodePath = require('node:path');
 const { promisify, TextDecoder } = require('node:util');
 const { INVALID_PATCH, LONG, PRIVATE_NAME, applyBinary, checkOut, isSameContent, lstatInfo, outdated, runStep, withAside } = require('./features/git/binary-step.cjs');
 const { readUnderWay, resolveConflict } = require('./features/git/conflicts.cjs');
+const { placeAlone, refuseHidden, revertBlocks } = require('./git-block-revert.cjs');
 const exec = promisify(execFile);
 const realpathNative = promisify(fs.realpath.native);
 const utf8Fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -586,6 +587,7 @@ async function applyPatch(run, repo, { path, patch, cached, reverse, binary, tra
   }
   // The comparison took a while, and a folder can have become a link since.
   if (revert) await refuseLinkedFolder(top, repo.prefix + target);
+  if (renamed && revert && !binary && before) await refuseHidden(run, target, file, before);
   if (renamed && revert) return revertRename(run, { top, prefix: repo.prefix, source, target, file, before });
   if (revert && cut.maybeRenamed) throw new Error('Git 结果过大，请缩小项目范围后重试。');
   // git apply can end well without writing the file. The new half of a type change stands at the path rightly.
@@ -603,9 +605,15 @@ async function applyPatch(run, repo, { path, patch, cached, reverse, binary, tra
   if (binary) {
     return applyBinary(run, top, { path: repo.prefix + target, source: renamed && sectionPaths(patch)[1], cached, reverse, announced, trash, created, before });
   }
-  const step = () => run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { ...LONG, input: patch });
+  const { hunks } = parseDiff({ output: patch }), input = placeAlone(patch, hunks, reverse);
+  const step = () => run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { ...LONG, input });
+  if (!revert || !before) return void await step();
+  if (!created && !DELETED.test(patch) && before.isFile()) {
+    return revertBlocks(run, { path: target, fullPath: repo.prefix + target, file, before, gitDir: repo.gitDir, patch, hunks, step });
+  }
+  await refuseHidden(run, target, file, before);
   // Git empties the file before it writes. A new file is only removed.
-  if (!revert || created || !before) return void await step();
+  if (created) return void await step();
   await withAside(file, before, async () => { await step(); await fsp.lstat(file); });
 }
 

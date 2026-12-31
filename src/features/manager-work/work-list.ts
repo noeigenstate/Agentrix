@@ -1,5 +1,5 @@
 // What the tasks handed to the manager say on the page (Project.work, electron/app/manager-work.cjs): their groups, their words and what is counted of them. Pure.
-import type { ManagerWork, WorkPart, WorkTask } from '../../shared/types';
+import type { ManagerWork, ProjectTerminal, WorkPart, WorkTask } from '../../shared/types';
 import { MARK_WORDS } from '../../shared/member-state.ts';
 import type { PositionState } from '../../shared/position-state.ts';
 
@@ -39,6 +39,13 @@ export function markOf({ no, state, parts }: ShownTask, manager: PositionState, 
   if (!isEnded({ state }) && state !== 'question' && parts.some(part => part.state === 'stuck')) return 'stuck';
   const cutOff = no !== current && parts.some(part => part.state === 'stopped') && parts.every(part => part.state === 'stopped' || part.state === 'done');
   return state === 'working' && (manager === 'stopped' || cutOff) ? 'stopped' : state;
+}
+/** When a task marked stopped was stopped: the last of the stops of its members and, under a stopped manager, of the manager's own turn. Its `since` is when the
+    work began. Null where main did not say when one of them was. */
+export function stoppedAt({ parts }: ShownTask, manager: PositionState, terminal: Pick<ProjectTerminal, 'mainTurn' | 'codexActivity'> | undefined): number | null {
+  const ends = parts.filter(({ state }) => state === 'stopped').map(({ endedAt }) => endedAt), turn = terminal?.mainTurn;
+  if (manager === 'stopped' && (turn?.state ?? terminal?.codexActivity) === 'interrupted') ends.push(turn?.updatedAt ?? null);
+  return ends.length && ends.every(at => !!at) ? Math.max(...ends as number[]) : null;
 }
 /** Only what a member handed back counts. */
 export const partsBack = ({ parts }: ShownTask) => parts.filter(({ state }) => state === 'done').length;

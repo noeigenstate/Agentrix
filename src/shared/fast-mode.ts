@@ -11,7 +11,7 @@ export const fastValue = (fast: FastMode | null | undefined): FastMode => fast =
 export const fastWord = (fast: FastMode | null | undefined, t: Words, off = '') =>
   fast === 'ultrafast' ? t('极速') : fast === true ? t('快速') : off;
 const EFFORT_WORDS: Record<string, string> = {
-  default: '默认', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极限',
+  default: '默认', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', ultra: '极限', adaptive: '自适应',
 };
 // A thinking level in words, the same everywhere it is shown; one not listed here is shown as given.
 export const effortWord = <E extends string | null | undefined>(effort: E, t: Words) =>

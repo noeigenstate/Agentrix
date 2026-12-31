@@ -31,12 +31,12 @@ import { AgentMark, attachedName, canWithdraw, DeliveryNotes, deliveryNote, Inse
 import { excerptShown, splitNotes } from '../../shared/message-notes.ts';
 import { videoLength } from '../../shared/message-video.ts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
-import { begunRuns, discussing, failureIn, inProgress, ownerItems,
+import { begunRuns, discussing, failureIn, inProgress, isLone, ownerItems,
   paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type DiscussionItem, type TeamItem, type WakeItem } from './room-live';
 import { isResearcher, SEAT_OF } from '../../shared/position-panes.ts';
 import { nameOf, wordsOf } from './RoomTalk';
-import { LastWords, RoomReport } from './RoomReport';
+import { LastWords, leavesOpen, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
 import { TeamChange } from './TeamChange';
 import { useRunWait, useRunWaits } from './run-waits';
@@ -191,13 +191,13 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
 // why is read from the workspace, which has main's detail, else from the run's saved record, which outlives it and tells the role's words from main's.
 // Listened for only until the reason is known. What was read of a run is kept for the window, so a view drawn anew says it from its first drawing. unread: a run
 // with no dispatch whose end nothing has told yet, neither a report nor a failure so far. open: it handed back with a step to approve, which the room's record does not
-// say; read for a researcher that leaves no decision, as its line in the group is all that is seen of its end.
+// say in an older one; read for a run drawn as one line (line) that leaves nothing open by that record, as the line is all that is seen of its end.
 type RunEnd = { failure: RunFailure | null; saved: { why: RunView['failure']; open: boolean; spoke: boolean } | null; read: boolean };
 const UNREAD: RunEnd = { failure: null, saved: null, read: false };
 const ends = new Map<string, RunEnd>();
-function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem) {
+function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem, line = false) {
   const [end, setEnd] = useState(() => ends.get(runId) ?? UNREAD), failing = dispatch?.state === 'failed';
-  const asked = dispatch ? failing || !!dispatch.discussion && dispatch.state === 'done' && handback?.block.needsDecision === 0 : !!handback;
+  const asked = dispatch ? failing || line && dispatch.state === 'done' && handback?.block.needsDecision === 0 && !handback.block.needsApproval : !!handback;
   useEffect(() => {
     const api = window.agentrix as Partial<Window['agentrix']> | undefined;
     if (!asked || !api) return;
@@ -239,13 +239,20 @@ function FailedRun({ item, name, end: { why, spoke }, team, projectId, onError }
   const reason = main && (!why || why.reason === 'unconfirmed') ? main
     : why && failureText(why.reason === 'no-result' && spoke ? { ...why, detail: null } : why);
   const failed = <RoomFailed reason={reason} />, shared = { item, name, projectId, onError, failed };
-  return spoke !== false && (item.handback!.block.needsDecision > 0 || why && REPORTED.has(why.reason))
+  return spoke !== false && (leavesOpen(item) || why && REPORTED.has(why.reason))
     ? <RoomReport {...shared} {...report} onOpen={openMember(projectId, item)} />
     : <LastWords {...shared} words={spoke === false ? '' : report.words} names={report.names} own={spoke === true} />;
 }
 
-// A run in its box: one a message of the owner's started stays on a small card once it failed.
-function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
+type RunProps = { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Props;
+// A run in its box: one line in the Researcher's conversation where nothing of it is the owner's to read.
+function RunBox(props: RunProps) {
+  const { item, projectId, terminalId } = props;
+  return isResearcher(projectId, terminalId) && isLone(item) ? <LiveBox item={item}><LoneMember {...props} /></LiveBox> : <RunMessage {...props} />;
+}
+
+// A run as a message: one a message of the owner's started stays on a small card once it failed.
+function RunMessage(props: RunProps) {
   const { item } = props, end = useRunEnd(props.projectId, item);
   // The report of a run the lead passed through answers the owner, as the lead's own reply would.
   return <LiveBox item={item} mine={item.mine && end.failed} answer={!!item.handback && item.dispatch?.toOwner === true}><RunEntry {...props} end={end} /></LiveBox>;
@@ -254,7 +261,7 @@ function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSig
 // A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended, or the
 // conversation's note of the change when it was stopped midway. The lead's
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
-function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSignal }: { item: RunItem; end: ReturnType<typeof useRunEnd>; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
+function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSignal }: { end: ReturnType<typeof useRunEnd> } & RunProps) {
   const team = useTeam(projectId, terminalId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
@@ -280,22 +287,32 @@ function researcherState({ question, dispatch, handback }: RunItem, end: ReturnT
   if (dispatch?.state === 'running') return wait ? resourceWords(wait, t) : t('正在处理');
   if (end.failed) return [t('失败'), end.why && failureText(end.why)].filter(Boolean).join(' · ');
   if (handback && handback.block.needsDecision > 0) return t('待{lead}决定', { lead: leadOf(team) });
-  return end.open ? openStepWord(t) : t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
+  return end.open || handback?.block.needsApproval ? openStepWord(t) : t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
 }
 
-// One researcher of a discussion: its name, model and state in one line. Its answer unfolds under it; with none yet, the line opens its member window.
-function Researcher({ item, team, projectId, onError, paused, pauseSignal }: { item: RunItem; team: Team; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
-  const held = usePaused(paused, pauseSignal), running = item.dispatch?.state === 'running', wait = useRunWait(item.runId, running && !held), end = useRunEnd(projectId, item);
+// One researcher of a discussion: its name, model and state in one line. Its answer unfolds under it; with none yet, and for a lone member, the line opens
+// its member window.
+function Researcher({ item, team, lone, projectId, onError, paused, pauseSignal }: { item: RunItem; team: Team; lone?: boolean } & Omit<RunProps, 'terminalId'>) {
+  const held = usePaused(paused, pauseSignal), running = item.dispatch?.state === 'running', wait = useRunWait(item.runId, running && !held), end = useRunEnd(projectId, item, true);
   const atWork = running && !wait, now = useNow(Date.now, atWork && !held), [open, setOpen] = useState(false), id = useId();
   const name = nameOf(team, item.seat, item.speaker), model = verified(item.speaker), state = item.dispatch?.state ?? 'done', bad = end.failed;
   const line = <><i className={`room-run-dot is-${running && wait ? 'held' : bad ? 'failed' : state}`} aria-hidden="true" /><b>{name}</b>
     {model && <span className="room-discuss-model">{modelName(model)}</span>}<span className="room-discuss-state">{researcherState(item, end, wait, team)}</span>
     {atWork && <time className="room-run-clock">{elapsedClock(now - item.dispatch!.startedAt)}</time>}</>;
-  if (!item.handback) return <li><button type="button" className="room-run-line" title={t(inProgress(item) ? '查看进度' : '查看过程')} onClick={openMember(projectId, item)}>{line}</button></li>;
+  if (lone || !item.handback) return <li>
+    <button type="button" className="room-run-line" title={t(inProgress(item) ? '查看进度' : '查看过程')} onClick={openMember(projectId, item)}>{line}</button></li>;
   return <li><button type="button" className="room-run-line" aria-expanded={open} aria-controls={open ? id : undefined} title={t(open ? '收起回答' : '展开回答')} onClick={() => setOpen(!open)}>
     {line}<CaretRight className="room-discuss-caret" size={12} aria-hidden="true" /></button>
     {open && <div className="room-discuss-answer" id={id}>{bad ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
       : <RoomReport item={item} name={name} {...reportTo(item, team)} to={null} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />}</div>}</li>;
+}
+
+// A member the Researcher started alone: the line of a discussion's researcher, by itself.
+function LoneMember({ item, projectId, terminalId, onError, ...pause }: RunProps) {
+  const team = useTeam(projectId, terminalId);
+  return <div className="room-wake-row room-discuss is-lone"><span className="room-wake-mark" aria-hidden="true"><Robot size={14} /></span>
+    <div className="room-discuss-body"><ul><Researcher item={item} team={team} lone projectId={projectId} onError={onError} {...pause} /></ul></div>
+  </div>;
 }
 
 // Several researchers on one question: one quiet group with a line for each.

@@ -1,4 +1,4 @@
-// A sent message ↑ brought back and sent while a member's mark is still checked: the unsent draft under it stays whole until the message really goes.
+// A sent message ↑ brought back and sent while a member's mark is still checked: the unsent draft under it stays whole, also once the message went or was changed.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
@@ -6,26 +6,30 @@ const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const drafts = require('../src/features/native-session/draft-handoff.ts');
 const model = require('../src/features/native-session/native-model.ts');
 const { anotherConversation } = require('../src/shared/room-types.ts');
+const mentions = require('../src/features/reading/room-mentions.ts');
+const { withFiles } = require('../src/shared/message-files.ts');
 
 const none = () => null, settle = async () => { for (let round = 0; round < 40; round++) await Promise.resolve(); };
 const REAL = /^\.{1,2}\/(?!.*\.(?:json|css)$)/, words = { t: text => text, currentLanguage: () => 'zh' }, icons = { '@phosphor-icons/react': new Proxy({}, { get: () => none }) };
-const LEAD = { seat: 'orchestrator', name: '总指挥' }, PICTURE = 'data:image/png;base64,AAAA';
+const LEAD = { seat: 'orchestrator', name: '总指挥', running: [] }, QA = { seat: 'qa', name: '测试', running: [] }, TEAM = [LEAD, QA], PICTURE = 'data:image/png;base64,AAAA';
 
 // bridge: what main answers to a command run from the box, with the real command actions; none, and the view has no commands.
-function sessionView(t, terminalId, { room, useVoice = none, bridge, older = 'sent before' } = {}) {
+function sessionView(t, terminalId, { room, useVoice = none, bridge, older = 'sent before', goneFiles } = {}) {
   const sends = [], view = { sends };
   const commands = { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) };
   const node = { value: '', selectionStart: 0, selectionEnd: 0, focus() {}, setSelectionRange(start, end) { node.selectionStart = start; node.selectionEnd = end; } };
-  const parts = { turnOpen: () => false, latestResult: none, blocks: entries => entries, commandList: none, composerAria: () => ({}), leadMarked: (names, text) => text, missedWords: none,
+  const parts = { ...mentions, MentionTargets: function MentionTargets() {}, turnOpen: () => false,
+    latestResult: none, blocks: entries => entries, commandList: none, composerAria: () => ({}), leadMarked: (names, text) => text, missedWords: none,
     withQuote: (quote, text) => text, splitQuote: rest => ({ quote: null, rest }), opensRound: () => false, useVisibleTail: () => ({ earlier: 0, hasEarlier: false }),
     useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }) };
   const send = async (...args) => { sends.push([args[3], args[4]?.length ?? 0]); return { ok: true, value: {} }; };
   stubGlobals(t, { document: { activeElement: null, getElementById: none, documentElement: { dataset: {}, lang: '' }, addEventListener() {} },
-    window: Object.assign(new EventTarget(), { agentrix: { room, nativeSession: { send, ...bridge }, findFiles: async () => ({ ok: true, value: [] }) } }) }, () => harness.dispose());
+    window: Object.assign(new EventTarget(), { agentrix: { room, nativeSession: { send, goneFiles, ...bridge }, findFiles: async () => ({ ok: true, value: [] }) } }) }, () => harness.dispose());
   const real = rendererLoader({ ...icons, './i18n': words, './feed-parts': parts }, REAL), own = name => real(`src/features/native-session/${name}.ts`);
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', { ...icons, './i18n': words, 'react-dom': { flushSync: run => { run(); view.draw(); } },
     './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] }, './action-text': { actionText: none }, './feed-parts': parts,
-    './ConversationFeed': { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [] }) },
+    './ConversationFeed': { ConversationDecorations: { Provider() {} }, ConversationFeed() {},
+      latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', lead: '总指挥', members: ['总指挥', '测试'] }) },
     './voice-input': { dictateInto: () => none, useVoice, voiceBoxChanged() {} }, './VoiceButton': {}, './VoiceUndoBar': {}, './NativeRequestCard': {},
     './TaskLine': { TaskLine: ({ children }) => children }, './NewConversationAsk': {}, './NativePanel': {}, './NativeToast': {},
     './NativeCutOff': {}, './native-billing-link.ts': {}, './useNativeCommands.ts': { useNativeCommands: () => [] }, './mention-tokens': real('src/features/reading/mention-tokens.ts'),
@@ -49,26 +53,30 @@ function sessionView(t, terminalId, { room, useVoice = none, bridge, older = 'se
   view.key = (key, after, held = {}) => view.box.onKeyDown({ key, nativeEvent: {}, currentTarget: node, timeStamp: clock += after, preventDefault() {}, ...held });
   view.press = (key, caret = node.selectionStart, after = 1000) => { node.setSelectionRange(caret, caret); view.key(key, after); view.draw(); };
   view.click = after => { view.all.find(({ props }) => props?.['aria-label'] === '发送').props.onClick({ timeStamp: clock += after }); view.draw(); };
-  view.draft = () => { const { text, images } = drafts.draftsOf(terminalId).box; return [text, images.length]; };
+  const brief = ({ text, images }) => [text, images.length];
+  view.draft = () => brief(drafts.draftsOf(terminalId).box); view.unsent = () => drafts.draftsOf(terminalId).unsent.map(brief);
   view.draw();
   return view;
 }
 
-// A draft with a picture and a mark main has not answered for, the older message over it and sent with Enter: answer is what main says of the team then.
-async function waiting(t, id) {
-  const reads = [], members = () => new Promise(resolve => reads.push(resolve)), view = sessionView(t, id, { room: { send: none, members } });
-  view.type('@'); reads.shift()({ ok: true, value: [LEAD] }); await settle();
+// A draft with a picture and a mark main has not answered for, the older message to the lead and a member over it and sent with Enter: answer is what main says of
+// the team then.
+async function waiting(t, id, files = []) {
+  const reads = [], members = () => new Promise(resolve => reads.push(resolve)), gone = Promise.withResolvers();
+  const room = { members, send: async (_project, _terminal, { messageId }) => ({ ok: true, value: { messageId, deliveries: [] } }) };
+  const view = Object.assign(sessionView(t, id, { room, older: withFiles('@总指挥 @测试 sent before', files), goneFiles: () => gone.promise }), { gone });
+  view.type('@'); reads.shift()({ ok: true, value: TEAM }); await settle();
   drafts.writeBox(id, { text: 'my draft', images: [PICTURE] }); view.draw();
   window.dispatchEvent(new CustomEvent('agentrix:room-mention', { detail: { projectId: 'p1', seat: LEAD.seat, action: 'add' } })); await settle(); view.draw();
   view.press('ArrowUp', 0); view.press('Enter'); await settle();
   assert.deepEqual([view.sends, view.draw(), view.draft()], [[], 'sent before', ['my draft', 1]], 'it waits, over the draft');
-  view.answer = async (result = { ok: true, value: [LEAD] }) => { reads.shift()(result); await settle(); view.draw(); };
+  view.answer = async (result = { ok: true, value: TEAM }) => { reads.pop()(result); await settle(); view.draw(); };
   view.answerNewest = async (value = [LEAD]) => { reads.pop()({ ok: true, value }); await settle(); view.draw(); };
   return view;
 }
 
 test('a check that refuses the member or fails sends nothing, and ↓ brings the draft back whole', async t => {
-  for (const [id, result] of [['walk-refused', { ok: true, value: [] }], ['walk-failed', { ok: false, error: 'offline' }]]) {
+  for (const [id, result] of [['walk-refused', { ok: true, value: [LEAD] }], ['walk-failed', { ok: false, error: 'offline' }]]) {
     const view = await waiting(t, id);
     await view.answer(result);
     assert.deepEqual([view.sends, view.draw(), view.draft()], [[], 'sent before', ['my draft', 1]], id);
@@ -91,15 +99,35 @@ test('typing during the wait cancels the sending, also when the words are the sa
   const view = await waiting(t, 'walk-typed');
   view.type('sent before!'); view.type('sent before');
   await view.answer();
-  assert.deepEqual([view.sends, view.draft()], [[], ['sent before', 1]]);
+  assert.deepEqual([view.sends, view.draft(), view.unsent()], [[], ['sent before', 0], [['my draft', 1]]], 'it is the draft now, and the former one waits whole');
   view.press('Enter'); await settle();
-  assert.deepEqual(view.sends, [['sent before', 1]], 'the next Enter sends it');
+  assert.deepEqual([view.sends, view.unsent()], [[['sent before', 0]], [['my draft', 1]]], 'the next Enter sends it alone');
 });
 
-test('a message main bears out goes once, as it was shown, however often Enter was pressed', async t => {
+test('a message main bears out goes once, with its own parts alone, however often Enter was pressed, and the draft is in the box again', async t => {
   const view = await waiting(t, 'walk-sent');
-  view.press('Enter'); await view.answer(); view.press('Enter'); await settle();
-  assert.deepEqual([view.sends, view.draw(), view.draft()], [[['sent before', 1]], '', ['', 0]]);
+  view.press('Enter'); await view.answer(); view.press('Enter', 0, 200); await settle();
+  assert.deepEqual([view.sends, view.draw(), view.draft(), view.unsent()], [[['sent before', 0]], 'my draft', ['my draft', 1], []]);
+});
+
+test('the second Enter of a double press on the older message never sends the draft that is in the box again; a later one does', async t => {
+  const id = 'walk-double', view = sessionView(t, id);
+  drafts.writeBox(id, { text: 'my draft', images: [PICTURE] }); view.draw();
+  view.press('ArrowUp', 0); view.press('Enter'); view.press('Enter', 0, 200); await settle();
+  assert.deepEqual([view.sends, view.draft()], [[['sent before', 0]], ['my draft', 1]]);
+  for (const after of [120, 400, 400]) { view.press('Enter', 0, after); await settle(); }
+  assert.deepEqual([view.sends.length, view.draft()], [1, ['my draft', 1]], 'nor any further press of the same row');
+  view.press('ArrowUp', 0, 100); view.press('Enter', 0, 100); await settle(); assert.equal(view.sends.length, 2, 'another message ↑ brought is no second press');
+  view.press('Enter', 0, 501); await settle(); assert.deepEqual([view.sends.at(-1), view.draft()], [['my draft', 1], ['', 0]]);
+});
+
+test('a file of it found gone during the wait cancels the sending: the owner sees first what is left', async t => {
+  const view = await waiting(t, 'walk-gone', [{ name: 'a.txt', size: 1, path: '/a.txt' }]);
+  view.gone.resolve({ ok: true, value: ['/a.txt'] }); await settle(); view.draw();
+  await view.answer();
+  assert.deepEqual([view.sends, view.draw(), view.draft()], [[], 'sent before', ['my draft', 1]]);
+  view.press('Enter'); await settle();
+  assert.deepEqual([view.sends, view.draw()], [[['sent before', 0]], 'my draft']);
 });
 
 test('a box follows only whether it is the one being dictated into', t => {
@@ -158,13 +186,17 @@ test('a command ↑ brought runs over the unsent draft and leaves it whole, also
   }
 });
 
-test("taking the lead's only mark off during the wait cancels the sending", async t => {
-  for (const value of [[LEAD], []]) {
+test('taking a mark off the older message during the wait cancels the sending and makes it the draft; one of the draft under it has no part in it', async t => {
+  for (const value of [TEAM, [LEAD]]) {
     const id = `walk-unmarked-${value.length}`, view = await waiting(t, id);
-    drafts.writeBox(id, { targets: [] }); view.draw();
+    view.all.find(({ type }) => type?.name === 'MentionTargets').props.onRemove('qa'); view.draw();
     await view.answer({ ok: true, value });
-    assert.deepEqual([view.sends, view.draft()], [[], ['my draft', 1]], id);
+    assert.deepEqual([view.sends, view.draft(), view.unsent()], [[], ['sent before', 0], [['my draft', 1]]], id);
   }
+  const id = 'walk-unmarked-draft', view = await waiting(t, id);
+  drafts.writeBox(id, { targets: [] }); view.draw();
+  await view.answer();
+  assert.deepEqual([view.sends, view.draft()], [[['sent before', 0]], ['my draft', 1]]);
 });
 
 test('a check that never answers is settled by a newer read of the team', async t => {

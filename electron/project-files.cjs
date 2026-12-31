@@ -238,10 +238,49 @@ function splitsText(data, offset, encoding, keepCRLF = false) {
   return (keepCRLF && left === 13 && right === 10) || (left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff);
 }
 
-// Whether the file still is the one a read or save answered with this revision for, told from its size and times alone.
+// What the versions last read or written here hold, by their revision, to tell a file whose times alone changed. A longer one than a save takes is not kept.
+const loaded = new Map(), LOADED_LIMIT = 500;
+function remember(revision, digest) {
+  if (!digest) return;
+  loaded.delete(revision); loaded.set(revision, digest);
+  if (loaded.size > LOADED_LIMIT) loaded.delete(loaded.keys().next().value);
+}
+
+async function digestOf(handle, size) {
+  if (size > LOCKED_BYTES) return null;
+  const bytes = Buffer.alloc(size);
+  for (let at = 0; at < size;) {
+    const { bytesRead } = await handle.read(bytes, at, size - at, at);
+    if (!bytesRead) return null;
+    at += bytesRead;
+  }
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+// The revision given, or the one the file has now where it still holds what that version held.
+async function currentRevision(file, revision) {
+  const [version] = revision.split('#'), held = loaded.get(version);
+  if (!held) return revision;
+  const handle = await fs.open(file, 'r');
+  try {
+    const stat = await handle.stat(), now = fileRevision(stat);
+    if (now === version || !stat.isFile() || stat.size !== Number(version.split(':')[2])) return revision;
+    if (!loaded.has(now)) {
+      const digest = await digestOf(handle, stat.size);
+      if (fileRevision(await handle.stat()) !== now) return revision;
+      remember(now, digest);
+    }
+    return loaded.get(now) === held ? now + revision.slice(version.length) : revision;
+  } finally { await handle.close(); }
+}
+
+// Whether the file still is the one a read or save answered with this revision for: by its size and times, and by its content where only the times differ.
 async function projectFileState(project, relativePath, revision) {
-  const stat = await fs.stat(await resolveProjectPath(project, relativePath));
-  return !stat.isFile() ? 'missing' : fileRevision(stat) === revision.split('#')[0] ? 'same' : 'changed';
+  const file = await resolveProjectPath(project, relativePath), stat = await fs.stat(file);
+  if (!stat.isFile()) return 'missing';
+  const version = fileRevision(stat);
+  if (version === revision.split('#')[0]) return 'same';
+  return (await currentRevision(file, revision)).split('#')[0] === version ? 'same' : 'changed';
 }
 
 // What a file is shown as, by its name and first bytes: a kind without text, or the encoding its text is in.
@@ -306,7 +345,9 @@ async function readProjectFile(project, relativePath, request = 0) {
       if (!chunk.bytesRead) break;
       bytesRead += chunk.bytesRead;
     }
+    const digest = await digestOf(handle, stat.size);
     if (fileRevision(await handle.stat()) !== base.revision) throw new Error(CHANGED);
+    remember(base.revision, digest);
     const part = textPart(base, shown, buffer.subarray(0, bytesRead), readStart, request);
     return part.page && !await canWrite(resolved) ? { ...part, readOnly: true } : part;
   } finally { await handle.close(); }
@@ -527,6 +568,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
   checkEditSize(Buffer.byteLength(content, 'utf8'));
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
   checkPageNumber(pageIndex);
+  revision = await currentRevision(await resolveProjectPath(project, relativePath), revision);
   const locked = await lockedRange(project, relativePath, revision);
   // Older callers sent only a file revision for a fixed page.
   const preview = locked || await readProjectFile(project, relativePath, pageIndex);
@@ -552,19 +594,20 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
     // The BOM of the file as written: text saved at the start of the file can add or remove one.
     bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
     ({ temporary, destination } = await openBeside(resolved, stat, stat.size - (byteEnd - byteStart) + bytes.length));
+    const digest = createHash('sha256'), write = async part => { await destination.writeFile(part); digest.update(part); };
     const copyRange = async (start, end) => {
       const buffer = Buffer.alloc(65536);
       for (let offset = start; offset < end;) {
         const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
         if (!bytesRead) throw changed();
-        await destination.writeFile(buffer.subarray(0, bytesRead)); offset += bytesRead;
+        await write(buffer.subarray(0, bytesRead)); offset += bytesRead;
       }
     };
     await copyRange(0, byteStart);
-    await destination.writeFile(bytes);
+    await write(bytes);
     await copyRange(byteEnd, stat.size);
     await keepAccessRights(destination, stat); await destination.sync();
-    written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length };
+    written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length, digest: digest.digest('hex') };
     await destination.close(); destination = null;
     await source.close(); source = null;
     await putInPlace(temporary, resolved, expected, keepAccess);
@@ -576,6 +619,7 @@ async function saveRange(project, relativePath, pageIndex, revision, content, ke
   // Another program replaced the file right after this save: it is read again, without a written range to keep.
   if (after.ino !== written.stat.ino || after.size !== written.stat.size || after.mtimeMs !== written.stat.mtimeMs) return readProjectFile(project, relativePath, { byteStart });
   const current = fileRevision(after);
+  if (after.size <= LOCKED_BYTES) remember(current, written.digest);
   return { path: relativePath, name: path.basename(relativePath), size: after.size, modifiedAt: after.mtimeMs,
     revision: rangeRevision(current, byteStart, written.byteEnd, crlf), kind: preview.kind, content: normalized,
     page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };

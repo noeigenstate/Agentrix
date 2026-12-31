@@ -47,6 +47,39 @@ async function isGone(file) {
 }
 const goneInTime = file => Promise.race([isGone(file), new Promise(done => { setTimeout(done, LOOK_MS, false).unref(); })]);
 
+// Which of the files of a message the owner brings back into the box are gone. Only of a file that a message of the owner's in the terminal's conversation has in its
+// note is anything said: of any other path the answer names nothing, whether it is there or not. The note is looked for wherever it stands, as main's own words may
+// follow it. A folder is none of them (filesNamed), nor is a file of an SSH project, whose paths are the server's.
+const MOST_ASKED = 10, PAGE = 100, MOST_PAGES = 5;
+function createGoneFiles(host) {
+  const names = (text, file) => typeof text === 'string' && text.includes(NOTE) && text.includes(`"path":${JSON.stringify(file)}}`, text.indexOf(NOTE));
+  const wordsIn = events => events.flatMap(({ type, payload }) => type === 'item.upsert' && payload.kind === 'user-message' && !payload.content?.internal ? [payload.content?.text] : []);
+  async function inRoom(project, terminalId) {
+    const { entries = [] } = await host.roomHost?.entries(project.id, terminalId) ?? {};
+    return entries.flatMap(({ speaker, blocks }) => speaker.kind === 'owner' ? blocks.flatMap(({ kind, text }) => kind === 'text' ? [text] : []) : []);
+  }
+  // The conversation is read back from its newest page, as far as it takes to find each path.
+  async function attachedOf(project, terminalId, paths) {
+    const { nativeSessions } = host, found = new Set(), hear = texts => { for (const file of paths) if (texts.some(text => names(text, file))) found.add(file); };
+    hear(await inRoom(project, terminalId).catch(() => []));
+    let page = nativeSessions?.snapshot(terminalId);
+    const session = page?.runtimeSessionId;
+    for (let pages = 0; page; pages++) {
+      hear(wordsIn(page.events));
+      if (found.size === paths.length || !page.hasEarlier || pages === MOST_PAGES) break;
+      page = await nativeSessions.historyPage(terminalId, session, { cursor: page.historyCursor, limit: PAGE }).catch(() => null);
+    }
+    return paths.filter(file => found.has(file));
+  }
+  return async (terminalId, paths) => {
+    const project = host.findProject(terminalId);
+    if (!Array.isArray(paths) || paths.length > MOST_ASKED || !paths.every(file => typeof file === 'string')) throw new Error(UNREADABLE);
+    if (project.kind === 'ssh') return [];
+    const attached = await attachedOf(project, terminalId, [...new Set(paths)]), gone = await Promise.all(attached.map(goneInTime));
+    return attached.filter((_, at) => gone[at]);
+  };
+}
+
 async function upload(remote, { name, size, read }, { signal, progress }) {
   const ask = (op, data, limits) => remote.request(op, data, { timeoutMessage: '文件上传超时，请重试。', ...limits });
   // A cancel does not cut this one short: its answer holds the id the half file is cleared away by.
@@ -187,4 +220,4 @@ function createAttachedFiles({ profile, findProject, remoteFor, waiting = () => 
   };
 }
 
-module.exports = { createAttachedFiles, safeName };
+module.exports = { createAttachedFiles, createGoneFiles, safeName };

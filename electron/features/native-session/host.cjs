@@ -2423,6 +2423,16 @@ function createLetterFeed(deps, receivers) {
   };
 }
 
+const SAID = new Set(['turn.started', 'turn.completed', 'context.compacted', 'item.dropped']);
+// Whether nothing was ever said in a pane's open conversation; a letter shown in its feed is nothing said. Unsure counts as said.
+function isBlankConversation(deps, id) {
+  const spec = deps.sessions.get(id)?.nativeSpec, feed = deps.nativeSessions.snapshot(id);
+  // Claude Code opens a saved conversation without replaying it: the number it was opened by tells. The others number a new one too.
+  const reopened = !!spec?.providerSessionId && !deps.adapterOf(spec.agent)?.nativePolicy?.newConversationIdentity;
+  return !!feed && !reopened && !feed.hasEarlier && !feed.events.some(({ type, payload }) => SAID.has(type)
+    || type === 'item.upsert' && payload.kind !== 'letter' && payload.content?.unsent !== true);
+}
+
 // The two conversations of a split lead (shared/positions.mjs): the letters between them (letters.cjs), and their stop, renewal and start.
 // Nothing here runs for one lead, but what a join left to deliver.
 const LOOK_AGAIN_MS = 1000;
@@ -2459,7 +2469,8 @@ function createPositions(deps, delivery, cutOffs) {
     show(project, letters.map(letter => ({ ...letter, state: 'delivered' })));
   }
 
-  // The new instructions and tools of a pane, taken by opening its conversation again, and told as a mode switch is. False while it cannot.
+  // The new instructions and tools of a pane, taken by opening its conversation again. One in which something was said
+  // is told of them, as of a mode switch. False while it cannot.
   async function renewed(project, id) {
     if (!renewals.has(id)) return true;
     const now = rest(id);
@@ -2467,7 +2478,11 @@ function createPositions(deps, delivery, cutOffs) {
     renewals.delete(id);
     // With no conversation there, the next start brings them.
     if (!now) return true;
+    const isBlank = isBlankConversation(deps, id);
     if (!await deps.nativeSessions.renew(id)) { renewals.add(id); return false; }
+    // It has the new instructions from its start, and no earlier ones to take back: a note would only begin a turn nobody asked for.
+    // The one a mode switch in the same save keeps for its first message says no more, and goes.
+    if (isBlank) { deps.forgetModeNote?.(id); return true; }
     const s = deps.sessions.get(id), info = positionSeat(deps, id, project).seats();
     if (stopOf(id) || !info?.conductor || !s?.nativeRuntimeSessionId) return true;
     const text = deps.routing.modeNote(project, s.nativeSpec?.skillSessionId || s.sessionId, s.agent, false, s.nativeSpec, info);

@@ -359,7 +359,7 @@ test('Antigravity sends role tools and notes in ACP shapes', () => {
 test('Antigravity enables native owner and role capabilities and takes all model choices from ACP', () => {
   const { manifest } = adapterOf('agy');
   assert.partialDeepStrictEqual(manifest, {
-    label: 'Antigravity', shortLabel: 'agy', models: { fallback: null, fastDefault: false, aliases: [] },
+    label: 'Antigravity', shortLabel: 'Antigravity', models: { fallback: null, fastDefault: false, aliases: [] },
   });
   assert.equal(manifest.install.npm, undefined);
   assert.ok(manifest.install.page.startsWith('https://antigravity.google/'));

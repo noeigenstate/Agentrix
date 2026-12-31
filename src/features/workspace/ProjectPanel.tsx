@@ -1,4 +1,4 @@
-import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, startTransition, useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree,
   ClockCounterClockwise } from '@phosphor-icons/react';
@@ -10,6 +10,7 @@ import { leadInUse, terminalInUse, visibleTerminals } from '../terminal/terminal
 import { setActiveTerminal, showPosition, useActiveTerminal } from '../terminal/active-terminal';
 import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
+import { followColumn, teamColumn } from '../agents/team-column.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { toggleDictation, useVoice } from '../voice/voice-input';
@@ -149,6 +150,48 @@ export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
   items[(target + items.length) % items.length]?.focus();
 }
 
+// What stands open over the page and takes an Esc or a click before the column under it.
+const LAYERS = 'dialog:modal, [aria-modal="true"]:not(dialog), [role="menu"], [role="listbox"], .tour-layer';
+const layerOpen = () => [...document.querySelectorAll(LAYERS)].some(node => node.checkVisibility());
+const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
+
+// The right column over the conversation goes with an Esc or a click outside it, and its button gets the focus (ColumnPlace.close). Heard before the page:
+// the Esc would also stop the reply of the conversation under it. An Esc inside the column is its own (ActivityPane), one in the list of questions the list's.
+export function ColumnDismiss({ projectId }: { projectId: string }) {
+  const covers = () => teamColumn()?.projectId === projectId && !!teamColumn()?.over, over = useSyncExternalStore(followColumn, covers, covers);
+  useEffect(() => {
+    if (!over) return;
+    let outside = false;
+    const keyed = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || layerOpen()
+        || (event.target as Element).closest('.activity-pane, dialog, .owner-questions')) return;
+      event.preventDefault(); event.stopPropagation();
+      teamColumn()?.close();
+    };
+    // Judged as it goes down: by the click, a menu it closed is gone.
+    const pressed = (event: PointerEvent) => {
+      outside = event.button === 0 && !(event.target as Element).closest('.activity-pane, .activity-toggle, .panel-menu-anchor') && !layerOpen();
+    };
+    const clicked = () => {
+      if (!outside) return;
+      outside = false;
+      const active = document.activeElement as HTMLElement | null;
+      teamColumn()?.close();
+      // The owner goes on typing in a field clicked: on the button those words would be lost.
+      if (active?.matches(TEXT_FIELD) && !active.closest('.activity-pane')) active.focus({ preventScroll: true });
+    };
+    document.addEventListener('keydown', keyed, true);
+    document.addEventListener('pointerdown', pressed, true);
+    document.addEventListener('click', clicked, true);
+    return () => {
+      document.removeEventListener('keydown', keyed, true);
+      document.removeEventListener('pointerdown', pressed, true);
+      document.removeEventListener('click', clicked, true);
+    };
+  }, [over]);
+  return null;
+}
+
 // Built after the click that expands the card, in a render of its own: with it, the flight's first frame waited for the whole pane. The card keeps its column free.
 export function ActivityPaneLater(props: ComponentProps<typeof ActivityPane>) {
   const [built, setBuilt] = useState(false);
@@ -204,6 +247,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const reconnect = project.kind === 'ssh' && t('重新连接 SSH');
   // A narrow window hides the pane in CSS; only its title-bar toggle hides these actions.
   const showHeaderActions = !focused || activityOpen;
+  // With two positions the menu stays without the right column; CSS shows it only where that column folds (workspace.css).
+  const showMenu = showHeaderActions || !!positionPanes(project);
   const hasTerminal = !!first?.sessionId;
   const stopped = first?.status === 'stopped' || first?.status === 'exited';
   const addTerminal = async () => {
@@ -215,6 +260,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const pressing = pressingPosition(project), working = pressing?.state !== 'unread' && project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
   const state = pressing?.badge ?? projectState(project), byMembers = state.items.length > 0;
+  // 尚未启动 is said of the session, so the time of a round before it is left out: the two read as one moment.
+  const unstarted = state.kind === 'idle' && project.status === 'stopped';
   // The fresh-completion mark lasts its first nine seconds; the card drops it on time without waiting for another render.
   const [, settle] = useState(0);
   useEffect(() => {
@@ -246,11 +293,11 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   };
   useEffect(() => {
     if (!menuOpen) return;
-    if (!showHeaderActions) { setMenuOpen(false); return; }
+    if (!showMenu) { setMenuOpen(false); return; }
     const dismiss = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) setMenuOpen(false); };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
-  }, [menuOpen, showHeaderActions]);
+  }, [menuOpen, showMenu]);
   // A shortcut can open or leave the project under its menu, which would wait there, placed for the card's old size.
   useEffect(() => setMenuOpen(false), [focused, hidden]);
   // The chosen row goes with the menu, so the menu's button takes the focus first; a dialog the row opens gives it back there.
@@ -277,7 +324,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
-    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''} ${reading ? 'has-reading' : ''} ${menuOpen && showHeaderActions ? 'has-menu' : ''}`}
+    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''} ${reading ? 'has-reading' : ''} ${menuOpen && showMenu ? 'has-menu' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
     tabIndex={-1}
     style={{ display: hidden ? 'none' : undefined }}
@@ -294,7 +341,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         {project.branch && <small><GitBranch size={12} />{project.branch}</small>}
         {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={12} />{project.ssh?.host}</small>}
       </button>
-      {!working && !byMembers && !state.wait && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
+      {!working && !byMembers && !state.wait && !unstarted && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {showHeaderActions && (pressing
         ? <PositionBadge project={project} pressing={pressing} className={badgeClass} status={status} focused={focused} onFocus={onFocus}>{badge}</PositionBadge>
         : decision
@@ -307,7 +354,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
       {focused && currentTerminal && !positionPanes(project) && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
         onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
-      {showHeaderActions && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
+      {showMenu && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
         <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
         {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
@@ -327,6 +374,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         </div>}
       </div>}
     </header>
+    {focused && positionPanes(project) && <ColumnDismiss projectId={project.id} />}
     {imageHost && createPortal(<ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />, imageHost)}
     <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}

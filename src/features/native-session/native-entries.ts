@@ -238,6 +238,8 @@ function letterEntry(item: NativeItem, at: number): MessageEntry | null {
     title, text, task: no(letter.task), status: letter.status ?? null, at: no(letter.at) } };
 }
 
+// How many pictures the record left out of an item, where it says so.
+const lostIn = ({ content: { missingImages } }: NativeItem) => typeof missingImages === 'number' && missingImages > 0 ? { missingImages } : {};
 function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'language' | 'entry'>): MessageEntry | null {
   const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
   if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
@@ -245,7 +247,7 @@ function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'l
     // Where the record left pictures out, the ones this window still holds are all of them.
     const text = userText(item), mine = own?.images?.length ? own.images : undefined, partial = item.content.imagesOmitted === true;
     const pictures = partial ? mine ?? picturesOf(item) : picturesOf(item) ?? mine, omitted = partial && !mine, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
-    return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true } : {}),
+    return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true, ...lostIn(item) } : {}),
       ...(joined ? { joined: true as const } : {}) } : null;
   }
   if (item.kind === 'agent-message' || item.kind === 'plan') {
@@ -315,8 +317,8 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
     if (item.content.discarded !== true && held(model, item)) {
       (refused(model, item) ? lost : queued).add(id);
       // An older record says only that some are gone.
-      const { imagesOmitted, missingImages } = item.content;
-      if (lost.has(id) && imagesOmitted === true) missing.set(id, typeof missingImages === 'number' && missingImages > 0 ? missingImages : 1);
+      const { imagesOmitted } = item.content;
+      if (lost.has(id) && imagesOmitted === true) missing.set(id, lostIn(item).missingImages ?? 1);
       add(id, { text: userText(item), at: item.at ?? 0, sending: false, images: picturesOf(item) });
     }
   }
@@ -356,7 +358,7 @@ export function requestImages(entries: readonly ConversationEntry[]): string[] {
 export const runningStep = (entries: readonly ConversationEntry[]) => entries.filter(entry => entry.tool && !entry.tool.done).at(-1)?.tool ?? null;
 
 // What the owner has sent in this conversation, oldest first, for ↑ in the message box: the messages of the conversation (the history replayed after a
-// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote and the video it carried,
+// run-mode switch included), the "!" lines among them, and those not echoed yet, each without the quote, the video and the files it carried,
 // as the reading view keeps what was typed (a "> " line that names nobody is words they wrote). The last 50.
 export const SENT_KEPT = 50;
 // What the owner typed for an entry: a message, or the command of a "!" line (its card is the item shell:<id> main publishes), written with its "!" as it was typed.
@@ -367,25 +369,37 @@ export const sentTexts = (entries: readonly ConversationEntry[], pending: readon
 // The same with whom each went to (to: none for one to the lead that carries no mark), the marks apart from its words. seat, copy: the member's, and the run of
 // a copy the owner chose, where the window knows them; else the member goes by the name shown.
 export type SentTo = { name: string; lead?: true; seat?: string | null; copy?: { runId: string } };
-export type Sent = { at: number; text: string; to: readonly SentTo[] };
+// whole: the message as it went out, which its quote, pictures, video and files are taken from (asDraft); missing: how many of its pictures nobody holds in full any more.
+type Whole = { text: string; images?: readonly string[]; missing?: number };
+export type Sent = { at: number; text: string; to: readonly SentTo[]; whole: Whole };
 // lead, members: the names the marks are read by, as the bubbles read them; room: the messages that went to members alone (roomMessages), each in its place by time;
-// receipts: those of the members a message not in the conversation yet went to as well.
-type Marks = { lead?: string | null; members?: Parameters<typeof leadingMark>[2]; room?: readonly Sent[]; receipts?: ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>> };
+// receipts: those of the members a message not in the conversation yet went to as well; missing: as nativePending has it.
+type Marks = { lead?: string | null; members?: Parameters<typeof leadingMark>[2]; room?: readonly Sent[]; receipts?: ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>>;
+  missing?: ReadonlyMap<string, number> };
 const wordsAlone = (message: string) => { const { text } = splitNotes(message), { who, rest } = splitQuote(text); return (who ? rest : text).trim(); };
-function marksApart(at: number, text: string, { lead, members = [] }: Marks, copies?: readonly string[], notes: readonly DeliveryNote[] = []): Sent {
-  const words = wordsAlone(text);
-  if (!lead || !words.startsWith('@')) return { at, text: words, to: [] };
+// An older record says only that some of an entry's pictures are gone. Those of a step are its output.
+function wholeEntry(entry: MessageEntry & { missingImages?: number }): Whole {
+  const { role, internal: hidden, images, imagesOmitted, missingImages = 1 } = entry, text = said(entry);
+  return role === 'user' && !hidden ? wholeOf(text, images, imagesOmitted ? missingImages : undefined) : { text };
+}
+const wholeOf = (text: string, images?: readonly string[], missing?: number): Whole => ({ text, ...(images?.length && { images }), ...(missing && { missing }) });
+// One without words is still a message by its pictures or its files.
+const bringsBack = ({ text, whole }: Sent) => !!text || !!whole.images?.length || splitNotes(whole.text).files.length > 0;
+function marksApart(at: number, whole: Whole, { lead, members = [] }: Marks, copies?: readonly string[], notes: readonly DeliveryNote[] = []): Sent {
+  const words = wordsAlone(whole.text);
+  if (!lead || !words.startsWith('@')) return { at, text: words, to: [], whole };
   const known = notes.flatMap(({ seat, name, copy }) => seat ? [{ name: memberLabel({ seat, name }, t), sent: name, seat, copy }] : []);
   const { names, rest } = leadingMark(words, lead, [...members, ...known.map(({ name, sent }) => ({ sent, shown: name }))], copies);
-  return { at, text: rest, to: names.map((name, index) => index ? known.find(member => member.name === name) ?? { name } : { name, lead: true }) };
+  return { at, text: rest, whole, to: names.map((name, index) => index ? known.find(member => member.name === name) ?? { name } : { name, lead: true }) };
 }
 export function sentMessages(entries: readonly MessageEntry[], pending: readonly PendingPrompt[], marks: Marks = {}): Sent[] {
-  const sent = [...entries.map(entry => marksApart(entry.at, said(entry), marks, entry.to, entry.deliveries)), ...pending.map(({ id, at, text }) => {
-    const notes = marks.receipts?.get(id), shown = notes?.withLead?.shown?.(text);
-    return marksApart(at, shown?.text ?? text, marks, shown?.to, notes);
-  })];
+  const sent = [...entries.map(entry => marksApart(entry.at, wholeEntry(entry), marks, entry.to, entry.deliveries)),
+    ...pending.map(({ id, at, text, images }) => {
+      const notes = marks.receipts?.get(id), shown = notes?.withLead?.shown?.(text);
+      return marksApart(at, wholeOf(shown?.text ?? text, images, marks.missing?.get(id)), marks, shown?.to, notes);
+    })];
   for (const message of marks.room ?? []) { const next = sent.findIndex(({ at }) => at > message.at); sent.splice(next < 0 ? sent.length : next, 0, message); }
-  return sent.filter(({ text }) => text).slice(-SENT_KEPT);
+  return sent.filter(bringsBack).slice(-SENT_KEPT);
 }
 // The owner's messages to members alone among the room's items as the view was handed them: this window's own bubbles (RoomSentEntries) and those main recorded
 // (RoomLive.tsx); one drawn elsewhere, of which the room only says who refused it, has another key than its item.
@@ -394,9 +408,11 @@ export const roomMessages = (inserts: readonly FeedInsert[]): Sent[] => inserts.
   const { messages = [], item } = (node as RoomNode | null)?.props ?? {};
   if (item?.kind === 'say' && item.key === key && item.speaker.kind === 'owner') {
     const to = item.deliveries.length ? item.deliveries : item.to.map(seat => ({ seat, copy: undefined }));
-    return [{ at: item.at ?? 0, text: wordsAlone(item.text), to: to.map(({ seat, copy }) => ({ name: '', seat, copy })) }];
+    // The room keeps previews of a message's pictures at most, and none of those is what was sent.
+    return [{ at: item.at ?? 0, text: wordsAlone(item.text), whole: wholeOf(item.text, undefined, item.imageCount), to: to.map(({ seat, copy }) => ({ name: '', seat, copy })) }];
   }
-  return messages.map(({ at, text, to, seats, copies }) => ({ at, text: wordsAlone(text), to: to.map((name, index) => ({ name, seat: seats[index], copy: copies?.[index] })) }));
+  return messages.map(({ at, text, images, to, seats, copies }) => ({ at, text: wordsAlone(text), whole: wholeOf(text, images),
+    to: to.map((name, index) => ({ name, seat: seats[index], copy: copies?.[index] })) }));
 }).sort((a, b) => a.at - b.at);
 
 // Whom such a message goes to when it is sent again, by the team as it is now: a member the team has no more is named (gone) and gets no mark, and with nobody

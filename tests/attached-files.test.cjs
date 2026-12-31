@@ -250,3 +250,43 @@ test('above the box a picture that goes as a file stands among the pictures: cou
   assert.deepEqual([row().children, view.fileChips().files], [false, [pdf]]);
   assert.match(said(), /已附加 1 张图片/);
 });
+
+// The question which files of a message brought back are gone, over a conversation of two pages and a room.
+function goneAsk(t, { kind = 'local', texts = [], older = [], room = [] } = {}) {
+  const given = app(t, { kind }), pages = [], handlers = {};
+  const item = text => ({ type: 'item.upsert', payload: { kind: 'user-message', content: { text } } });
+  const nativeSessions = { snapshot: () => ({ runtimeSessionId: 'rs', events: texts.map(item), hasEarlier: older.length > 0, historyCursor: 'mem:9' }),
+    historyPage: async (...args) => { pages.push(args); return { events: older.map(item), hasEarlier: false, historyCursor: null }; } };
+  const entries = async () => ({ entries: room.map(([speaker, text]) => ({ speaker: { kind: speaker }, blocks: [{ kind: 'text', text }] })) });
+  const nothing = () => {}, known = { nativeSessions, roomHost: { entries }, findProject: id => { if (id !== 'p') throw new Error('项目不存在。'); return { id: 'project', kind }; },
+    createIpcAdapter: () => ({ handle: (channel, fn) => { handlers[channel] = fn; }, listen: nothing }), sessions: new Map(), store: { projects: [], settings: {} } };
+  const { registerApplicationIpc } = require('../electron/app/application-ipc.cjs');
+  registerApplicationIpc(new Proxy(known, { get: (host, key) =>
+    key in host ? host[key] : ['rooms', 'typedDrafts', 'registerMemoryIpc', 'waitStuckRole', 'process'].includes(key) ? undefined : nothing }));
+  return { ...given, pages, ask: (paths, id = 'p') => handlers['agent:goneFiles'](id, paths) };
+}
+const named = file => ({ name: path.basename(file), size: 1, path: file });
+
+test('main says which files of the conversation’s own messages are gone, on every page and in the room, and nothing of any other path', async t => {
+  const at = name => path.join(os.tmpdir(), `agx-gone-${process.pid}-${name}`), [a, b, c, other, reply] = ['a', 'b', 'c', 'other', 'reply'].map(at);
+  const noted = `${withFiles('late', [named(b)])}\n\n你不在场时的对话\n开发 对 测试：hi`;
+  const view = goneAsk(t, { texts: [`see ${other}`, noted], older: [withFiles('first', [named(a)])], room: [['owner', withFiles('', [named(c)])], ['agent', withFiles('', [named(reply)])]] });
+  assert.deepEqual(await view.ask([b]), [b]); assert.equal(view.pages.length, 0, 'found on the newest page');
+  assert.deepEqual(await view.ask([a, b, c, other, reply]), [a, b, c], 'a path only spoken of, or named by a member, is no attachment of the owner’s');
+  assert.deepEqual(view.pages[0].slice(0, 2), ['p', 'rs']);
+  fs.writeFileSync(a, 'x'); t.after(() => fs.rmSync(a, { force: true }));
+  assert.deepEqual(await view.ask([a]), []);
+  for (const paths of [undefined, 'a', [1], Array(11).fill(a)]) await assert.rejects(view.ask(paths), { message: '无法读取这个文件。' });
+  await assert.rejects(view.ask([a], 'elsewhere'), { message: '项目不存在。' });
+});
+
+test('of an SSH project, an offline folder or a folder itself nothing is said to be missing', async t => {
+  const gone = path.join(os.tmpdir(), `agx-gone-${process.pid}`), offline = path.join(gone, 'away', 'a.txt');
+  assert.deepEqual(await goneAsk(t, { kind: 'ssh', texts: [withFiles('', [named(gone)])] }).ask([gone]), []);
+  assert.deepEqual(await goneAsk(t, { texts: [withFiles('', [named(offline), { ...named(gone), size: null, folder: true }])] }).ask([offline, gone]), []);
+});
+
+test('the page asks main by the terminal and the paths', async t => {
+  const { bridge, calls } = app(t);
+  assert.equal((await bridge.nativeSession.goneFiles('p', ['a'])).ok, true); assert.deepEqual(calls, ['agent:goneFiles']);
+});

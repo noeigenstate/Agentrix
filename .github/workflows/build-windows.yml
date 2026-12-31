@@ -101,7 +101,7 @@ jobs:
       - name: Remove bundled Claude platform binaries
         run: node scripts/claude-sdk-pack.cjs --clean
       - name: Test remote files and recovery state
-        run: python3 -m unittest discover -s tests -p 'remote_worker_test.py' -v
+        run: python3 -m unittest discover -s tests -p 'remote_*_test.py' -v
       - name: Test real SSH and Linux PTY integration
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -671,7 +671,7 @@ jobs:
 
       - name: Test SSH descriptor-relative reads and symlink recovery
         run: >-
-          python3 -m unittest discover -s tests -p 'remote_worker_test.py' -v
+          python3 -m unittest discover -s tests -p 'remote_*_test.py' -v
           -k test_traversal_and_non_files_are_rejected
           -k test_deleting_remote_link_preserves_external_target
           -k test_generated_pictures_are_read_under_codex_home_and_copied_only_into_generated_images

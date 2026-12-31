@@ -229,7 +229,7 @@ function addStopNext(db, entries) {
 }
 
 function readRoomHandback(db, { runId }) {
-  const run = db.prepare(`SELECT task_id, answer_text, needs_decision_json, answer_source, findings_json, unverified_json
+  const run = db.prepare(`SELECT task_id, answer_text, needs_decision_json, needs_approval_json, answer_source, findings_json, unverified_json
     FROM runs WHERE id=?`).get(runId);
   if (!run) return { available: true };
   const files = db.prepare(`SELECT COUNT(DISTINCT file_path) AS count FROM change_files JOIN changes ON changes.id=change_files.change_id

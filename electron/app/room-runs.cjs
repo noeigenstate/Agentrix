@@ -127,11 +127,14 @@ async function reconcileRoster(runs, { readRun }) {
   }));
 }
 
+// A list as main's memory keeps it; null for none, or for words that hold none.
+function parsed(json) {
+  try { return JSON.parse(json ?? 'null'); } catch { return null; }
+}
+const rowsOf = json => { const rows = parsed(json); return Array.isArray(rows) ? rows : []; };
 // A handed-back list as the report's panels show it: its first entries as one-line words, each cut to a length a panel row holds.
 function listed(json, limit, length) {
-  let rows;
-  try { rows = JSON.parse(json ?? '[]'); } catch { rows = []; }
-  return (Array.isArray(rows) ? rows : []).map(row => typeof row === 'string' ? row : row?.text ?? row?.summary ?? row?.title ?? '')
+  return rowsOf(json).map(row => typeof row === 'string' ? row : row?.text ?? row?.summary ?? row?.title ?? '')
     .map(text => String(text).trim()).filter(Boolean).slice(0, limit).map(text => text.slice(0, length));
 }
 const CHECK_STATES = new Set(['pass', 'fail', 'skipped', 'error', 'running']);
@@ -180,8 +183,8 @@ function failureSummary(failure, event, { remote = false, agent } = {}) {
 // `remoteAnswer` is the role's words as an SSH run's end brought them: main's memory holds no record of a run on a server.
 function handback(result, event, remoteAnswer, failure, options) {
   const run = result?.run;
-  let decisions;
-  try { decisions = JSON.parse(run?.needs_decision_json ?? 'null'); } catch { decisions = null; }
+  const decisions = parsed(run?.needs_decision_json), approvals = rowsOf(run?.needs_approval_json);
+  const approvalText = [approvals[0]?.action, approvals[0]?.reason].filter(Boolean).join('\n').slice(0, 600);
   const count = status => result?.checks?.find(check => check.status === status)?.count ?? 0;
   const raw = run?.answer_text ?? (typeof remoteAnswer === 'string' ? remoteAnswer : '');
   const summary = raw.trim() ? raw : failureSummary(failure, event, options);
@@ -195,6 +198,7 @@ function handback(result, event, remoteAnswer, failure, options) {
     checks: { passed: event?.checks?.passed ?? count('pass'), failed: event?.checks?.failed ?? (count('fail') + count('error')) },
     ...(findings.length && { findings }), ...(ran.length && { ran }), ...(unverified.length && { unverified }),
     ...(decisions?.[0]?.question && { decisionText: decisions[0].question.slice(0, 600) }),
+    ...(approvals.length && { needsApproval: approvals.length, ...(approvalText && { approvalText }) }),
     ...(mentionsOwner && { mentionsOwner: true, ownerMentionExcerpt: mention?.excerpt ?? event?.ownerMentionExcerpt ?? '' }),
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
 }

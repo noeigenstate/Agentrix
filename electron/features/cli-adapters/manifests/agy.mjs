@@ -4,7 +4,7 @@ const api = new Set(['native', 'resume', 'liveModel', 'liveEffort', 'transcript'
   'approvals', 'readOnlyRole', 'writableRole', 'accountLimits', 'ssh.native']);
 
 export default Object.freeze({
-  id: 'agy', label: 'Antigravity', shortLabel: 'agy', command: 'agy', brand: 'antigravity',
+  id: 'agy', label: 'Antigravity', shortLabel: 'Antigravity', command: 'agy', brand: 'antigravity',
   usage: { provider: 'Google Antigravity', inputExcludesCache: true, hideWithoutUsage: true, quotaUnavailable: '暂时无法读取 agy 的额度。',
     // Gemini models draw on one allowance and every other provider's model on another, each with its 5-hour and weekly window.
     quotaGroup: model => /^(?:agy:)?gemini-/i.test(model) ? 'gemini' : '3p', quotaGroups: { gemini: 'Gemini 模型', '3p': '第三方模型' } },

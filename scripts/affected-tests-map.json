@@ -73,9 +73,11 @@
     "tests/file-read-only.test.cjs",
     "tests/file-save-conflict.test.cjs",
     "tests/file-search-long.test.cjs",
+    "tests/file-time-only.test.cjs",
     "tests/fixture-cleanup.test.cjs",
     "tests/fps-git-diff.test.cjs",
     "tests/fps-styles.test.cjs",
+    "tests/git-block-revert.test.cjs",
     "tests/git-conflict-resolve.test.cjs",
     "tests/git-history-refresh.test.cjs",
     "tests/git-revert-faults.test.cjs",
@@ -481,6 +483,14 @@
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
     ],
+    "tests/git-remote-block-revert.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
+    "tests/remote_block_revert_test.py": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
+    ],
     "tests/git-remote-revert.test.cjs": [
       "electron/features/ssh/BOUNDARY.md",
       "integration/BOUNDARY.md"
@@ -670,7 +680,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "6877a4be8fea9f957d5e1daf23e30da7367151e9f3c5e2ec361d857324e1256f",
+      "digest": "3671e9e93c41bdc300de4573a3d3c59b92134574d4121d551296cc5de7d41d65",
       "targets": [
         "integration/dispatch.cjs"
       ],

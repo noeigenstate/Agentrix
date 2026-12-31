@@ -35,6 +35,11 @@ NEW_FILE_KEPT = "原来的文件已经恢复；新文件刚才又有改动，所
 GIT_STEP_STOPPED = "这一步用时太久，已经停止；文件和之前一样。请稍后再试。"
 FILE_KEPT_BESIDE = "还原没有顺利完成，两份都保留了：原来的那一份在同一个文件夹里，名为 %s。"
 GIT_KILLED = "Git 中途停止了，请重试。"
+# As NOT_SHOWN in electron/git-block-revert.cjs, word for word: the page's English is found by it.
+NOT_SHOWN = ("Git 显示的内容和磁盘上的文件对不上（过滤器、ident 或编码转换改动了它），还原会丢掉或改掉没有显示的内容，所以没有改动任何内容；"
+             "请在编辑器里手动改回，或先备份这个文件再到终端里用 git 还原。")
+# What makes Git's view of a file differ from the disk. The first three can change what a line says, the others only its end.
+GIT_ATTRIBUTES = ("filter", "ident", "working-tree-encoding", "text", "crlf", "eol")
 MAX_READ = 256 * 1024
 DOCUMENT_BYTES = 2 * 1024 * 1024
 # Incoming non-open requests (claude-lead carries a 4 MiB guide + 15 KiB seat map, leaving a quarter for escaping/envelope).
@@ -389,6 +394,9 @@ def copy_blocks(reader, writer, remaining, check_cancel):
     if reader.read(1): raise ValueError("源文件已变化，请重试。")
 
 
+# What a disk without hard links answers to one.
+NO_HARD_LINKS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS)
+
 def install_transfer(temporary, target, overwrite, check_cancel=lambda: None):
     if overwrite:
         check_overwrite(target)
@@ -398,7 +406,7 @@ def install_transfer(temporary, target, overwrite, check_cancel=lambda: None):
     # A file created by another process during the transfer must survive, even without hard links.
     try: os.link(temporary, target)
     except OSError as error:
-        if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS): raise
+        if error.errno not in NO_HARD_LINKS: raise
         check_cancel()
         with open_regular(temporary) as reader, exclusive_writer(target, check_cancel=check_cancel) as writer:
             copy_blocks(reader, writer, os.fstat(reader.fileno()).st_size, check_cancel)
@@ -420,7 +428,9 @@ class GitCut(ValueError):
 
 def git_failure(args, code, said):
     """The error for a git command that failed. One that says for certain what became of the files has its own kind (write_step)."""
-    if code < 0 or re.search(r"^error: (?:unable to write file|failed to write to|closing file) ", said, re.MULTILINE): return GitCut(said or GIT_KILLED)
+    # A filter that fails does so after git took the file away.
+    is_cut = re.search(r"^error: (?:unable to write file|failed to write to|closing file) |^fatal: .*: smudge filter .* failed$", said, re.MULTILINE)
+    if code < 0 or is_cut: return GitCut(said or GIT_KILLED)
     # git apply checks the whole patch first and ends with 1 when it does not fit; what fails later ends with 128.
     if args[0] == "apply" and code == 1 or args[0] == "checkout-index" and said.endswith(" already exists, no checkout"): return GitRefused(said)
     return ValueError(said)
@@ -456,6 +466,83 @@ def reverted_text(found, patch):
         found = stat.S_IFLNK if is_link else stat.S_IFREG, b"".join(rows)
     return found
 
+# A block is taken back in the file's own bytes, by the rules of electron/git-block-revert.cjs; tests/git-remote-block-revert.test.cjs runs both on one list.
+def split_lines(data): return re.findall(rb"[^\n]*\n|[^\n]+", data)
+
+def unix_ends(data): return data.replace(b"\r\n", b"\n")
+
+def is_said(value): return value not in ("unspecified", "unset")
+
+def blob_id(data, length):
+    return hashlib.new("sha1" if length == 40 else "sha256", b"blob %d\0" % len(data) + data).hexdigest()
+
+def mode_before(header, info):
+    """The file's rights, with the right to run it as it was before the patch."""
+    mode, old = stat.S_IMODE(info.st_mode), re.search(r"^old mode 100(\d{3})\nnew mode 100\d{3}$", header, re.MULTILINE)
+    if not old: return mode
+    return mode | (mode & 0o444) >> 2 if old.group(1) == "755" else mode & ~0o111
+
+def placed_alone(patch, reverse):
+    """The patch as git apply gets it. Git looks for a hunk from where it stands once the hunks before it are applied, and takes the nearest passage that
+    fits. A hunk alone has none before it, so both its starts become that of the side it is applied to, which is its exact place."""
+    hunks = re.findall(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", patch, re.MULTILINE)
+    # A side without lines is a whole file, which has one place only.
+    if len(hunks) != 1 or "0" in hunks[0][1::2]: return patch
+    start = hunks[0][2 if reverse else 0]
+    return re.sub(r"^@@ -\d+(\S*) \+\d+", r"@@ -%s\g<1> +%s" % (start, start), patch, count=1, flags=re.MULTILINE)
+
+def hunk_rows(hunk):
+    """Where a hunk (without its first @@) begins in the file, and its lines as [sign, text, whether it has no line break]."""
+    start, count = re.match(r"-\S+ \+(\d+)(?:,(\d+))? @@", hunk).groups("1")
+    rows = []
+    for row in hunk.encode("utf-8").split(b"\n")[1:-1]:
+        if row[:1] == b"\\": rows[-1][2] = True
+        # Git can omit the space on empty context lines.
+        else: rows.append([row[:1], row[1:], False] if row[:1] in (b" ", b"+", b"-") else [b" ", row, False])
+    return int(start) - (count != "0"), rows
+
+def end_on_disk(line, text, is_bare):
+    """How the line on disk ends where the hunk shows it as text; None where it has no line break."""
+    if is_bare and line == text: return None
+    for end in () if is_bare else (b"\n", b"\r\n"):
+        if line == text + end: return end
+    raise ValueError("无效的补丁。")
+
+def taken_back(data, hunks):
+    """The file's lines with the hunks taken back, each with whether it was restored. A restored line gets the end of the line that stood for it,
+    else that of the lines beside it."""
+    lines, result, at = split_lines(data), [], 0
+    for first, rows in map(hunk_rows, hunks):
+        result += [(line, False) for line in lines[at:first]]
+        at = following = max(at, min(first, len(lines)))
+        ends = []
+        for sign, text, is_bare in rows:
+            ends.append(None if sign == b"-" else end_on_disk(lines[following] if following < len(lines) else None, text, is_bare))
+            following += sign != b"-"
+        around = [end for row, end in zip(rows, ends) if end and row[0] == b" "] + [end for end in ends if end]
+        beside, index = around[0] if around else b"\n", 0
+        while index < len(rows):
+            start = index
+            while index < len(rows) and rows[index][0] == b"-": index += 1
+            added = index
+            while index < len(rows) and rows[index][0] == b"+": index += 1
+            for old in range(start, added):
+                _, text, is_bare = rows[old]
+                instead = added + old - start
+                if instead < index: beside = ends[instead] or beside
+                result.append((text if is_bare else text + (b"\n" if text.endswith(b"\r") else beside), True))
+            at += index - added
+            if index > start: continue
+            beside = ends[index] or beside
+            result.append((lines[at], False))
+            at, index = at + 1, index + 1
+    return result + [(line, False) for line in lines[at:]]
+
+def keeps_rest(lines, data):
+    """Whether data holds every line of taken_back that was not restored as it is."""
+    found = split_lines(data)
+    return len(found) == len(lines) and all(restored or line == now for (line, restored), now in zip(lines, found))
+
 def name_also(source, target):
     """Gives the file source the name target too, where nothing may stand; a disk without hard links gets a copy with its rights."""
     info = os.lstat(source)
@@ -465,12 +552,26 @@ def name_also(source, target):
         keep_owner(target, info)
         os.chmod(target, stat.S_IMODE(info.st_mode))
 
+def move_to_free(private, target):
+    """Gives the file private the name target instead, where nothing may stand."""
+    if stat.S_ISLNK(os.lstat(private).st_mode): os.symlink(os.readlink(private), target)
+    else:
+        try: os.link(private, target)
+        except OSError as error:
+            if error.errno not in NO_HARD_LINKS: raise
+            # A copy needs room and could end halfway, so an empty file takes the free place and the whole text replaces it at once.
+            with exclusive_writer(target): pass
+            try: return os.replace(private, target)
+            except OSError:
+                if not os.lstat(target).st_size: os.unlink(target)
+                raise
+    os.unlink(private)
+
 def move_back(private, target):
     """Gives what stands under a private name its own name again, replacing nothing."""
     if stat.S_ISDIR(os.lstat(private).st_mode): return os.rename(private, target)
-    try: name_also(private, target)
+    try: move_to_free(private, target)
     except FileExistsError: raise ValueError(FILE_KEPT_BESIDE % os.path.basename(private))
-    os.unlink(private)
 
 def set_aside(target, seen):
     """Moves target to a private name and returns that; None, with the file back in its place, when it is not the one seen."""
@@ -1497,9 +1598,10 @@ class Worker:
             except OSError: return
             folder = os.path.dirname(folder)
 
-    def write_step(self, run, path, args, patch, new=None):
+    def write_step(self, run, path, args, patch, new=None, lines=None):
         """A git command that takes patch back at path; new: the file a rename made, which the patch is of. Git removes a file before it
-        writes it anew, so a step that is cut off can leave it empty or missing: until the end the file has a private name beside it too."""
+        writes it anew, so a step that is cut off can leave it empty or missing: until the end the file has a private name beside it too.
+        lines: those of taken_back, of which git must have kept the rest."""
         self.refuse_linked_folder(path)
         target, kept = os.path.join(self.root, path), None
         seen = self.lstat_or_none(target)
@@ -1526,9 +1628,11 @@ class Worker:
             except ValueError:
                 self.put_back(target, kept, wanted(), True)
                 raise
-            left = self.lstat_or_none(kept)
+            left, is_whole = self.lstat_or_none(kept), not lines
+            if lines and os.path.lexists(target):
+                with open_regular(target) as file: is_whole = keeps_rest(lines, file.read())
             # Another program had the file open and wrote to it after git had read it, or the folder is another one now.
-            if not left or not is_same_text(left, held): raise ValueError(FILE_KEPT_BESIDE % os.path.basename(kept))
+            if not left or not is_same_text(left, held) or not is_whole: raise ValueError(FILE_KEPT_BESIDE % os.path.basename(kept))
             os.unlink(kept)
         if not os.path.lexists(target): self.remove_empty_folders(path)
 
@@ -1553,6 +1657,7 @@ class Worker:
         if os.path.lexists(old) or self.blocked_parent(source): raise ValueError(OLD_NAME_TAKEN)
         seen = self.lstat_or_none(new)
         if seen and stat.S_ISDIR(seen.st_mode): raise ValueError(DOWNLOAD_CHANGED)
+        self.refuse_hidden(run, path, seen)
         try: run(["apply", "-R", "--check", "-"], text=patch)
         except ValueError:
             # A new file that is gone is only taken out of the index.
@@ -1608,11 +1713,89 @@ class Worker:
         others = [os.path.join(self.root, name) for name in names if name != path]
         return any(os.path.lexists(name) and os.path.samestat(os.lstat(name), info) for name in others)
 
-    def git_apply(self, run, prefix, value):
+    def git_attributes(self, run, path):
+        return dict(zip(GIT_ATTRIBUTES, run(["check-attr", "-z"] + list(GIT_ATTRIBUTES) + ["--", path]).split("\0")[2::3]))
+
+    def git_view(self, run, path, data):
+        """What makes Git's view of data, the bytes of the file at path: nothing, or other line ends. Refused where Git sees other words."""
+        found = run(["hash-object", "--path=" + path, "--stdin"], text=data, seconds=GIT_WRITE_SECONDS).strip()
+        for view in (bytes, unix_ends):
+            if blob_id(view(data), len(found)) == found: return view
+        raise ValueError(NOT_SHOWN)
+
+    def refuse_hidden(self, run, path, seen):
+        """For a file that goes as a whole: a filter can hide lines of it that the owner was never shown."""
+        if not seen or not stat.S_ISREG(seen.st_mode) or not is_said(self.git_attributes(run, path)["filter"]): return
+        target = os.path.join(self.root, path)
+        with open_regular(target) as file: self.git_view(run, path, file.read())
+        now = self.lstat_or_none(target)
+        if not now or not is_same_text(now, seen): raise ValueError("无效的补丁。")
+
+    def git_writes(self, run, git_dir, full_path, attributes, data):
+        """What Git writes to disk for data of its own view, tried in an empty folder; None when a filter fails, which the step itself then reports."""
+        said = [{"unspecified": "!" + name, "unset": "-" + name, "set": name}.get(value, name + "=" + value) for name, value in attributes.items()]
+        with tempfile.TemporaryDirectory(prefix="agentrix-git-") as folder:
+            with open(os.path.join(folder, ".gitattributes"), "wb") as file: file.write(("* " + " ".join(said) + "\n").encode("utf-8"))
+            try:
+                blob = run(["hash-object", "-w", "--stdin"], text=data, seconds=GIT_WRITE_SECONDS).strip()
+                return run(["--git-dir=" + os.path.join(self.root, git_dir), "--work-tree=" + folder, "cat-file", "--filters", "--path=" + full_path, blob],
+                           cwd=folder, seconds=GIT_WRITE_SECONDS, raw=True)
+            except ValueError:
+                if not is_said(attributes["filter"]): raise
+                return None
+
+    def replace_text(self, path, seen, data, mode):
+        """Puts data in the place of the file seen, as long as that still stands there. It is written beside it first, and replaces nothing made there meanwhile."""
+        self.refuse_linked_folder(path)
+        target = os.path.join(self.root, path)
+        fresh = private_name(target)
+        try:
+            with exclusive_writer(fresh) as output: output.write(data)
+            keep_owner(fresh, seen)
+            os.chmod(fresh, mode)
+            try: kept = set_aside(target, seen)
+            except FileNotFoundError: kept = None
+            if not kept: raise ValueError("无效的补丁。")
+            held = os.lstat(kept)
+            try: move_to_free(fresh, target)
+            except BaseException:
+                move_back(kept, target)
+                raise
+            left = self.lstat_or_none(kept)
+            # Another program had the file open and wrote to it meanwhile.
+            if not left or not is_same_text(left, held): raise ValueError(FILE_KEPT_BESIDE % os.path.basename(kept))
+            os.unlink(kept)
+        finally:
+            if os.path.lexists(fresh): os.unlink(fresh)
+
+    def revert_blocks(self, run, prefix, path, seen, git_dir, args, patch):
+        """Takes the patch's hunks back in a file that stays. git apply reads the file as Git sees it and writes all of it anew, so it only does so where
+        every other byte stays. taken_back refuses a hunk that is not at its place before anything is written. seen: the file as it was when compared."""
+        if not seen.st_size: return self.write_step(run, path, args, patch)
+        attributes = self.git_attributes(run, path)
+        words = any(is_said(attributes[name]) for name in GIT_ATTRIBUTES[:3])
+        ends = any(attributes[name] != "unspecified" for name in GIT_ATTRIBUTES[3:]) \
+            or not re.fullmatch(r"(?:(?:false|no|off|0)\n)?", run(["config", "--get", "core.autocrlf"], ok=(0, 1)), re.IGNORECASE)
+        header, *hunks = re.split(r"^@@ ", patch, flags=re.MULTILINE)
+        target, mode = os.path.join(self.root, path), mode_before(header, seen)
+        is_plain = not words and not ends
+        if not hunks and not is_plain: return os.chmod(target, mode)
+        with open_regular(target) as file: data = file.read()
+        if is_plain: return self.write_step(run, path, args, patch, lines=taken_back(data, hunks))
+        view, lines = self.git_view(run, path, data), taken_back(data, hunks)
+        result = b"".join(line for line, _ in lines)
+        if words:
+            written = self.git_writes(run, git_dir, prefix + path, attributes, view(result))
+            if written is None or not ends or unix_ends(written) != unix_ends(result):
+                if written is not None and not keeps_rest(lines, written): raise ValueError(NOT_SHOWN)
+                return self.write_step(run, path, args, patch, lines=lines)
+        self.replace_text(path, seen, result, mode)
+
+    def git_apply(self, run, prefix, value, git_dir):
         patch = value["patch"]
         # Git unquotes the paths. A type change has two records for the same file.
-        stat = run(["apply", "--numstat", "-z", "-"], text=patch)
-        match = re.fullmatch(r"\d+\t\d+\t([^\0]+)\0(?:\d+\t\d+\t\1\0)*", stat)
+        counts = run(["apply", "--numstat", "-z", "-"], text=patch)
+        match = re.fullmatch(r"\d+\t\d+\t([^\0]+)\0(?:\d+\t\d+\t\1\0)*", counts)
         if not match or not match.group(1).startswith(prefix):
             raise ValueError("无效的补丁。")
         path = match.group(1)[len(prefix):]
@@ -1629,6 +1812,7 @@ class Worker:
                 source = run(["apply", "-R", "--numstat", "-z", "-"], text=patch).split("\t", 2)[2][len(prefix):-1]
                 self.validate_git_path(source)
                 self.refuse_linked_folder(source)
+        seen = self.lstat_or_none(os.path.join(self.root, path))
         # An intent-to-add entry can have a new-file patch in the worktree diff.
         current = self.git_diff(run, prefix, path, staged=staged, shorten=True)
         if not staged and not current:
@@ -1650,14 +1834,21 @@ class Worker:
             else: raise ValueError("无效的补丁。")
             # Each half of a type change needs the path free: the addition after the deletion, and the other way round in reverse.
             if at != (len(sections) - 1 if reverse else 0): raise ValueError("文件类型已改变，这一处不能单独处理，请对整个文件一起操作。")
+        # Bytes that are no UTF-8 were read as this sign, and it would be written in their place.
+        if "\ufffd" in patch: raise ValueError("无效的补丁。")
         if revert:
             if renamed: return self.revert_rename(run, source, path, patch)
             if run.maybe_renamed: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
             if re.match(r".*\nnew file mode ", current) and self.tracked_in_other_case(run, path): raise ValueError(OLD_NAME_TAKEN)
         args = ["apply"] + (["-R"] if reverse else []) + (["--cached"] if cached else [])
         args += ["--whitespace=nowarn", "-"]
-        if cached: run(args, text=patch, seconds=GIT_WRITE_SECONDS)
-        else: self.write_step(run, path, args, patch)
+        patch = placed_alone(patch, reverse)
+        if cached: return run(args, text=patch, seconds=GIT_WRITE_SECONDS)
+        if revert:
+            if seen and stat.S_ISREG(seen.st_mode) and not re.search(r"^(?:new|deleted) file mode ", patch, re.MULTILINE):
+                return self.revert_blocks(run, prefix, path, seen, git_dir, args, patch)
+            self.refuse_hidden(run, path, seen)
+        self.write_step(run, path, args, patch)
 
     @staticmethod
     def lstat_or_none(filename):
@@ -1721,30 +1912,30 @@ class Worker:
             self.validate_git_path(value.get("path") if isinstance(value, dict) else None)
         env = {key: val for key, val in os.environ.items() if key.upper() not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
         env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
-        # text: a patch for git's standard input. ok: exit codes whose output is still wanted.
+        # text: a patch, or bytes, for git's standard input. raw: the output as bytes, at most LOCKED_BYTES of it. ok: exit codes whose output is still wanted.
         # cwd: the folder git runs in (given this way, not as -C, which CentOS 7's git 1.8.3 does not know).
         # shorten: an output above the limit is read up to it instead of refused, and run.truncated says so.
         # seconds: how long git may take.
         settings = ["core.fsmonitor=false", "log.showSignature=false", "color.ui=false", "i18n.logOutputEncoding=UTF-8"]
         command = ["git", "--no-pager"] + [part for setting in settings for part in ("-c", setting)]
-        def run(args, text=None, ok=(0,), cwd=None, shorten=False, seconds=GIT_READ_SECONDS):
+        def run(args, text=None, ok=(0,), cwd=None, shorten=False, seconds=GIT_READ_SECONDS, raw=False):
             # Spool subprocess output to temporary files so a large worktree does
             # not build an unbounded Python/JSON buffer. Both files close on error.
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error:
                 try:
                     result = subprocess.run(command + args, cwd=cwd or self.root, stdout=output, stderr=error, env=env, timeout=seconds,
-                                            input=None if text is None else text.encode("utf-8"))
+                                            input=text.encode("utf-8") if isinstance(text, str) else text)
                 except FileNotFoundError: raise ValueError("远程主机未找到 Git。")
                 except subprocess.TimeoutExpired:
                     raise GitCut(GIT_STEP_STOPPED if seconds == GIT_WRITE_SECONDS else "远程 Git 读取超时，请稍后重试。")
-                if output.tell() > 1024 * 1024:
+                if output.tell() > 1024 * 1024 and not raw:
                     if not shorten: raise ValueError("Git 结果过大，请缩小项目范围后重试。")
                     run.truncated = True
                 if result.returncode not in ok:
                     error.seek(0)
                     raise git_failure(args, result.returncode, error.read(2400).decode("utf-8", "replace").strip()[:600])
                 output.seek(0)
-                return output.read(1024 * 1024).decode("utf-8", "replace")
+                return output.read(LOCKED_BYTES) if raw else output.read(1024 * 1024).decode("utf-8", "replace")
         run.truncated = run.maybe_renamed = False
         try:
             # The prefix is empty or ends in a slash, so a line break in a folder's name does not end it.
@@ -1759,7 +1950,7 @@ class Worker:
             elif action == "diff":
                 data = self.git_diff(run, prefix, value["path"], staged=value.get("staged") is True, untracked=value.get("untracked") is True, shorten=True)
             elif action == "apply":
-                self.git_apply(run, prefix, value)
+                self.git_apply(run, prefix, value, git_dir)
                 data = ""
             else:
                 parents = run(["show", "-s", "--format=%P", value + "^{commit}", "--"]).strip().split()

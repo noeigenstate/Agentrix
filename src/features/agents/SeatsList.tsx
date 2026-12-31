@@ -93,9 +93,9 @@ function TeamHead({ state, count, note }: DialogPart & { count: number; note: st
 }
 
 // The owner, the lead and the conductor switch. Where a project can have two positions the switches stand together and wrap below the leads;
-// the same boxes stay while conductor mode goes off and on, so its switch keeps the focus. A plain function: it holds no state of its own.
+// the same boxes stay while either goes off and on, so the pressed switch keeps the focus. A plain function: it holds no state of its own.
 function rosterTop({ state, changed }: DialogPart & { changed: string[] }) {
-  const { config, modeTurnedOn, switchMode, leads, positionable, canSplit, split, switchPositions } = state.draft, english = englishName('owner');
+  const { config, modeTurnedOn, modeWithPositions, switchMode, leads, positionable, split, switchPositions } = state.draft, english = englishName('owner');
   const who = <>
     <div className="seats-owner" data-owner>
       <span className="seats-role-icon"><User size={16} aria-hidden="true" /></span>
@@ -104,14 +104,15 @@ function rosterTop({ state, changed }: DialogPart & { changed: string[] }) {
     </div>
     {leads.map(role => <Fragment key={role.id}><CaretRight size={16} aria-hidden="true" /><RoleTile state={state} role={role} changed={changed.includes(role.id)} /></Fragment>)}
   </>;
-  const note = modeTurnedOn && <small className="seats-menu-note" id="seats-mode-turned-on" role="status">{t('加了成员，已自动打开')}</small>;
-  const mode = <button type="button" className="seats-switch" data-conductor aria-pressed={!!config.conductor} aria-describedby={modeTurnedOn ? 'seats-mode-turned-on' : undefined}
+  const told = modeTurnedOn ? '加了成员，已自动打开' : modeWithPositions ? '已一并打开指挥家模式' : null;
+  const note = told && <small className="seats-menu-note" id="seats-mode-turned-on" role="status">{t(told)}</small>;
+  const mode = <button type="button" className="seats-switch" data-conductor aria-pressed={!!config.conductor} aria-describedby={told ? 'seats-mode-turned-on' : undefined}
     onClick={switchMode}>
     {t('指挥家模式')}<i aria-hidden="true" /></button>;
   if (!positionable) return <div className="seats-top">{who}{note}{mode}</div>;
   return <div className="seats-top has-switches"><div className="seats-top-who">{who}</div>
     <div className="seats-top-switches">{note}
-      {canSplit && <button type="button" className="seats-switch" data-positions role="switch" aria-checked={split} onClick={switchPositions}>{t('两个岗位')}<i aria-hidden="true" /></button>}
+      <button type="button" className="seats-switch" data-positions role="switch" aria-checked={split} onClick={switchPositions}>{t('两个岗位')}<i aria-hidden="true" /></button>
       {mode}</div>
   </div>;
 }
@@ -131,7 +132,8 @@ export function TeamRoster({ state }: DialogPart) {
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab" inert={state.covered || undefined}>
     {rosterTop({ state, changed })}
     {split !== wasSplit && <p className="seats-position-note" role="status">
-      {t(split ? '现在的对话会成为工程经理，手上的工作照常继续；研究员开一个新的对话。' : '合回一个总指挥：工程经理的对话继续，研究员的对话收进「以前的对话」。')}</p>}
+      {t(split ? state.spoken ? '现在的对话会成为工程经理，手上的工作照常继续；研究员开一个新的对话。' : '研究员和工程经理各开一个新的对话。'
+        : '合回一个总指挥：工程经理的对话继续，研究员的对话收进「以前的对话」。')}</p>}
     <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">
       <TeamHead state={state} count={team.length} note={!conductor && modeNote} />
       {empty ? <p className="seats-team-empty" data-team-empty>{t('团队里还没有成员。点「添加角色」从角色库挑选。')}</p>

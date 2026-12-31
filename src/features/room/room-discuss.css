@@ -12,5 +12,8 @@
 .room-run-line[aria-expanded="true"] > .room-discuss-caret { transform: rotate(90deg); }
 .room-run-dot:is(.is-done, .is-stopped) { background: var(--text-3); }
 .room-run-dot.is-failed { background: var(--danger); }
+/* A lone member: the same line with no question above it, its mark on the line's middle. */
+.room-discuss.is-lone > .room-wake-mark { height: var(--h-control); }
+.room-discuss.is-lone > .room-discuss-body > ul { margin-top: 0; }
 .room-discuss-answer { margin: var(--space-1) 0 var(--space-3); padding-left: var(--space-4); }
 .room-discuss-body > .room-discuss-left { color: var(--text-3); font-size: calc(var(--fs-meta) * var(--reading-text, 1)); }

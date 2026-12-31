@@ -134,7 +134,7 @@ function compile(file, hooks, stubs = {}) {
       t: (text, values = {}) => (stubs.language === 'zh' ? text : en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match),
     };
     if (name === './routing-seats') return seatsLib;
-    if (['./routing-store.ts', './seats-batch.ts', './seats-batch-models.ts'].includes(name)) return original(name);
+    if (['./routing-store.ts', './seats-batch.ts', './seats-batch-models.ts', './seats-draft.ts'].includes(name)) return original(name);
     if (name === './seats-batch') return original('./seats-batch.ts');
     if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
     if (['./RoleEditor', './RoutingReview', './SeatsBatch', './SeatsBatchModels', './SeatsDetails', './SeatsList'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
@@ -1374,16 +1374,16 @@ test('agy is grouped with an icon and its models can be assigned to the orchestr
   assert.equal(assignCustom(clone(DEFAULTS), 'architect', `agy:${model}`, models).map.architect.model, model);
   const h = dialogHarness(t, seatsInfo({ catalog: models, installed }));
   const group = byAttr(openTray(h), 'data-group', 'agy');
-  assert.match(textOf(group), /agy · 8/);
+  assert.match(textOf(group), /Antigravity · 8/);
   assert.equal(textOf(byAttr(group, 'data-chip', model)), 'Gemini 4 Neon');
   assert.equal(textOf(byAttr(group, 'data-chip', collision)), 'claude-opus-5-5');
   assert.ok(find(group, node => node.type === AntigravityLogo));
   const lead = openMenu(h, 'orchestrator');
-  assert.ok(byAttr(lead, 'aria-label', 'agy'));
+  assert.ok(byAttr(lead, 'aria-label', 'Antigravity'));
   byAttr(lead, 'data-assign', model).props.onClick();
   assert.equal(assignCustom(clone(DEFAULTS), 'orchestrator', model, models).map.orchestrator.model, model);
   const menu = openMenu(h, 'architect');
-  assert.ok(byAttr(menu, 'aria-label', 'agy'));
+  assert.ok(byAttr(menu, 'aria-label', 'Antigravity'));
   assert.equal(byAttr(menu, 'data-assign', collision).props.title, 'claude-opus-5-5');
   byAttr(menu, 'data-assign', model).props.onClick();
   const controls = openMenu(h, 'architect');
@@ -1583,7 +1583,7 @@ test('an SSH host whose Antigravity models cannot be read keeps the group in the
   const why = 'Sign in to the Google Antigravity CLI (agy) on the remote host first.';
   const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: false }, remoteRefusals: { agy: why } }));
   const group = byAttr(openMenu(h, 'orchestrator'), 'data-picker-unread', 'agy');
-  assert.equal(group.props['aria-label'], 'agy');
+  assert.equal(group.props['aria-label'], 'Antigravity');
   assert.equal(textOf(byAttr(group, 'role', 'status')), why);
 });
 
@@ -2803,4 +2803,64 @@ test('what the window says of a change is in the language of the moment, also wh
   const read = dialogHarness(t, seatsInfo(), { language: 'zh', refreshed: seatsInfo() });
   read.render(); await settle(); byAttr(read.render(), 'data-refresh').props.onClick(); await settle();
   assert.deepEqual(both(read), ['模型列表已刷新', en['模型列表已刷新'], '模型列表已刷新']);
+});
+
+// The team window of a project on this computer. panes: its terminals as main tells them; events: what an open conversation holds.
+function positionsHarness(t, { config = { roles: {} }, panes = [], events = [], saved } = {}) {
+  const project = { id: 'p1', terminals: panes }, nativeSession = { snapshot: async () => ({ ok: true, value: { events, state: 'idle' } }) };
+  const api = { getState: async () => ({ ok: true, value: { projects: [project] } }), nativeSession, leadPositions: { split: async () => ({ ok: true }), join: async () => ({ ok: true }) } };
+  const h = dialogHarness(t, seatsInfo({ config, routing: source(), ...saved }), { language: 'zh', api });
+  const on = () => { const tree = h.render(); return [byAttr(tree, 'data-positions').props['aria-checked'], byAttr(tree, 'data-conductor').props['aria-pressed']]; };
+  const line = key => { const node = byAttr(h.render(), ...key); return node ? textOf(node) : null; };
+  return Object.assign(h, { on, press: key => byAttr(h.render(), key).props.onClick({}), told: () => line(['id', 'seats-mode-turned-on']), note: () => line(['className', 'seats-position-note']) });
+}
+
+test('两个岗位 shows with conductor mode off, turns it on with a line that says so, and goes with it', async t => {
+  const h = positionsHarness(t);
+  assert.deepEqual([h.on(), h.told()], [[false, false], null]);
+  h.press('data-positions');
+  assert.deepEqual([h.on(), h.told()], [[true, true], '已一并打开指挥家模式']);
+  h.press('data-positions');
+  assert.deepEqual([h.on(), h.told()], [[false, true], null], 'conductor mode stays as it is');
+  h.press('data-positions'); h.press('data-conductor');
+  assert.deepEqual(h.on(), [false, false]);
+  assert.ok(byAttr(h.render(), 'data-save').props.disabled, 'the draft is back at what is saved');
+  h.press('data-conductor');
+  assert.deepEqual(h.on(), [false, true], 'the two do not come back by themselves');
+  h.press('data-positions'); h.press('data-reset');
+  assert.deepEqual(h.on(), [false, false]);
+  h.press('data-reset-undo');
+  assert.deepEqual(h.on(), [true, true], 'undoing 恢复默认 brings both back');
+  byAttr(h.render(), 'data-save').props.onClick();
+  await settle(); await settle();
+  assert.deepEqual([h.calls.length, h.calls[0][2]], [1, { roles: { 'research-lead': { enabled: true } }, conductor: true }]);
+});
+
+test('two positions keep conductor mode on when the member that had turned it on leaves again', t => {
+  const roles = team.roles.map(role => shipped(role, role.id === 'orchestrator' ? 'builtin' : 'library')), h = positionsHarness(t, { saved: { roles } });
+  const tab = id => byAttr(h.render(), 'data-routing-tab', id).props.onClick();
+  tab('library');
+  byAttr(h.render(), 'data-toggle-role', 'architect').props.onClick({ currentTarget: undefined });
+  tab('team');
+  assert.deepEqual([h.on(), h.told()], [[false, true], '加了成员，已自动打开']);
+  h.press('data-positions');
+  byAttr(h.render(), 'data-role-more', 'architect').props.onClick(pickButton('architect'));
+  byAttr(liveMenu(h), 'data-toggle-role', 'architect').props.onClick();
+  assert.deepEqual([h.on(), !!byAttr(h.render(), 'data-team-empty')], [[true, true], true]);
+});
+
+test('the line on a split speaks of the present conversation only where something was said in one', async t => {
+  const live = { id: 'p1', nativeRuntimeSessionId: 'r1', savedConversation: true, cliActive: true }, said = { type: 'item.upsert', payload: { kind: 'user-message', content: { text: 'hi' } } };
+  const letter = { type: 'item.upsert', payload: { kind: 'letter', content: {} } }, state = { type: 'session.state', payload: { state: 'idle' } };
+  const fresh = '研究员和工程经理各开一个新的对话。', goesOn = /^现在的对话会成为工程经理/;
+  for (const [name, options, words] of [
+    ['none open', {}, fresh], ['open, numbered, nothing said', { panes: [live], events: [state, letter] }, fresh],
+    ['an owner’s shell', { panes: [{ id: 's', ownerShell: true, cliActive: true }] }, fresh],
+    ['something said', { panes: [live], events: [state, said] }, goesOn], ['closed, saved', { panes: [{ id: 'p1', savedConversation: true, cliActive: false }] }, goesOn],
+  ]) {
+    const h = positionsHarness(t, options);
+    h.press('data-positions'); h.render();
+    await settle(); await settle();
+    if (typeof words === 'string') assert.equal(h.note(), words, name); else assert.match(h.note(), words, name);
+  }
 });

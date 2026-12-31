@@ -184,12 +184,19 @@
 }
 @media (max-width: 1000px) { .project-panel.has-activity .panel-terminal-area { margin-right: 0; } .activity-pane, .project-panel.has-activity::before { display: none; } }
 /* The right column that sets the team (two positions, App.tsx): its longest English row needs 352px. Folded, it opens over the conversation, which keeps
-   the place it has without it; the header's controls, which stand on an open pane, stay away as they do without one. */
+   the place it has without it; of the header's controls only the 「···」 button stands on it, and stays in that place as the column closes. */
 .has-team-column .project-panel { --activity-width: clamp(352px, 34cqi + 24px, 364px); }
 .app-shell.has-team-over .project-panel.has-activity .panel-terminal-area { margin-right: 0; }
 .app-shell.has-team-over .project-panel.has-activity::before { display: none; }
+.app-shell.has-team-over .project-panel.has-activity .panel-header { z-index: 6; margin: -4px 0 4px; padding-right: 0; pointer-events: none; }
 .app-shell.has-team-over .project-panel.has-activity .panel-header > * { visibility: hidden; }
-.app-shell.has-team-over .project-panel.has-activity .activity-pane { --activity-head-end: 0px; top: 0; z-index: 5; display: flex; width: 364px; max-width: 100%;
+.app-shell.has-team-over .project-panel.has-activity .panel-header > .panel-menu-anchor { margin-right: calc(14.6px - var(--panel-pad)); visibility: visible; }
+/* Closed, the column leaves the button in its place, in the free margin beside the conversation, only where it folds (App.tsx, NARROW and CROWDED). */
+.focus-mode.has-team-column .project-panel:not(.has-activity) .panel-header { margin: -4px 0 4px; padding-right: 0; }
+.focus-mode.has-team-column .project-panel:not(.has-activity) .panel-menu-anchor { margin-right: calc(14.6px - var(--panel-pad)); }
+@media (width >= 1200px) { .focus-mode.has-team-column:not(.has-questions) .project-panel:not(.has-activity) .panel-menu-anchor { display: none; } }
+@media (min-width: 1480px) { .focus-mode.has-team-column .project-panel:not(.has-activity) .panel-menu-anchor { display: none; } }
+.app-shell.has-team-over .project-panel.has-activity .activity-pane { --activity-head-end: 36px; top: 0; z-index: 5; display: flex; width: 364px; max-width: 100%;
   padding-top: 18px; box-shadow: var(--shadow-dialog); }
 .app-shell.has-sidebar.has-team-over .project-panel.has-reading .panel-terminal-area { margin-top: calc(-1 * var(--pane-top)); }
 .app-shell.has-sidebar.has-team-over .project-panel.has-reading .panel-header { pointer-events: none; }

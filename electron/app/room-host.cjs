@@ -1553,7 +1553,7 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply, isR
   if (answer && row.state === 'done' && replyTo && !direct?.leadTask) {
     const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
       runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
-    if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
+    if (replied && !known.handback.needsDecision && !known.handback.needsApproval && !known.handback.changedFiles) delete known.handback;
   }
   known.finished = true;
 }

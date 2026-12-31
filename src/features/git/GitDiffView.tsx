@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, GitMerge, PencilSimple, SpinnerGap, ChatsCircle, X, type Icon } from '@phosphor-icons/react';
 import type { GitHunk, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -48,6 +48,33 @@ async function readChanges(projectId: string, filePath: string, mode: GitDiffMod
   return { ok: true as const, value: value && { ...value, missing: await isMissing(projectId, filePath, value) } };
 }
 
+// A step's buttons are disabled until the read after it is in, and the browser drops the focus of a disabled button on the page. So the bar of its block (the
+// file's head for a step on the whole file) holds the focus meanwhile. Then the same button of the block now in that place has it, else that of the nearest
+// block before, else the file's head. A focus that went elsewhere meanwhile stays there. Buttons are found by data-step, which is their step's name.
+function useStepFocus(pending: string) {
+  const view = useRef<HTMLElement>(null), head = useRef<HTMLSpanElement>(null), held = useRef<{ step: string; by: HTMLElement | null } | null>(null);
+  const hold = (step: string) => {
+    const button = view.current?.querySelector<HTMLElement>(`[data-step="${step}"]:focus`);
+    if (!button) return;
+    held.current = { step, by: button.closest<HTMLElement>('.git-hunk-bar') ?? head.current };
+    held.current.by?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (pending || !held.current) return;
+    const { step, by } = held.current, at = document.activeElement; held.current = null;
+    if (at && at !== by && at !== document.body) return;
+    const [kind, index] = step.split(':'), find = (name: string) => view.current?.querySelector<HTMLElement>(`[data-step="${name}"]:enabled`);
+    let next = find(step);
+    for (let before = Number(index) - 1; !next && before >= 0; before--) next = find(`${kind}:${before}`);
+    (next ?? head.current)?.focus();
+  }, [pending]);
+  // Enter held down would press the next button as soon as the focus is there, and Space would scroll the changes while no button has the focus.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter' ? event.repeat : event.key === ' ' && pending && !(event.target as HTMLElement).closest('button')) event.preventDefault();
+  };
+  return { view, head, hold, onKeyDown };
+}
+
 // One changed file from the Git sidebar, shown as git shows it: the lines that went away in red, the lines
 // that came in green, numbered on both sides. Each hunk is decided on its own: kept (staged, so it leaves the
 // working-tree list) or put back the way it was. A staged hunk can be taken out of the index again.
@@ -60,7 +87,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true), slow = useSlow(loading);
   // The step on its way, marked on its button from the click until the read after it is in (or it was refused or failed): it never looks done before it is.
-  const [pending, setPending] = useState('');
+  const [pending, setPending] = useState(''), focus = useStepFocus(pending);
   const [revision, setRevision] = useState(0);
   const [limit, setLimit] = useState(LINE_PAGE);
   useEffect(() => { setLimit(LINE_PAGE); }, [projectId, filePath, mode]);
@@ -109,7 +136,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   };
   // step: which button this is. It resolves to whether the file is read again; that read clears the mark then.
   const run = async (step: string, act: () => Promise<boolean>) => {
-    setPending(step);
+    focus.hold(step); setPending(step);
     let applied = false;
     try { applied = await act(); } catch (err) { onError(String(err)); }
     if (!applied) setPending(now => now === step ? '' : now);
@@ -163,17 +190,18 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
     {total > limit && <button type="button" className="tree-load-more" onClick={() => setLimit(value => value + LINE_PAGE)}>{t('加载更多（{shown} / {total}）', { shown: limit, total })}</button>}
   </div>;
 
-  return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
+  return <section ref={focus.view} onKeyDown={focus.onKeyDown} className="file-preview git-diff-view" aria-label={t('文件更改')}>
     <div className="file-tabs"><button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button>
       <div className="selected-file-tab"><GitDiffIcon size={16} /><span>{name}</span><button className="icon-button" title={t('关闭更改视图')} aria-label={t('关闭更改视图')} onClick={onClose}><X size={16} /></button></div>
       <span className="preview-readonly" role="status">{conflict ? t('存在冲突') : submodule ? t('子模块') : binary ? t('文件更改') : t('更改 · 逐块保留或还原')}</span></div>
-    <div className="file-preview-toolbar"><span title={renamed ? `${renamed} → ${filePath}` : filePath}>{renamed ? `${inFolders(renamed)}  →  ` : ''}{inFolders(filePath)}</span><div>
+    <div className="file-preview-toolbar"><span ref={focus.head} tabIndex={-1}
+      title={renamed ? `${renamed} → ${filePath}` : filePath}>{renamed ? `${inFolders(renamed)}  →  ` : ''}{inFolders(filePath)}</span><div>
       <span className="git-diff-summary">{nested ? t('单独的 Git 仓库') : conflict ? t('合并冲突') : staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}
         {renamed ? ` · ${t('已重命名')}` : ''}{diff && !nested && !conflict && !binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
       {(hunks.length > 1 || !!renamed && !!hunks.length) && diff?.text && !diff.truncated && <>
-        {keeps && <button className="preview-option editor-action" disabled={waiting} aria-busy={pending === 'keep:all'} title={keepTitle}
+        {keeps && <button data-step="keep:all" className="preview-option editor-action" disabled={waiting} aria-busy={pending === 'keep:all'} title={keepTitle}
           onClick={() => void keep('keep:all', diff.patch)}><StepIcon busy={pending === 'keep:all'} icon={Check} />{staged ? t('全部取消暂存') : t('全部保留')}</button>}
-        {reverts && <button className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
+        {reverts && <button data-step="revert:all" className="preview-option editor-action git-revert" disabled={waiting} aria-busy={pending === 'revert:all'} title={revertTitle}
           onClick={() => void revert('revert:all', diff.patch, hunks.length)}><StepIcon busy={pending === 'revert:all'} icon={ArrowCounterClockwise} />{t('全部还原')}</button>}
       </>}
       {!nested && !submodule && !conflict && !shown?.missing && <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={16} />{t('打开文件')}</button>}
@@ -197,7 +225,8 @@ function ConflictNote({ conflict, remote, waiting, pending, onOpenFile, onResolv
       : submodule ? t('两边把这个子模块指向了不同的提交；先在它自己的文件夹里切到要用的提交，再标为已解决。')
         : t('这个文件有合并冲突；打开它选好内容并保存，再标为已解决。')}</p>
     {remote ? <p>{t('服务器项目不能在这里处理合并冲突，请在服务器的终端里用 git add 或 git rm 标记。')}</p>
-      : <button type="button" className="button secondary small" disabled={waiting} aria-busy={pending} title={t('之后仍由你自己提交或继续')} onClick={() => onResolve(step)}>
+      : <button type="button" data-step="resolve" className="button secondary small" disabled={waiting} aria-busy={pending}
+        title={t('之后仍由你自己提交或继续')} onClick={() => onResolve(step)}>
         <StepIcon busy={pending} icon={Check} />{missing ? t('确认删除') : t('标为已解决')}</button>}
     {!missing && !submodule && <button type="button" className="button secondary small" onClick={onOpenFile}>{t('打开文件')}</button>}
   </div>;
@@ -266,11 +295,11 @@ function HunkView({ hunk, index, shown, binary, disabled, pending, keepLabel, ke
     : hunk.header.startsWith('type') ? 'T' : 'M';
   const place = hunk.lines.length ? t('原第 {line} 行起', { line: hunk.oldStart }) : t(gitMark(whole).title);
   return <div className="git-hunk" role="listitem" aria-label={t('第 {n} 处更改', { n: index + 1 })}>
-    <div className="git-hunk-bar">
+    <div className="git-hunk-bar" tabIndex={-1}>
       <span title={hunk.header}>{title} · {place}{!binary && <> · <b className="git-added">+{added}</b> <b className="git-deleted">−{removed}</b></>}</span>
-      {onKeep && <button type="button" className="git-hunk-action git-keep" disabled={disabled} aria-busy={pending === 'keep'} title={keepTitle}
+      {onKeep && <button type="button" data-step={`keep:${index}`} className="git-hunk-action git-keep" disabled={disabled} aria-busy={pending === 'keep'} title={keepTitle}
         aria-label={`${keepLabel} ${title}`} onClick={onKeep}><StepIcon busy={pending === 'keep'} icon={Check} />{keepLabel}</button>}
-      {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} aria-busy={pending === 'revert'} title={revertTitle}
+      {onRevert && <button type="button" data-step={`revert:${index}`} className="git-hunk-action git-revert" disabled={disabled} aria-busy={pending === 'revert'} title={revertTitle}
         aria-label={`${t('还原')} ${title}`} onClick={onRevert}><StepIcon busy={pending === 'revert'} icon={ArrowCounterClockwise} />{t('还原')}</button>}
     </div>
     {binary ? <p className="git-diff-note">{t('二进制文件，无法按行显示更改。')}</p> : hunk.lines.length || whole !== 'R' ? <div className="git-hunk-lines" data-widest={widest}>{rows}</div>

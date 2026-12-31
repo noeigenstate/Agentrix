@@ -2,6 +2,7 @@ const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { createOwnerAnswers } = require('./owner-question-list.cjs');
 const { createTypedDrafts, createHeldMessages, savedDrafts } = require('./typed-drafts.cjs');
 const { createCarryOn } = require('./carry-on.cjs');
+const { createGoneFiles } = require('./attached-files.cjs');
 const { createLeadPositions } = require('./lead-positions.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
@@ -239,6 +240,7 @@ function registerReadingIpc(host, handle) {
   // A Markdown file an agent wrote outside the project (its memory, a note in a temporary folder), whole, for its popup:
   // only Markdown, read where the project is (this computer, or the SSH computer through its worker).
   handle('agent:document', (id, file) => documentText(previewResources, findProject(id), file));
+  handle('agent:goneFiles', createGoneFiles(host));
 }
 
 function registerImageSave(host, handle, remoteProjectImage) {

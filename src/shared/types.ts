@@ -570,6 +570,9 @@ type Bridge = {
   // The pane's earlier conversations, before the segment that runs now (src/features/room).
   room: RoomHistoryApi;
   nativeSession: {
+    // Which of these files, attached to messages of the owner's in the terminal's conversation, are gone. It says nothing of any other path, nor of an SSH project's or an
+    // offline folder's.
+    goneFiles?(terminalId: string, paths: readonly string[]): Promise<Result<string[]>>;
     // Whether the pane's message box holds a draft (words, pictures or an unsent message) and whether the owner is in it. Main keeps the process of
     // such a session. The window tells it when it changes, and once for each card after a load.
     composer(terminalId: string, state: { draft: boolean; focused: boolean }): Promise<Result<void>>;

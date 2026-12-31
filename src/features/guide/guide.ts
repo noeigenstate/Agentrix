@@ -3,8 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "多人讨论", text: "请研究员找几个人一起回答同一个问题，比如「找五个人讨论，其中两个用 Opus」。每人单独作答，最后给你一份总结：哪些一致、哪些有分歧、建议怎么做。人数和模型说一声就行，也可以在「团队与模型」里设好。", highlight: true },
-  { title: "停止对谁都有效", text: "研究员派出的成员现在也能停止、能收到消息。以前会显示已结束，其实还在运行。" },
-  { title: "没有 Git 的项目", text: "成员窗口现在会显示每一步，运行记录也放进了项目自己的私有文件夹。" },
-  { title: "提示跟着语言走", text: "切换语言后，已经显示的提示和消息状态也会跟着换。" },
+  { title: "还原只动这一处", text: "在 Git 视图里保留、取消或还原一处改动，现在只会动你点的那一处。以前遇到两段一样的内容，可能改到另一段；有些文件整份的换行也会被改写。", highlight: true },
+  { title: "找回整条消息", text: "按 ↑ 取回以前的消息时，引用、文件、图片和视频也一起回来。你正在写的内容会完整留着。" },
+  { title: "两个岗位更好找", text: "「团队与模型」里一直能看到「两个岗位」开关，打开时会一并打开指挥家模式。新项目第一次打开它，不再白白用掉一轮对话。" },
+  { title: "成员在做什么", text: "研究员单独派出的成员，现在在对话里有一行状态。成员有一步等确认时也会直说，不再显示已完成。" },
+  { title: "窄窗口和键盘", text: "窄窗口里项目菜单不再消失，按 Esc 或点旁边就能收起右栏。在编辑框里先按 Esc 再按 Tab 可以离开。" },
 ];
