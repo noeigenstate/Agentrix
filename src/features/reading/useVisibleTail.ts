@@ -292,28 +292,48 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     if (stuck && shown > COMPACT_VISIBLE && !smallCard(container.current)) draw(INITIAL_VISIBLE, false);
   }, [stuck, shown, conversation]);
   useCardWindow(container, drawn, cut, conversation, count => draw(count, true));
+  // Asks for a longer window, with the reader's place held from now until it is drawn (draw) and has settled.
+  const ask = (node: HTMLElement) => {
+    prepend.current?.cancel();
+    let hold = holdPlace(node), wanted = Infinity;
+    const request = { commit: (drawn: number) => hold.commit(drawn >= wanted), cancel: () => { hold.stop(); if (prepend.current === request) prepend.current = null; },
+      // If the reader moved the view meanwhile (a gesture ends the hold while a page is on its way), it lands held where they are now. The streaming anchor
+      // is released only here: a render before (loading) keeps the window the reader sees.
+      draw: (count: number) => {
+        if (!hold.held()) hold = holdPlace(node);
+        previous.current = { conversation, first: undefined };
+        wanted = count; setPage({ conversation, count, cut }); hold.landed();
+      } };
+    prepend.current = request;
+    holdPosition();
+    return request;
+  };
   const showEarlier = () => {
     const node = container.current;
     if (!node || remote?.loading || !tail.earlier && !remote?.hasEarlier) return Promise.resolve();
-    prepend.current?.cancel();
-    let hold = holdPlace(node), wanted = Infinity;
-    const request = { commit: (drawn: number) => hold.commit(drawn >= wanted), cancel: () => { hold.stop(); if (prepend.current === request) prepend.current = null; } };
-    prepend.current = request;
-    holdPosition();
     // A page more of what is held here first; only once all of it is drawn does the remote source give older entries, which then join the window.
     // The window grows from the one drawn last (messages may have arrived while the remote page was on its way).
-    const more = () => { wanted = drawn.current.shown + PAGE_VISIBLE; setPage({ conversation, count: wanted, cut }); hold.landed(); };
-    // Release the streaming anchor only as the page is asked for: a render meanwhile (loading) keeps the window the reader sees.
-    if (tail.earlier || !remote) { previous.current = { conversation, first: undefined }; more(); return Promise.resolve(); }
-    // The page joins the window whatever the reader did meanwhile; if they moved the view (a gesture ends the hold while the page is on its way), it
-    // lands held where they are now.
+    const request = ask(node), more = () => request.draw(drawn.current.shown + PAGE_VISIBLE);
+    if (tail.earlier || !remote) { more(); return Promise.resolve(); }
+    // The page joins the window whatever the reader did meanwhile.
     return remote.loadEarlier().then(result => {
       if (prepend.current !== request) return;
-      if (result === false) { request.cancel(); return; }
-      if (!hold.held()) hold = holdPlace(node);
-      previous.current = { conversation, first: undefined };
-      more();
+      if (result === false) request.cancel(); else more();
     });
   };
-  return { ...tail, hasEarlier: tail.earlier > 0 || !!remote?.hasEarlier, showEarlier };
+  // One step to the message a quote is after: the block at index, or -1 while it is not loaded. A loaded one is drawn at once with a page before it, however far
+  // up, after a frame that shows the quote looking; until then a page of the remote source is loaded and none of it drawn, so the view goes on as it was
+  // (following its end too). false: nothing more came of it.
+  const reach = async (index: number, ended: AbortSignal) => {
+    if (index < 0) return !!remote?.hasEarlier && await remote.loadEarlier() !== false;
+    if (index >= tail.earlier) return false;
+    const count = grouped.slice(index).filter(shownBlock).length + PAGE_VISIBLE;
+    await new Promise(painted => requestAnimationFrame(() => setTimeout(painted)));
+    const node = container.current;
+    if (!node || ended.aborted) return false;
+    // In one commit with the end let go of: at the end the long window would shrink again.
+    flushSync(() => ask(node).draw(count));
+    return true;
+  };
+  return { ...tail, hasEarlier: tail.earlier > 0 || !!remote?.hasEarlier, showEarlier, reach };
 }

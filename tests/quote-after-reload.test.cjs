@@ -18,6 +18,7 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const roomTypes = require('../src/shared/room-types.ts');
+const { pressFor } = require('../src/shared/message-jump.ts');
 const { fromSnapshot } = require('../src/features/native-session/native-model.ts');
 
 const { QuotedMessages } = roomTypes;
@@ -129,10 +130,11 @@ const quoteView = () => rendererLoader({ ...icons, './i18n': words, './useSeatNa
 // A page over what main kept of the lead's conversation. said: the owner's messages, [the program's id, ours or null]; pages: the earlier ones, the newest first.
 function page(t, said, { pages = [], inserts = [] } = {}) {
   let history = pages.length > 0, shown = said, view;
-  const parts = { turnOpen: () => false, latestResult: none, splitQuote: text => ({ quote: null, rest: text }), ownWords: text => text, withQuote: (_quote, text) => text, blocks: entries => entries,
+  const reached = [];
+  const parts = { turnOpen: () => false, latestResult: none, splitQuote: text => ({ quote: null, rest: text }), ownWords: text => text, withQuote: (_quote, text) => text, blocks: entries => entries.map(entry => ({ kind: 'message', entry })),
     commandList: none, composerAria: () => ({}), isCommandDraft: () => false, useCommandPalette: () => ({ open: false, keys: () => false, dismiss() {} }),
     useComposerHistory: () => ({ keys: () => false, forget() {}, recalled: () => false }), useMentions: () => ({ keys: () => false, trackCaret() {}, focused() {}, readTeam: async () => [] }),
-    useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }), useVisibleTail: () => ({ earlier: 0, hasEarlier: history }) };
+    useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }), useVisibleTail: () => ({ earlier: 0, hasEarlier: history, reach: async index => { reached.push(index); return true; } }) };
   const feed = { ConversationDecorations: { Provider() {} }, ConversationFeed() {}, latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', members: [], lead: '总指挥' }) };
   const lit = [], nodeOf = id => ({ id, dispatchEvent() {}, scrollIntoView: () => lit.push(id), classList: { add() {}, remove() {} } });
   stubGlobals(t, { window: window(), CSS: { escape: text => text }, performance, requestAnimationFrame: queueMicrotask, matchMedia: () => ({ matches: false }),
@@ -155,19 +157,27 @@ function page(t, said, { pages = [], inserts = [] } = {}) {
   const live = nodes().find(({ props }) => props.onInserts).props;
   if (inserts.length) live.onInserts(inserts);
   const ReplyQuote = quoteView(), asksFor = id => [{ id, text: '看一下', at: 1, inserted: false }];
-  const earlier = { click() { const next = pages.shift(); if (next) { shown = [...next, ...shown]; history = pages.length > 0; nodes(); } } };
+  const scroller = () => nodes().find(({ props }) => props.className === 'reading-scroll').props;
+  // A press of the button is a click inside the view, which hears it as any other.
+  const earlier = { click() { scroller().onClickCapture({ target: { closest: none } }); const next = pages.shift(); if (next) { shown = [...next, ...shown]; history = pages.length > 0; nodes(); } } };
   const feedNode = { isConnected: true, closest: none, querySelectorAll: () => shown, querySelector: selector => {
     if (selector.includes('reading-earlier')) return history ? earlier : null;
     const [, id] = /^\[data-reading-entry="(.*)"\]$/.exec(selector);
     return shown.some(([item]) => item === id) || inserts.some(({ key }) => key === id) ? nodeOf(id) : null;
   } };
   return {
+    // The block the view goes on to when a quote presses its 显示更早的对话 for the message.
+    reach(id) {
+      const { before } = nodes().find(({ props }) => props.value?.frame).props.value.frame, button = nodesOf(before).find(({ props }) => props.className?.includes('reading-earlier'));
+      pressFor({ click: button.props.onClick }, id, new AbortController().signal);
+      return reached.splice(0);
+    },
     quote: id => renderToStaticMarkup(React.createElement(QuotedMessages.Provider, { value: nodes().find(({ type }) => type === QuotedMessages.Provider).props.value },
       React.createElement(ReplyQuote, { asks: asksFor(id), projectId: 'p1' }))),
     // A click on the quote's words: the view hears it first, then the quote. What it led to, once it is over.
     async click(id) {
       const ask = { dataset: { ask: id } }, target = { closest: selector => selector === '[data-ask]' ? ask : null };
-      nodes().find(({ props }) => props.className === 'reading-scroll').props.onClickCapture({ target });
+      scroller().onClickCapture({ target });
       const { onClick } = hookHarness('src/features/reading/ReplyQuote.tsx', { ...icons, './i18n': words, './useSeatNames.ts': { useTeam: () => null },
         './Timeline': {}, './file-popup': {}, './message-quote': {},
         './pasted-pictures': {}, './result-round': {}, './user-speaker.ts': { leadName: none, memberNames: () => [], userSpeaker: () => ({ kind: 'owner' }) } }, { useLayoutEffect() {} })
@@ -206,4 +216,10 @@ test('a quote whose message is not there is plain text once no earlier page is l
 test('a quote of a message to members alone leads to the room’s own bubble as before', async t => {
   const key = `s:room:${randomUUID()}`, view = page(t, [], { inserts: [{ key, at: 1, node: null }] });
   assert.ok(isButton(view.quote(key))); assert.deepEqual(await view.click(key), [key]);
+});
+
+test('the view goes on to the block of the message a quote is after: the lead’s bubble by our id, the one before a room’s own message (the first where none is), or none while it is not loaded', t => {
+  const id = randomUUID(), key = `s:room:${randomUUID()}`, view = page(t, [['item-1', randomUUID()], ['item-2', id], ['item-3', randomUUID()]], { pages: [[]],
+    inserts: [{ key, at: Number.MAX_SAFE_INTEGER, node: null }, { key: 'early', at: 1, node: null }] });
+  assert.deepEqual([view.reach(`s:room:${id}`), view.reach('item-1'), view.reach(key), view.reach('early'), view.reach(randomUUID())], [[1], [0], [2], [0], [-1]]);
 });

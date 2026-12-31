@@ -26,6 +26,7 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
 import { splitNotes } from '../../shared/message-notes.ts';
 import type { LeadReceipts } from '../room/RoomLive';
 import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, QuotedMessages, quoteLine, runOf, type RoomMember } from '../../shared/room-types.ts';
+import { soughtMessage } from '../../shared/message-jump.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
 import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
@@ -574,7 +575,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The room's history above waits until the session is shown (its snapshot in, no longer starting: a resume replays for a while) and the conversation
   // has no earlier pages of its own; the room's items older than what is shown wait with those pages.
   const restoring = model.lastSequence === null || model.session?.state === 'starting', earlier = restoring || tail.hasEarlier;
-  const showEarlier = useSteady(() => void tail.showEarlier());
+  // Pressed by a quote on the way to its message (ReplyQuote.tsx), it goes on to that one.
+  const showEarlier = useSteady(() => {
+    const ask = soughtMessage();
+    if (ask) ask.answer = tail.reach(soughtAt(ask.id), ask.ended); else void tail.showEarlier();
+  });
   // The words typed before the app started come into the box once the conversation is read, and not at all when it has them as sent.
   // A session is ready a moment before the conversation it goes on with is there: that is waited for, but never without end.
   useLayoutEffect(() => {
@@ -935,8 +940,17 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const bubbles = useMemo(() => bubbleIds(model, entries), [entries]), sought = useRef<HTMLElement | null>(null);
   const bubbleOf = (entryId: string) => bubbles.get(entryId) ?? bubbles.get(messageOf(entryId));
   const nameBubble = () => { const ask = sought.current, id = ask?.dataset.ask && bubbleOf(ask.dataset.ask); if (id) ask!.dataset.ask = id; };
-  const quoteClicked = ({ target }: MouseEvent<HTMLElement>) => { sought.current = quoteLine(target as Element); nameBubble(); };
+  // The quote's own press of 显示更早的对话 is a click in here too, and leaves the quote sought.
+  const quoteClicked = ({ target }: MouseEvent<HTMLElement>) => { if (!soughtMessage()) { sought.current = quoteLine(target as Element); nameBubble(); } };
   useLayoutEffect(nameBubble, [bubbles]);
+  // Where the message a quote names is among the blocks loaded, or -1: the lead's bubble, or for the room's own the last block before it, after which it is drawn.
+  const soughtAt = (entryId: string) => {
+    const id = bubbleOf(entryId) ?? entryId, index = grouped.findIndex(block => block.kind === 'message' && block.entry.id === id);
+    const at = index < 0 ? roomInserts.find(({ key }) => key === entryId || key === messageOf(entryId))?.at : undefined;
+    if (at == null) return index;
+    const after = grouped.findIndex(block => (block.kind === 'message' ? block.entry : block.entries[0]).at > at);
+    return after === 0 ? pages.hasEarlier ? -1 : 0 : (after < 0 ? grouped.length : after) - 1;
+  };
   // A quote leads somewhere while its message is drawn, by the lead's conversation or the room, or an earlier page is left. Told anew only when that changes.
   const inRoom = roomInserts.map(({ key }) => key);
   const leadsTo = useHeld(paused, () => (entryId: string) => earlier || !!bubbleOf(entryId) || inRoom.includes(entryId) || inRoom.includes(messageOf(entryId)),

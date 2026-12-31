@@ -1,3 +1,6 @@
 /* A quote whose message is not there any more is words, not a way back (reading-quote.css has its look): no pointer over it and no hover grey. */
 span.reply-quote-text { cursor: auto; }
 .reply-quote:not(:has([data-ask])) { --bg-hover: var(--soft); --bg-selected: var(--soft); cursor: auto; }
+/* While its message is looked for in the earlier conversation: a quiet spinner after the words, on the last line as 展开 is. */
+.reply-quote[aria-busy="true"], .reply-quote[aria-busy="true"] .reply-quote-text { cursor: progress; }
+.reply-quote-looking { flex: none; display: grid; place-items: center; height: calc(var(--lh-ui) * var(--reading-text)); }
