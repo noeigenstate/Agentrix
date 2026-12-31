@@ -72,11 +72,13 @@ function Plan({ plan, source }: { plan: string; source: boolean }) {
 }
 
 // What Agentrix itself states about the request, an item each, and under it what the agent wrote, in a box of its own: they scroll together above the buttons.
-// Many statements scroll by themselves (native-request.css), so that the start of the agent's text is in sight under them.
+// Many statements scroll by themselves (native-request.css), so that the start of the agent's text is in sight under them. In a low card a line pinned to the
+// foot of the box (placed there by the sheet) says that more follows.
 type ToldProps = { facts: string[]; preview: string; plan: boolean; source: boolean; label: string };
 function Told({ facts, preview, plan, source, label }: ToldProps) {
   const by = useId();
   return <div className="native-told" role="region" tabIndex={0} aria-label={label}>
+    <p className="native-more" aria-hidden={true}>{t('下面还有 ↓')}</p>
     {facts.length > 0 && <>
       <p id={by} className="native-by">{t('Kapelo 的说明')}</p>
       <div className="native-stated"><ul className="native-facts" aria-labelledby={by}>{facts.map((fact, index) => <li key={index}>{fact}</li>)}</ul></div>
@@ -235,7 +237,8 @@ export function NativeRequestCard({ request, terminalId, sessionId, who, mark }:
   const facts = request.facts ?? [], preview = asking && !form ? '' : request.preview;
   const title = linked ? t('它请你打开一个网页') : asking ? t(form ? KIND_WORDS.elicitation : KIND_WORDS.question)
     : t(request.title || own(KIND_WORDS, request.kind) || '它在等你的回答');
-  return <section className={`reading-choice native-request${asking ? ' is-question' : ''}`} role="group" aria-label={title} aria-busy={busy}>
+  const look = asking ? ' is-question' : linked ? '' : request.kind === 'command' ? ' is-approval is-command' : ' is-approval';
+  return <section className={`reading-choice native-request${look}`} role="group" aria-label={title} aria-busy={busy}>
     <div className="reading-choice-head">{mark}{who && <span className="reading-choice-who">{who}</span>}<strong>{title}</strong>
       {plan && preview && <button type="button" className="text-button" aria-pressed={source} onClick={() => setSource(!source)}>{t('源码')}</button>}</div>
     {request.asker && <p className="reading-choice-hint native-asker">{t('由助手 {name} 提出', { name: request.asker })}</p>}

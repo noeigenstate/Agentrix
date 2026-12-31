@@ -136,7 +136,7 @@ function linkFor(ssh, options) {
 // A terminal of an SSH project, with its requests for the files, Git and conversations there.
 class RemoteConnection {
   constructor(project, options, connect = linkFor) {
-    const { auth, sessionKey, onEvent, onControl, onReady, codingPath, readingNote = '', guide = null } = options;
+    const { auth, sessionKey, onEvent, onControl, onReady, codingPath, readingNote = '', guide = null, translate = text => text } = options;
     const dispatchFile = path.join(options.integrationDir, 'dispatch.cjs');
     const { runtimeFiles, dispatchCompanions } = require(dispatchFile);
     const dispatchHelper = fs.readFileSync(dispatchFile, 'utf8'), dispatchModules = runtimeFiles();
@@ -146,7 +146,7 @@ class RemoteConnection {
     this.terminalDecoder = new StringDecoder('utf8');
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     this.ready.catch(() => {});
-    this.onEvent = onEvent; this.onReady = onReady;
+    this.onEvent = onEvent; this.onReady = onReady; this.translate = translate;
     // A role helper's connection to the role control, which the worker carries over this channel (features/ssh/control-tunnel.cjs).
     this.onControl = onControl;
     this.link = connect(project.ssh, options);
@@ -267,8 +267,9 @@ class RemoteConnection {
   }
   fail(error) {
     if (this.closed) return;
+    // The reason stays as written, for the window to translate; the terminal's text is final, so it is translated here.
     this.error = error.message;
-    this.events.emit('data', `\r\n[SSH] ${error.message}\r\n`);
+    this.events.emit('data', `\r\n[SSH] ${this.translate(error.message)}\r\n`);
     this.close(error); this.emitExit(255);
   }
   close(error = new Error('SSH 连接已关闭。')) {

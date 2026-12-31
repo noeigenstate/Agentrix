@@ -9,7 +9,7 @@ import { knownTime } from '../../shared/time.ts';
 import { memberMark, stuckMinutes, timeRuns, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
-import { stoppedEnd, type MemberWindowRequest } from './member-window.ts';
+import { isLiveRow, leftOpenStep, stoppedEnd, type MemberWindowRequest } from './member-window.ts';
 import { followSeats } from './routing-store.ts';
 import type { CallRow } from './subagent-splits.ts';
 
@@ -18,8 +18,9 @@ import type { CallRow } from './subagent-splits.ts';
 export type MemberStatus = 'awaiting' | 'stuck' | 'failed' | 'working' | 'resources' | 'offline' | 'idle';
 export type Member = {
   seat: string; name: string; temporary: boolean; status: MemberStatus; unread: boolean;
-  // active: calls in progress (the ×N count); finished: the newest finished call within 最近完成's window.
-  active: CallRow[]; finished: CallRow | null; order: number;
+  // active: calls in progress (the ×N count); failed: ended failures main still lists for the lead to read; finished: the newest other ended call,
+  // done, stopped or within 最近完成's window.
+  active: CallRow[]; failed?: CallRow[]; finished: CallRow | null; order: number;
   // stuck: the run main judged stuck, with its call; presence: main's word on whether the member can take work (none: online).
   stuck?: { row: CallRow; stuck: MemberStuck } | null; presence?: MemberPresence | null;
 };
@@ -27,9 +28,9 @@ type Translate = (key: string, values?: Record<string, string | number>) => stri
 // A real failure: a run someone stopped (the lead, the owner, a dropped connection) ended as asked and is no red mark (member-window stoppedEnd).
 const failedRow = (row: CallRow | null | undefined) => !!row?.item.failure && !stoppedEnd(row.item.failure);
 
-// A failure in the live list that the member's newest finished run, begun after it and not failed, has left behind.
-const outdone = (row: CallRow, newest: CallRow | null) => failedRow(row) && row.item.endedAt != null && !!newest && !newest.item.failure
-  && (newest.item.startedAt ?? -Infinity) >= row.item.endedAt;
+// An ended failure that a later finished run of the same member, begun after it and not failed, has left behind.
+const outdone = (row: CallRow, later: CallRow) => row.item.endedAt != null && !later.item.failure && (later.item.startedAt ?? -Infinity) >= row.item.endedAt;
+const newestEnd = (a: CallRow, b: CallRow) => (b.item.endedAt ?? Number.MAX_VALUE) - (a.item.endedAt ?? Number.MAX_VALUE);
 
 // Sort tiers: waiting for the owner, then stuck, failed, working or starting, then an unread reply, then idle or offline.
 const tierOf = (member: Member) => member.status === 'awaiting' ? 0 : member.status !== 'idle' && member.status !== 'offline' ? 1 : member.unread ? 2 : 3;
@@ -79,15 +80,20 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
   };
   // A failure from before this start of the app is no member's state and brings no temporary member; its window and the conversation keep it.
   const current = (row: CallRow) => !row.item.earlier;
-  for (const row of active.filter(current)) memberOf(row).active.push(row);
-  for (const row of finished.filter(current)) { const member = memberOf(row); member.finished ??= row; }
+  // Main lists a run that failed, was stopped or is under review a while after its end: nobody is at work on it.
+  const over = [...active.filter(row => !isLiveRow(row) && !failedRow(row)), ...finished].filter(current).sort(newestEnd);
+  for (const row of active.filter(current)) {
+    const member = memberOf(row);
+    if (isLiveRow(row)) member.active.push(row);
+    else if (failedRow(row) && !over.some(later => outdone(row, later) && memberOf(later) === member)) (member.failed ??= []).push(row);
+  }
+  for (const row of over) memberOf(row).finished ??= row;
   for (const member of members.values()) {
-    member.active = member.active.filter(row => !outdone(row, member.finished));
     member.unread = !!member.finished && unread(member.seat, member.finished);
     const stuckRow = [...member.active, ...member.finished ? [member.finished] : []].find(row => row.item.stuck);
     member.stuck = stuckRow?.item.stuck ? { row: stuckRow, stuck: stuckRow.item.stuck } : null;
-    // A failure shows even beside parallel work: a live call that failed, or a finished one the owner has not looked at yet.
-    const failed = member.active.some(failedRow) || failedRow(member.finished) && member.unread;
+    // A failure shows even beside parallel work: one still listed, or a finished one the owner has not looked at yet.
+    const failed = !!member.failed || member.active.some(failedRow) || failedRow(member.finished) && member.unread;
     const awaiting = member.active.some(row => !!row.item.awaiting);
     const mark = memberMark({ awaiting, stuck: !!member.stuck || failed, working: member.active.length > 0, presence: member.presence });
     const held = mark === 'working' && member.active.every(row => row.item.waitingFor);
@@ -119,17 +125,22 @@ export const stuckChange = (member: Member, now: number) => member.stuck ? membe
 const urgency = (row: CallRow) => row.item.awaiting && row.item.endedAt == null ? 4 : row.item.stuck || failedRow(row) ? 3
   : row.item.state === 'starting' || row.item.waitingFor ? 1 : row.item.endedAt == null ? 2 : 0;
 const before = (a: CallRow, b: CallRow) => urgency(a) - urgency(b) || (a.item.startedAt ?? -Infinity) - (b.item.startedAt ?? -Infinity);
-// The call a card speaks for: the most pressing one in progress (the newest of its kind), and a failure the owner has not seen ahead of
+// The call a card speaks for: the most pressing one in progress or failed (the newest of its kind), and a failure the owner has not seen ahead of
 // calls that are only running or starting. The order main lists calls in says nothing about which one matters.
 export function leadingRow(member: Member) {
-  const live = member.active.reduce<CallRow | null>((best, row) => !best || before(best, row) <= 0 ? row : best, null);
+  const live = [...member.active, ...member.failed ?? []].reduce<CallRow | null>((best, row) => !best || before(best, row) <= 0 ? row : best, null);
   const unseenFailure = member.unread && failedRow(member.finished) ? member.finished : null;
   return live && (urgency(live) >= 3 || !unseenFailure) ? live : unseenFailure ?? live;
 }
 
-// What a member's window is asked for: a failed member's opens on the failed task its card speaks for, any other's on what it is doing.
-export const memberRequest = (projectId: string, member: Member, trigger: HTMLElement | null): MemberWindowRequest =>
-  ({ projectId, seat: member.seat, ...(member.status === 'failed' && { last: leadingRow(member) }), trigger });
+// What a member's window is asked for: a failed member's opens on the failed task its card speaks for, one with nothing to do on the last task it
+// ended, and any other's on what it is doing.
+export function memberRequest(projectId: string, member: Member, trigger: HTMLElement | null): MemberWindowRequest {
+  const last = member.status === 'failed' ? leadingRow(member) : member.status === 'idle' || member.status === 'offline' ? member.finished : null;
+  return { projectId, seat: member.seat, ...(last && { last }), trigger };
+}
+// An ended task the owner may still have to act on (it failed, or left a step open): its window stays on it when the member starts another.
+export const staysShown = (row: CallRow) => failedRow(row) || leftOpenStep(row.item);
 
 // The idle line's model: the seat's accepted model, shortened to its catalog label.
 export function seatModel(info: SeatsInfo | null | undefined, seat: string) {

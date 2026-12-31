@@ -60,6 +60,18 @@ function diagnosticLine(value, { limit = 160, mask } = {}) {
   return typeof value === 'string' ? clip(line(redactor([], mask)(value)), limit) : '';
 }
 
+// What the owner reads of a Codex member that did not start, or null where the readers (room-launch.cjs startFailure) have a
+// sentence for the code: a missing CLI, a refused launch, the sign-in and a timeout.
+const CODEX_START = {
+  unsupported_codex_version: 'Codex 版本过低，请升级后重试。', unsupported_codex_capabilities: '当前版本的 Codex 不支持所需功能，请升级后重试。',
+  thread_in_use: '该 Codex 会话正在其他终端运行。',
+};
+function codexStartWords(stage, category, code) {
+  if (['auth', 'rpc_timeout', 'codex_cli_required'].includes(category)) return null;
+  if (['resolve_executable', 'spawn'].includes(stage) && ['ENOENT', 'EACCES', 'EPERM'].includes(category)) return null;
+  return CODEX_START[code] ?? 'Codex 没有启动成功。请再试一次；如果仍然这样，请检查它能否正常启动。';
+}
+
 // The values of the environment's credential variables, masked wherever they appear.
 const envMask = env => text => Object.entries(env).reduce((value, [name, secret]) =>
   /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)/i.test(name) && typeof secret === 'string' && secret.length >= 8
@@ -96,4 +108,4 @@ function readHelperLogTail(file, { maxLines = 20, maxReadBytes = 32768, maxChars
   finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
 }
 
-module.exports = { startupDetail, stderrTail, stderrCollector, diagnosticLine, deniedAction, readHelperLogTail };
+module.exports = { startupDetail, codexStartWords, stderrTail, stderrCollector, diagnosticLine, deniedAction, readHelperLogTail };

@@ -33,15 +33,20 @@ function carriedEsm(runtime, cjsPath, mjsPath) {
 }
 
 // A server runs the code, not the notes on it: whole-line comments go out as blank lines, so an error there still names the line it has
-// here. A Windows checkout's line endings go too. The shims keep both, as their launchers hold scripts of other languages.
+// here. The indentation and a Windows checkout's line endings go too. The shims keep both, as their launchers hold scripts of other languages.
 const COMMENT_LINE = /^[ \t]*\/\/[^\r\n]*/gm;
+const INDENTATION = /^[ \t]+/gm;
 // '${}' is harmless in a comment and a syntax error in a template string: a module that no longer compiles with it has text there.
-function commentsOnly(text) {
-  try { new vm.Script('(() => {' + text.replace(COMMENT_LINE, '//${}') + '\n})'); return true; }
+function compiles(text) {
+  try { new vm.Script('(() => {' + text + '\n})'); return true; }
   catch { return false; }
 }
-const codeOnly = files => Object.fromEntries(Object.entries(files).map(([file, text]) =>
-  [file, file.startsWith('shims/') ? text : (commentsOnly(text) ? text.replace(COMMENT_LINE, '') : text).replaceAll('\r\n', '\n')]));
+// The text of a module as a server gets it. A quoted string that goes on over a line's end would lose its spaces unseen, so such a module keeps all.
+function sentText(source) {
+  const text = source.replaceAll('\r\n', '\n'), code = compiles(text.replace(COMMENT_LINE, '//${}')) ? text.replace(COMMENT_LINE, '') : text;
+  return !code.includes('\\\n') && compiles(code.replace(INDENTATION, '/*${}*/')) ? code.replace(INDENTATION, '') : code;
+}
+const codeOnly = files => Object.fromEntries(Object.entries(files).map(([file, text]) => [file, file.startsWith('shims/') ? text : sentText(text)]));
 
 function runtimeFiles({ runtime, outboxFile, shims }) {
   const read = file => fs.readFileSync(path.join(runtime, file), 'utf8');
@@ -58,4 +63,4 @@ function runtimeFiles({ runtime, outboxFile, shims }) {
   return Object.defineProperty(files, 'toJSON', { value: () => codeOnly(shared) });
 }
 
-module.exports = { runtimeFiles };
+module.exports = { runtimeFiles, sentText };

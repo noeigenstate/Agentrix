@@ -632,9 +632,10 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
     if (snapshots) parts.push(snapshots);
   }
   if (workers.isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(teams.roleChanges(options));
-  if (options.role === roles.get('review')) parts.push('# Checking\n\nOthers may still change these files: where they are few, check a temp copy. Never sleep or wait for another role. '
+  if (options.role === roles.get('review')) parts.push('# Checking\n\nOthers may still change these files: where they are few, check a temp copy; never start over for a change, name it. '
+    + 'Never sleep or wait for another role. '
     + 'Keep each script you write to about 10 seconds. '
-    + 'Blocking: what breaks the task\'s own words or loses data; all else is a suggestion. '
+    + 'Blocking: what breaks the task\'s own words or loses data; all else is a suggestion, three at most. '
     + 'After about 10 minutes, hand back what you have and say what is open.');
   const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
     Buffer.from(handsBack ? TASK_HANDBACK : '')]);
@@ -2608,7 +2609,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       else if (event.type === 'usage.updated' && !event.replay) output.nativeUsage(event.payload, !!(options.resume || resumeSession));
       else if (event.type === 'limits.updated' && !event.replay && usesAppServer) reportAccount(event.payload);
       else if (event.type === 'error' && !event.replay) {
-        noteFail(event.payload.code || event.payload.message);
+        // This code names no cause, and the first reason noted is kept: its message counts, and none while the CLI tries again.
+        if (event.payload.code !== 'provider_error') noteFail(event.payload.code || event.payload.message);
+        else if (!event.payload.willRetry) noteFail(event.payload.message);
         if (event.payload.code === 'billing_identity_mismatch' || event.payload.stage === 'startup'
           && ['sdk_initialization_timeout', 'sdk_startup_failed', 'native_cli_required', 'native_cli_outdated'].includes(event.payload.code)) {
           signal('transport', { path: 'claude-sdk', reason: event.payload.message });
@@ -2868,8 +2871,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               'frame_limit', 'write_failed', 'invalid_response', 'invalid_json', 'invalid_frame', 'invalid_payload', 'truncated_frame', 'sandbox_mismatch',
               'approval_policy_mismatch', 'invalid_thread', 'thread_in_use', 'unsupported_codex_capabilities',
               'unsupported_codex_version'].includes(error.code || error.message) ? error.code || error.message : 'runtime_failed';
-          const detail = missing || ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? `：${(missing || error).message}` : '';
-          throw new Error(`Codex app-server startup failed (${stage}/${category})${detail}`);
+          // Over SSH the owner's side has a sentence of its own for a bare code (room-launch.cjs remoteLaunchFailure).
+          const words = missing || ['sandbox_mismatch', 'approval_policy_mismatch'].includes(category) ? (missing || error).message
+            : ssh ? null : fails.codexStartWords(stage, category, error.code);
+          throw new Error(`Codex app-server startup failed (${stage}/${category})${words ? `：${words}` : ''}`);
         }
         child = { pid: activeRuntime.pid, exitCode: null };
         const read = activeRuntime.readLimits().catch(error => {

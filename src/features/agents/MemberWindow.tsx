@@ -1,7 +1,8 @@
 // A member's window, opened from its row in the directory or from the conversation: only the tasks it is doing now (a list only when there are
 // several, the one waiting for the owner first and chosen), each with its stages, counts and steps as they happen; an idle member shows one
 // sentence and its model. The roles' talk the shown run took part in (asking or answering) is drawn among its steps by time as chat messages; it is
-// private, so it lights no unread mark. A finished run opened from the conversation, or the failed task a card opened, stands alone, its report on top. A run that ends while the window is
+// private, so it lights no unread mark. A finished run opened from the conversation, or the last task a card opened, stands alone, its report on top;
+// a task handed back makes way for the next one, and one whose record is gone reads as nothing to do. A run that ends while the window is
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
@@ -22,7 +23,7 @@ import { brandIconOf } from './AgentBrandIcon';
 import { effortWord, failureText, isStopping, stopLabel, stopNote, stopWorker } from './AgentCalls';
 import { agentOfModel, ranModel, resolveSeatId } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, useUiVersion, type CallRow } from './subagent-splits.ts';
-import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
+import { directoryMembers, markSeen, seatModel, staysShown, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, atLogEnd, canStop, clockOf, countWords, heldFor, isLiveRow, isLiveState,
   isRemote, leftOpenStep, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stateText, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
@@ -49,7 +50,7 @@ function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) 
   const { groups, recent } = projectCalls(callSources(project.terminals), [], Date.now());
   const rows = groups.flatMap(group => group.rows), finished = recent.map(entry => entry.call);
   const member = directoryMembers({ roles: teamRoles(info), active: rows, finished, t, unread: () => false }).find(item => item.seat === seat) ?? null;
-  const live = member?.active.filter(isLiveRow) ?? [], seen = useRef(new Map<string, CallRow>());
+  const live = member?.active ?? [], seen = useRef(new Map<string, CallRow>());
   const current = new Map([...rows, ...finished].map(row => [taskKey(row), row]));
   // A kept task is read again from main's lists; one that left them still live is drawn as ended now, and one that ended stays as it ended.
   const kept = [...seen.current].filter(([key]) => !live.some(row => taskKey(row) === key))
@@ -78,12 +79,15 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const [chosen, choose] = useState<string | null>(null);
   useUiVersion();
   // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
-  const layout = windowLayout({ live, kept, runId: request.runId, last: request.last, chosen });
-  const origin = !layout.pinned ? null : request.last ? t('这个成员最近一次的任务') : t('从对话里打开的这一次任务');
+  const stays = !!request.last && staysShown(request.last), last = stays || !live.length && !kept.length ? request.last : null;
+  const layout = windowLayout({ live, kept, runId: request.runId, last, chosen });
+  const origin = !layout.pinned ? null : last ? lastWords(!!info && !live.length) : t('从对话里打开的这一次任务');
   const row = layout.selected ?? (layout.pinned ? [...listed.values()].find(item => runIdOf(item) === layout.runId) ?? null : null);
   const runId = layout.pinned ? layout.runId : row && runIdOf(row);
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
+  // The card's word was a report: with neither it nor a step kept, there is nothing of that task to show. A stopped one still says what happened.
+  const gone = !!last && !stays && !last.item.failure && read.loaded && !isRemote(read.view) && !view?.report && !view?.steps.length;
   const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
   // The clock ticks only for time that runs: the shown run starting or running, not stuck, and a listed task neither stuck, waiting for the owner nor held.
   const state = taskState(row, view), running = (state === 'starting' || state === 'running') && (!row || timeRuns(row.item));
@@ -103,10 +107,10 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].filter(tabStop), at = items.indexOf(document.activeElement as HTMLElement);
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
-  const shown = row || layout.pinned, status = headStatus(member, live, state === 'waiting');
+  const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting');
   return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
-      <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
+      <WindowHead id={nameId} name={name} seat={seat} member={member} row={gone ? null : row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
         stop={row && stoppable && <StopTask key={stoppable} row={row} />} onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} moving={moving} onPick={key => choose(key)} />}
       <section className="member-window-main">
@@ -117,6 +121,9 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     </div>
   </div>;
 }
+
+// The line under a last task's title; resting: the member has no task in progress, which it then says.
+const lastWords = (resting: boolean) => [t('这个成员最近一次的任务'), ...resting ? [t('已结束'), t('现在没有在做的任务')] : []].join(' · ');
 
 function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
   const seatModelId = (info?.current ?? info?.effective)?.[seat]?.model;
@@ -169,7 +176,7 @@ function StopTask({ row: { terminalId, item } }: { row: CallRow }) {
       <button type="button" className="button small" aria-label={label} onClick={() => { ask(false); void stopWorker(terminalId, item.id); }}>{t('停止')}</button>
       <button type="button" className="button small" data-stop-focus onClick={() => ask(false)}>{t('取消')}</button></span>
     : <button type="button" className="icon-button" data-stop-focus aria-label={label} title={t(pending ? '正在停止' : '停止')} aria-disabled={pending || undefined}
-      onClick={() => { if (!pending) ask(true); }}><Stop size={16} /></button>}</span>;
+      onClick={() => { if (!pending) ask(true); }}><Stop size={16} weight="fill" /></button>}</span>;
 }
 
 function WindowHead({ id, name, seat, member, row, info, status: { mark, dot, words }, moving, stop, onMention, onClose }: {

@@ -3,11 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "没回答的问题不再丢", text: "总指挥或成员问你的问题，重启后仍会标出来，直到你回答为止。", highlight: true },
-  { title: "小卡片看得到问题", text: "总览里有四个或更多项目时，问题会一直显示在回答按钮上方。" },
-  { title: "额度恢复时间更准", text: "五小时和每周额度都用完时，用量面板显示真正能继续使用的时间。" },
-  { title: "系统提示不挡操作", text: "系统占用过高的提示移到了标题栏，不再盖住输入框和按钮。" },
-  { title: "自动更新不再卡住", text: "未发送消息里的图片已经不存在时，不会再一直拦住自动更新。" },
-  { title: "键盘操作更顺手", text: "在设置里用键盘切换选项或恢复默认后，焦点不再丢失。" },
-  { title: "大屏幕看得更多", text: "窗口较大时，设置窗口更高，文件和 Git 侧栏更宽，长路径更容易看清。" },
+  { title: "先看清命令再允许", text: "总览的小卡片里，要你批准的命令会显示在按钮上方；没显示完时会注明“下面还有”。", highlight: true },
+  { title: "成员停下就显示停下", text: "停止成员后，卡片马上显示已停止，数量也只算正在做的任务。" },
+  { title: "点成员看上次汇报", text: "成员做完后，点它的卡片就能看到最近一次任务的汇报。" },
+  { title: "失败原因说得更清楚", text: "成员没启动或中途退出时，会用日常的话说明；总指挥也会知道原因。" },
+  { title: "没测完不算通过", text: "测试还在运行时，成员窗口不再提前显示全部通过。" },
+  { title: "菜单里能搜索项目", text: "在总览打开左上角的应用菜单，就能搜索项目。" },
+  { title: "服务器项目更好用", text: "添加服务器项目时按钮不再被挤出窗口；断开后按钮写明重新连接。" },
 ];

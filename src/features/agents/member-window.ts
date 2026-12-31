@@ -156,7 +156,8 @@ function commandText(step: RunStep, t: Translate) {
   if (isCheck(step) && passed != null && failed != null) {
     return failed ? t('{phrase}：{passed} 项通过、{failed} 项没过', { phrase, passed, failed }) : t('{phrase}：{passed} 项全部通过', { phrase, passed });
   }
-  if (isCheck(step)) return t(step.status === 'failed' ? '{phrase}，没过' : '{phrase}，通过', { phrase });
+  if (isCheck(step) && step.status !== 'done') return t(step.status === 'failed' ? '{phrase}，没过' : '{phrase}，通过', { phrase });
+  // A check whose end was not told (done) has ended, and no more is known of it.
   return t(step.status === 'failed' ? '{phrase}，出错' : '{phrase}，完成', { phrase });
 }
 // One plain sentence per step: what it did, how many, where; a command or check says whether it passed, and a step cut off before it ended says that instead.

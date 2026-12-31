@@ -21,6 +21,9 @@ button, input, select { -webkit-tap-highlight-color: transparent; }
    the conversation has a ring of its own (reading.css). */
 :where(a, summary):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 :where([role="tab"], [tabindex="0"]:not(.reading-scroll)):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* Title bar buttons and a dialog's icon buttons stand at an edge that would cut a ring outside them: theirs lies inside. */
+.titlebar button:focus-visible, .window-actions button:focus-visible, dialog .icon-button:focus-visible, [role="dialog"] .icon-button:focus-visible,
+[role="dialog"] .seats-btn.is-icon:focus-visible { outline-offset: -2px; }
 input { color: var(--text-1); }
 ::selection { background: var(--bg-selected); }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -72,7 +75,6 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
 .home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: var(--fs-meta); font-weight: var(--fw-strong); line-height: 17px; text-align: center;
   color: var(--button-primary-text); background: var(--button-primary); }
-.home-nav :is(button):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* Full screen (Windows and Linux): the title bar slides up out of the way; touching the top edge, tabbing into the bar or an open app menu (drawn on the page body) brings it back over the content.
    Only keyboard focus counts: the focus a click leaves on a button would keep the bar down after the pointer has gone. */
 .app-shell.titlebar-auto .titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; transform: translateY(-100%); transition: transform var(--motion-enter) var(--ease-out); }

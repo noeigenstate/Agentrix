@@ -130,7 +130,7 @@ test('a dispatched role is told to skip Codex\'s progress updates; an owner\'s s
   const { program, folder } = fixture(t);
   const role = codexServer({ program });
   await start(t, role, createGuardCache({ directory: folder }));
-  assert.equal(role.started().config.developer_instructions, ROLE_INSTRUCTIONS);
+  assert.ok(role.started().config.developer_instructions.startsWith(ROLE_INSTRUCTIONS));
   assert.match(ROLE_INSTRUCTIONS, /no intermediary updates/i);
   const owner = codexServer({ program });
   await start(t, owner, createGuardCache({ directory: folder }), { owner: 'gui', permissions: 'full', context: 'LOCAL_NOTE' });

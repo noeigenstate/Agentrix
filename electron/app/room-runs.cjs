@@ -2,7 +2,7 @@ const { agentOfModel } = require('../features/routing/seat-rules.mjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
-const { roomSeatName, missingCli, authFailure, permissionFailure } = require('./room-launch.cjs');
+const { roomSeatName, missingCli, authFailure, permissionFailure, startFailure } = require('./room-launch.cjs');
 
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 // A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
@@ -136,6 +136,19 @@ function listed(json, limit, length) {
 }
 const CHECK_STATES = new Set(['pass', 'fail', 'skipped', 'error', 'running']);
 
+// The helper's own code before its words for the owner: it stays in the run's details and in the log.
+const START_CODE = /^Codex app-server startup failed \([^)]*\)/;
+// Details of a start that tell the owner nothing: that code alone, another code, or the helper's own note.
+const NO_WORDS = new RegExp(`${START_CODE.source}$|^[a-z][a-z0-9]*(?:[._][a-z0-9]+)+$`
+  + '|^(?:worker ended without execution evidence|helper ended before confirmation(?: \\([^)]*\\))?)$');
+const PROGRAM_GONE = /^(?:disconnected|closed|write_failed|process_(?:exited|failed))$/;
+function startSummary(detail, agent, remote) {
+  if (remote) return NO_WORDS.test(detail) ? '远程角色未能启动，请重试。' : `角色未能启动。${detail}`;
+  if (!NO_WORDS.test(detail)) return startFailure({ message: detail }, agent);
+  const said = startFailure({ message: detail }, agent), name = adapterOf(agent)?.manifest.label ?? '角色使用的 CLI';
+  return said === `角色未能启动。${detail}` ? `${name} 没有启动成功。请再试一次；如果仍然这样，请检查它能否正常启动。` : said;
+}
+
 function failureSummary(failure, event, { remote = false, agent } = {}) {
   if (!failure) return '';
   const reason = failure.reason ?? event?.reason ?? null;
@@ -144,15 +157,16 @@ function failureSummary(failure, event, { remote = false, agent } = {}) {
   const stoppedBy = failure.stoppedBy ?? (reason === 'killed' ? event?.stoppedBy : undefined);
   if (settledState({ reason, exitCode, detail, stoppedBy }) !== 'failed') return '';
   if (detail) {
-    if (/[一-鿿]/.test(detail)) return detail;
+    if (/[一-鿿]/.test(detail)) return detail.replace(new RegExp(START_CODE.source + '：'), '');
     const cliAgent = agent ?? failure.agent ?? event?.agent ?? null;
     if (reason === 'unconfirmed') {
       if (missingCli(detail, cliAgent)) return remote ? '找不到这个角色需要的 CLI，请先在远程服务器上安装。' : '找不到这个角色需要的 CLI，请先安装。';
       if (remote && authFailure('', detail)) return '这个角色使用的 CLI 在远程服务器上尚未登录，请先登录后重试。';
       if (remote && permissionFailure('', detail, cliAgent)) return '远程角色启动被拒绝，请检查权限后再试。';
-      return `角色未能启动。${detail}`;
+      return startSummary(detail.replace(/^run_failed: /, ''), cliAgent, remote);
     }
-    return `执行失败。${detail}`;
+    if (PROGRAM_GONE.test(detail)) return '成员的程序意外结束了，这次任务没有做完。';
+    return NO_WORDS.test(detail) ? '执行失败。' : `执行失败。${detail}`;
   }
   const refusal = failure.refusal ?? event?.refusal ?? event?.refused?.[0]?.reason ?? null;
   if (reason === 'unconfirmed') return remote ? '远程角色未能确认启动，请重试。' : '角色未能确认启动。';

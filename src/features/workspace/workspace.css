@@ -104,6 +104,9 @@
   padding: 0 8px; border-radius: var(--radius-pill); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-size: 12px; font-weight: 400; line-height: 20px; color: var(--text-3); }
 .focus-mode .panel-name small { --tag-most: 280px; }
+/* A server's name also takes the room nothing else needs. It asks for no more than the tag above (its width, which only the header's sharing out reads), so the time
+   and the project's name keep their places before it. */
+.panel-name .ssh-project-label { width: calc-size(max-content, min(size, var(--tag-most))); max-width: max-content; }
 .panel-name small svg { vertical-align: -2px; margin-right: 3px; }
 /* The time is whole or not there: with less room than its words they wrap after an empty first item, out of the one line shown. */
 .panel-meta { display: flex; flex: 0 99999 auto; flex-wrap: wrap; min-width: 0; height: var(--lh-meta); overflow: hidden; white-space: nowrap;
@@ -113,7 +116,6 @@
 .panel-header .icon-button, .panel-header .voice-button { width: 32px; height: 32px; }
 .panel-menu-anchor { position: relative; }
 .session-label { display: flex; align-items: center; gap: 5px; font: 400 var(--fs-meta) var(--font-mono); letter-spacing: .3px; color: var(--text-3); }
-.ssh-project-label { max-width: 130px; }
 /* The state tag: a soft tag in its colour while it wants something or runs, plain grey words with a coloured dot at rest; the dot says the same by shape. Its tint is mixed into
    --tag-ground, the header's colour at rest or hovered, so it stands the same step over both and its words stay at 4.5:1. */
 .status-badge { display: flex; align-items: center; gap: 6px; height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);

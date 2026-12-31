@@ -101,7 +101,7 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState('appearance'), [settingsFocus, setSettingsFocus] = useState(false);
   const [updates, setUpdates] = useState<AppUpdateState | null>(null);
   const [query, setQuery] = useState('');
-  // With only a few projects the search box is a single icon; Ctrl+K or a click opens it.
+  // The search box shows once its shortcut or the app menu opens it.
   const [searchOpen, setSearchOpen] = useState(false);
   useEffect(() => { if (searchOpen) queryInput.current?.focus(); }, [searchOpen]);
   const { root: focusMotionRoot, focusedId, focus: setFocusedId } = useProjectFocusMotion(workspace?.settings.focusAnimation || 'smooth');
@@ -263,9 +263,10 @@ export function App() {
   // In the overview the card last used or holding the focus counts only while it is on screen: one the search hides or one removed is no target.
   const currentProject = useCallback(() => focusedId || [lastProject.current, document.activeElement?.closest<HTMLElement>('[data-project-id]')?.dataset.projectId]
     .find(id => !!id && navigation.current.includes(id)), [focusedId]);
+  const openSearch = useCallback(() => { setSearchOpen(true); nextFrame(() => queryInput.current?.focus()); }, [nextFrame]);
   // What a shortcut does; the app menu's commands of the same name run it too.
   const runAction = useCallback((action: ShortcutAction) => {
-    if (action === 'search' && !focusedId) { setSearchOpen(true); nextFrame(() => queryInput.current?.focus()); }
+    if (action === 'search') { if (!focusedId) openSearch(); }
     else if (action === 'addProject') setAddOpen(true);
     else if (action === 'voice') void quickDictation(reportError);
     else if (action === 'overview') void returnToGrid();
@@ -302,7 +303,7 @@ export function App() {
       });
       else { focusOverviewProject(next); showProjectSwitch(next); }
     }
-  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch, nextFrame]);
+  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch, nextFrame, openSearch]);
   useEffect(() => {
     // App shortcuts (configurable in settings). In text boxes and the editor, standard editing keys such as
     // Ctrl+A keep their meaning; in terminals and elsewhere the shortcut wins, before xterm sees the key.
@@ -365,21 +366,23 @@ export function App() {
   const bareTitlebar = isMac && fullScreen && !searchShown;
   const titlebar = useMemo(() => !bareTitlebar && <div className="titlebar">
     {!isMac && <AppMenu fullScreen={fullScreen} canReturn={expanded} updateReady={updateReady}
-      onAddProject={() => setAddOpen(true)} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()} onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
+      onAddProject={() => setAddOpen(true)} onSearch={openSearch} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()}
+      onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
     {!nativeTitlebar && <nav className="home-nav" aria-label={t('页面')}>
       <button type="button" aria-current={expanded ? undefined : 'page'} aria-label={t('返回总览')} title={t('返回总览 · {key}', { key: shortcut('overview') })} onClick={() => void returnToGrid()}><SquaresFour size={NAV_ICON_SIZE} />{t('总览')}</button>
       <button type="button" aria-current={expanded ? 'page' : undefined} onClick={openWorkbench}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
     </nav>}
     <div className="titlebar-space" />
     <div className="titlebar-tools">
-      {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) and shows while in use. Settings and adding a project are in
+      {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) or the app menu and shows while in use. Settings and adding a project are in
           the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
       {searchShown && <div className="search-input"><MagnifyingGlass size={16} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={16} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
       {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
     </div>
     <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={16} /></IconButton></div>
   </div>,
-  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, paneToggle, activityPane, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
+  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, paneToggle, activityPane,
+    openSearch, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
   const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
     {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running}
     hideNoise={!!hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}

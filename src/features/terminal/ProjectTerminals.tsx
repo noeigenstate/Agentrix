@@ -149,7 +149,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
               error={error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={openLink} />}
           {noted && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
-        {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t('重新启动')}</button>}
+        {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart"
+          onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t(project.kind === 'ssh' ? '重新连接 SSH' : '重新启动')}</button>}
       </section></div>;
     })}
     {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. It is one

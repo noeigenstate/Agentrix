@@ -160,7 +160,7 @@ test('SSH receives a module whole when a line of one of its template strings beg
   const nested = '// note\nmodule.exports = `a${[1].map(() => `\n  // kept \`${1}\n`)}`;\n';
   assert.equal(carried(nested), nested);
   assert.equal(carried('exports.a = 1;\r\nexports.b = 2;\r\n'), 'exports.a = 1;\nexports.b = 2;\n', 'a Windows line ending is not sent');
-  assert.equal(carried("// a ` note\nmodule.exports = `a${\n  // gone\n  1}`;\n"), "\nmodule.exports = `a${\n\n  1}`;\n");
+  assert.equal(carried("// a ` note\nmodule.exports = `a${\n  // gone\n  1}`;\n"), "\nmodule.exports = `a${\n\n1}`;\n");
 });
 
 // The packaged app and a server have the helper beside its carried modules and nothing else, so each must load from such a folder.

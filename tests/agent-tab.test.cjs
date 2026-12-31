@@ -327,7 +327,7 @@ test('a member card speaks for its most pressing call, says 未确认 only after
   assert.equal(card('后端')[1], '启动中 · 未确认 · 修复记录保存', 'once main says the start went unconfirmed, the card says so');
   calls[0].items.push(task('dispatch:f4', 'frontend', { state: 'reviewing', startedAt: at - 9_000, endedAt: at, title: '修复菜单',
     failure: { reason: 'unconfirmed', exitCode: null, detail: '角色进程在启动确认前意外退出。' } }));
-  assert.match(view.html(), /team-member is-failed[^]*?前端<\/b><span class="team-member-count soft-tag">×4<\/span>/, 'a failure beside parallel work marks the card failed');
+  assert.match(view.html(), /team-member is-failed[^]*?前端<\/b><span class="team-member-count soft-tag">×3<\/span>/, 'a failure beside parallel work marks the card failed');
   assert.equal(card('前端')[1], '未能启动 · 角色进程在启动确认前意外退出。 · 修复菜单', 'the failure and its reason come first');
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, FolderSimplePlus, GearSix } from '@phosphor-icons/react';
+import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, FolderSimplePlus, GearSix, MagnifyingGlass } from '@phosphor-icons/react';
 import { shortcut } from '../shortcuts/shortcuts';
 import { BrandMark } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
@@ -16,13 +16,13 @@ function Item({ icon, label, keys, disabled, onSelect }: { icon: ReactNode; labe
 
 // The logo and title are the app menu's button. The menu hangs under the title bar from the button's left edge, drawn on the page
 // body so the bar's clipping and the explorer cannot cover it.
-export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onReturn, onFullScreen, onSettings, onInstallUpdate }: {
+export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onSearch, onReturn, onFullScreen, onSettings, onInstallUpdate }: {
   fullScreen: boolean;
   // The projects grid is not showing: a project is open, or the decision page is.
   canReturn: boolean;
   // An update is downloaded: the button wears a dot and the menu offers to install it.
   updateReady: boolean;
-  onAddProject: () => void; onReturn: () => void; onFullScreen: () => void; onSettings: () => void; onInstallUpdate: () => void;
+  onAddProject: () => void; onSearch: () => void; onReturn: () => void; onFullScreen: () => void; onSettings: () => void; onInstallUpdate: () => void;
 }) {
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
@@ -68,6 +68,8 @@ export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onRe
     </button>
     {place && createPortal(<div ref={menu} className="dropdown app-menu" role="menu" aria-label={t('应用菜单')} tabIndex={-1} style={place} onKeyDown={onKeyDown} onBlur={onBlur}>
       <Item icon={<FolderSimplePlus size={16} />} label={t('新建项目')} keys={shortcut('addProject')} onSelect={() => choose(onAddProject)} />
+      {/* The search filters the projects grid, so it is offered only where the grid shows, as its shortcut works only there. */}
+      {!canReturn && <Item icon={<MagnifyingGlass size={16} />} label={t('搜索项目')} keys={shortcut('search')} onSelect={() => choose(onSearch)} />}
       <Item icon={<ArrowLeft size={16} />} label={t('返回项目')} keys={shortcut('overview')} disabled={!canReturn} onSelect={() => choose(onReturn)} />
       <div className="menu-divider" role="separator" />
       <Item icon={fullScreen ? <CornersIn size={16} /> : <CornersOut size={16} />} label={fullScreen ? t('退出全屏') : t('全屏')} keys={shortcut('fullscreen')} onSelect={() => choose(onFullScreen)} />

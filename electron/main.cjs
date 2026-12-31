@@ -277,7 +277,7 @@ const projectData = createProjectData({ dataDir: app.getPath('userData'), projec
 class RoomRemoteConnection extends RemoteConnection {
   constructor(project, options, connect) {
     const onReady = options?.onReady;
-    super(project, { ...options, onReady: info => {
+    super(project, { ...options, translate: t, onReady: info => {
       onReady?.(info);
       const found = store?.findTerminal(project.id);
       if (found?.project?.id) void roomHost?.refreshRoom(found.project.id, project.id).catch(report);

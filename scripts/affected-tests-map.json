@@ -91,11 +91,15 @@
     "tests/installer-script.test.cjs",
     "tests/ipc-adapter.test.cjs",
     "tests/lead-stop-notice.test.cjs",
+    "tests/lead-wake-reason.test.cjs",
     "tests/left-panel-gap.test.cjs",
     "tests/mac-menu-commands.test.cjs",
     "tests/main-material-cleanup.test.cjs",
     "tests/material-teardown.test.cjs",
+    "tests/member-last-report.test.cjs",
+    "tests/member-start-failure-words.test.cjs",
     "tests/member-stop.test.cjs",
+    "tests/member-stopped-card.test.cjs",
     "tests/memory-fixture-isolation.test.cjs",
     "tests/message-diagnostics.test.cjs",
     "tests/message-files.test.cjs",
@@ -133,18 +137,22 @@
     "tests/readme.test.cjs",
     "tests/reason-words.test.cjs",
     "tests/release-notes.test.cjs",
+    "tests/remote-connection-language.test.cjs",
     "tests/request-card-small.test.cjs",
     "tests/res-seen.test.cjs",
     "tests/role-editor-latest.test.cjs",
     "tests/room-send-attachments.test.cjs",
     "tests/round-seen.test.cjs",
+    "tests/run-steps-running-check.test.cjs",
     "tests/screen-review-15.test.cjs",
+    "tests/screen-review-16.test.cjs",
     "tests/seat-ticked-model.test.cjs",
     "tests/select.test.cjs",
     "tests/self-format-guard.test.cjs",
     "tests/session-files.test.cjs",
     "tests/settings-focus.test.cjs",
     "tests/ssh-config.test.cjs",
+    "tests/ssh-runtime-size.test.cjs",
     "tests/start-box-words.test.cjs",
     "tests/start-hint.test.cjs",
     "tests/state-updates.test.cjs",
@@ -723,7 +731,7 @@
       "reason": "Loads the installed external Agent SDK; dependency changes force full coverage."
     },
     "electron/remote-connection.cjs": {
-      "digest": "578b6cb6059cd90650841669ae3ee06f2350385985fa0090dc3082fd627f00bb",
+      "digest": "6b03c0a24d5ff5ddd6b63bf9e763497cd69ec3e968d030d628c666a7aaa2f835",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -742,7 +750,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "1a265172179d65b37ba3e2cdc4ef3f0ca8555fa432c0f9b3ded84b0ecb3e4481",
+      "digest": "ced6993fcf9549b39ad0dea375ec23215e9659ec04e236260bc81d08c8962a7a",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -877,7 +885,7 @@
         "electron/features/codex-app-server/history-list.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "2b03f56f067a0e9a2050b187be2a77ab76932e9a355685f277f252a692aaa115"
+      "digest": "b6b59f8c6d3e2dc0bda2ae2109ee8b0c92aa8fa98fab6dbfd470ebdbe599e434"
     },
     "electron/features/agy-acp/index.cjs": {
       "digest": "31db9256ea86965c1803c03c56458b5ab06f950047a5c2e2a9c882b2eb3e937f",

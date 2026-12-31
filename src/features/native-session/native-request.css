@@ -19,6 +19,7 @@
 .native-request .native-stated:not(:last-child) > .native-facts { min-height: 0; margin-bottom: 0; overflow: auto; scrollbar-gutter: stable; }
 .native-request .native-facts:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control); }
 .native-request .native-facts > li + li { margin-top: 4px; }
+.native-request .native-more { display: none; }
 /* A question in a low card (the overview with 4 or more projects): its words stay pinned over the buttons while its options scroll under them, each question's
    over its own. They lie over the conversation's top fade and as wide as an option's hover ground. A long question scrolls by itself: --ask-title is what the
    card's header, one-line message box and buttons (163px together) leave of its height, one line at the least and never so much that no option fits under it.
@@ -37,4 +38,39 @@
   /* The description is read in the large view; here it is only heard, as part of the option's name. */
   .native-request .native-ask .reading-choice-label small { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
   .native-request.is-question .reading-question-actions { margin-top: 4px; }
+}
+/* An approval in a low card: what is asked, the start of the command and the buttons are in sight together, the rest scrolls inside the text's box. --told-rest is
+   all that stands beside that box: the card's header and message box with the space under the conversation (122px), the buttons, the title and the request's own edges.
+   Where not two lines would be left (244px) the title is not counted: it stands above the command, out of sight, and is read by scrolling up. The box lies over
+   the conversation's top fade, as a question's words do. */
+@container project-slot (max-height: 420px) {
+  .native-request.is-approval { padding-block: 8px; }
+  /* The title keeps to one line: who asks is its mark, and only heard as a word. */
+  .native-request.is-approval .reading-choice-head { position: relative; z-index: 2; margin-bottom: 4px; }
+  .native-request.is-approval .reading-choice-head strong { font-size: calc(var(--fs-ui) * var(--reading-text)); }
+  .native-request.is-approval .reading-choice-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .native-request.is-approval .native-asker { margin-bottom: 4px; }
+  .native-request.is-approval .native-told { --told-rest: 206px; position: relative; z-index: 2; container-type: scroll-state; max-height: max(38px, 100cqh - var(--told-rest)); }
+  .native-request.is-approval .native-asker ~ .native-told { --told-rest: 230px; }
+  .native-request.is-approval .native-told:focus-visible { outline-offset: -2px; }
+  .native-request.is-approval .native-told > .native-preview { margin-bottom: 0; padding: 4px 8px; line-height: 1.5; }
+  .native-request.is-approval .reading-question-actions { margin-top: 8px; }
+  .native-request.is-approval > .form-error { margin: 4px 0 0; }
+  /* The command comes first, then what Agentrix states about it, all in one scroller. The label between the two is only heard here. */
+  .native-request.is-command .native-told > .native-preview { order: -1; }
+  .native-request.is-command .native-stated:not(:last-child) { flex: none; height: auto; margin-bottom: 0; }
+  .native-request.is-command .native-by { margin-top: 8px; }
+  .native-request.is-command .native-stated + .native-by { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  /* What is cut says so over the last line in sight, taking no height, until the end is reached. */
+  @container scroll-state(scrollable: bottom) {
+    .native-request.is-approval .native-more { display: block; order: 1; position: sticky; bottom: 0; align-self: flex-end; height: 20px; margin: -20px 0 0; padding: 0 8px;
+      border-radius: var(--radius-control); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; pointer-events: none; }
+  }
+}
+@container project-slot (max-height: 244px) {
+  .native-request.is-approval { padding-block: 0 4px; }
+  .native-request.is-approval :is(.native-told, .native-asker ~ .native-told) { --told-rest: 166px; }
+  .native-request.is-approval .reading-choice-head { line-height: 1.3; }
+  .native-request.is-approval .native-told > .native-preview { padding: 2px 8px; line-height: 1.4; }
+  .native-request.is-approval .reading-question-actions { margin-top: 4px; }
 }

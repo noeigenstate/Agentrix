@@ -416,6 +416,14 @@ function stepsFromEntries(entries, options) {
   return foldSteps(events, options).steps;
 }
 
+// What a check's step proves. One cut off counts as not passed, though it is never drawn as a failure; one whose end was never told (cut off by
+// its run's end, or ended in a state its CLI did not name) has no result, unless its output gave one.
+function checkState({ status, check }) {
+  if (status === 'running') return 'running';
+  if (status === 'failed' || status === 'interrupted' && !check.atEnd) return 'failed';
+  return status === 'ok' || status === 'done' && check.passed > 0 ? 'passed' : 'unknown';
+}
+
 function countsOf(steps, result) {
   const sum = act => steps.filter(step => step.act === act).reduce((total, step) => total + step.count, 0);
   // Named files once each; a step that names none (a read by command) counts its acts.
@@ -423,12 +431,18 @@ function countsOf(steps, result) {
     const own = steps.filter(step => step.act === act);
     return new Set(own.flatMap(step => step.items)).size + own.filter(step => !step.items.length).reduce((total, step) => total + step.count, 0);
   };
-  // A check cut off proves nothing: it counts as one that did not pass, though it is never drawn as a failure. One the run's end cut off has no result.
-  const latest = new Map(steps.filter(step => step.check)
-    .map(step => [step.check.key, step.status === 'failed' || step.status === 'interrupted' && !step.check.atEnd]));
+  // Where each check stands. A rerun with no result yet takes back a pass, never a failure.
+  const latest = new Map();
+  for (const step of steps.filter(item => item.check)) {
+    const state = checkState(step);
+    if (state === 'passed' || latest.get(step.check.key) !== 'failed') latest.set(step.check.key, state);
+  }
+  const having = state => [...latest.values()].filter(value => value === state).length;
+  // With no failure the count reads as "all passed", so one without a result is left out of it; beside a failure it is one of those run.
+  const notPassed = having('failed'), ended = having('passed') + notPassed + (notPassed ? having('unknown') : 0);
   // What was recorded for a finished run wins; where nothing was, the count its steps gave while it ran stays.
   const recorded = result ? result.checks.passed + result.checks.failed : 0;
-  const checks = recorded ? [recorded, result.checks.failed] : [latest.size, [...latest.values()].filter(Boolean).length];
+  const checks = recorded ? [recorded, result.checks.failed] : [ended, notPassed];
   return [['edited', result?.edited || distinct('edit')], ['checks', ...checks], ['looked', sum('look')], ['researched', sum('web')],
     ['read', distinct('read')], ['commands', sum('run') + sum('tool')]]
     .filter(([, value]) => value > 0).slice(0, 3).map(([key, value, failed = 0]) => ({ key, value, failed }));

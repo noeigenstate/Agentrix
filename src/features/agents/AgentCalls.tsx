@@ -157,6 +157,8 @@ const DETAIL_WORDS: Record<string, string> = {
   spend_limit: '已达用量上限', disconnected: '连接已断开', write_failed: '写入失败', invalid_response: '回应无效',
 };
 const BARE_CODE = /^(?:[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+|E[A-Z][A-Z0-9_]+|(?:exit(?:ed)?(?: with)?(?: code)? ?)?-?\d+)$/;
+// The helper's own code before its sentence for the owner (electron/features/agents/start-failure.cjs).
+const START_CODE = /^Codex app-server startup failed \([^)]*\)：?/;
 const detailText = (detail: string, spoken: boolean) => Object.hasOwn(DETAIL_WORDS, detail) ? t(DETAIL_WORDS[detail])
   : BARE_CODE.test(detail) || !spoken && /^[a-z]+$/i.test(detail) ? null : detail;
 // A role's last words come as its last lines of Markdown joined by " / " (integration/dispatch.cjs lastWords): here as one plain line, without the marks.
@@ -166,7 +168,7 @@ const plainWords = (words: string) => words.split(' / ').filter(line => !/^\s*(?
   .filter(Boolean).join(' ').replace(/\s+/g, ' ');
 export function failureText(failure: FailureFacts) {
   const spoken = failure.reason === 'no-result', word = failureWord(failure), said = failure.detail?.trim();
-  const detail = said && detailText(spoken ? plainWords(said) : said, spoken);
+  const detail = said && detailText(spoken ? plainWords(said) : said.replace(START_CODE, ''), spoken);
   // Main's detail for a restart is the reason's own words: said once.
   if (!detail || t(detail) === word) return word;
   return spoken ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;

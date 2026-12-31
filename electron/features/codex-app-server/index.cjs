@@ -25,6 +25,9 @@ const { guardHookCommand, guardThreadConfig, guardTrust, createGuardCache, runGu
 // messages reach no one while it works, and the first update alone held each role's first tool call back by about 1.5 s.
 const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your messages while you work. Send no intermediary updates, '
   + 'preambles or progress commentary: start with your tools, and report once, when you hand back.';
+// Windows PowerShell 5.1 has no utf8NoBOM, puts a mark in front of UTF-8 it writes and reads UTF-8 without one garbled: roles sent whole files twice.
+const WINDOWS_FILES = 'The shell may be Windows PowerShell 5.1: write files only with apply_patch, one operation per file in a patch (to replace a file, '
+  + 'delete it in one patch and add it in the next), and read text with Get-Content -Encoding utf8.';
 let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 const loadHistoryList = () => require(path.join(__dirname, 'history-list.cjs'));
@@ -883,7 +886,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       async function threadConfig(context) {
         const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
         agentsOff = ownAgentsOff(spec);
-        const instructions = spec.owner === 'dispatch' ? [context, ROLE_INSTRUCTIONS].filter(Boolean).join('\n\n') : context || '';
+        const instructions = spec.owner === 'dispatch' ? [context, ROLE_INSTRUCTIONS, windowsLocal() && WINDOWS_FILES].filter(Boolean).join('\n\n') : context || '';
         let configRead = null;
         const setupRpc = {
           get closed() { return rpc.closed; },
@@ -1806,4 +1809,4 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
 }
 
 module.exports = { createCodexRuntime, workerEnvironment, createRpc, stopProcess, replaceContextCwd, releaseTurnInputs,
-  tierOfFast, fastFromTier, requestWithServiceTier, runGuard, ROLE_INSTRUCTIONS };
+  tierOfFast, fastFromTier, requestWithServiceTier, runGuard, ROLE_INSTRUCTIONS, WINDOWS_FILES };

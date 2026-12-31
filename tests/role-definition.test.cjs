@@ -640,7 +640,8 @@ test('the card of a checking role bounds its scripts and its time and tells a bl
   for (const text of [card({ role: '审查' }), card({ role: '审查', small: true, roleCard: '# Role: QA' })]) {
     const [section] = /# Checking\n\n[\s\S]*?(?=\n\n# )/.exec(text);
     assert.match(section, /Never sleep or wait for another role\. Keep each script you write to about 10 seconds\./);
-    assert.match(section, /Blocking: .*breaks the task's own words or loses data.*else is a suggestion/);
+    assert.match(section, /Blocking: .*breaks the task's own words or loses data.*else is a suggestion, three at most/);
+    assert.match(section, /never start over for a change, name it/);
     assert.match(section, /about 10 minutes, hand back what you have and say what is open/);
   }
   for (const text of [card({ role: '调查' }), card({ role: '执行', readOnly: false, allow: ['src/a.js'] })]) assert.doesNotMatch(text, /# Checking/);

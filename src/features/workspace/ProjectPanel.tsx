@@ -182,6 +182,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const multiple = terminals.length > 1;
   // 重启当前项目 restarts the panes that run; with none there is nothing to offer.
   const restartable = project.terminals.some(terminal => terminal.status !== 'stopped');
+  // A server's terminal that ended has lost its connection: its button says what the menu says.
+  const reconnect = project.kind === 'ssh' && t('重新连接 SSH');
   // A narrow window hides the pane in CSS; only its title-bar toggle hides these actions.
   const showHeaderActions = !focused || activityOpen;
   const hasTerminal = !!first?.sessionId;
@@ -281,7 +283,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
       {focused && currentTerminal && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
-      {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={t('重新启动')} onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{t('重启')}</span></button>}
+      {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
+        onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
       {showHeaderActions && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
         <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
         {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
@@ -296,7 +299,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           {!focused && <><button role="menuitem" disabled={!movedOrder(card.current, -1)} onClick={() => move(-1)}><CaretLeft size={16} />{t('前移')}</button>
             <button role="menuitem" disabled={!movedOrder(card.current, 1)} onClick={() => move(1)}><CaretRight size={16} />{t('后移')}</button></>}
           {restartable && <button role="menuitem" onClick={() => action(() => { onAction(api.restartProject(project.id)); })}>
-            <ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前项目')}</button>}
+            <ArrowCounterClockwise size={16} />{reconnect || t('重启当前项目')}</button>}
           <div className="menu-divider" />
           <button role="menuitem" className="danger-text" onClick={() => action(() => { onAction(api.removeProject(project.id)); })}><X size={16} />{t('移除项目')}<span className="menu-shortcut" aria-hidden="true">{shortcut('removeProject')}</span></button>
         </div>}
