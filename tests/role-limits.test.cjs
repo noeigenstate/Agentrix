@@ -502,7 +502,7 @@ function compileModule(file, { language = 'en', hooks = {} } = {}) {
 
 const INLINE = new Set(['RoutingTabs', 'DialogHeader', 'RoutingStatus', 'PaneSwitches', 'DialogStrip',
   'DialogFoot', 'DialogMenu', 'DialogWork', 'TeamRoster', 'RoleTile', 'TeamHead', 'LibraryRow', 'LibraryAdd',
-  'ModelPalette', 'RoleLibrary', 'RoleActions', 'RetiredTag', 'ProviderMark']);
+  'ModelPalette', 'RoleLibrary', 'RoleActions', 'ProviderMark']);
 const childrenOf = node => INLINE.has(node.type?.name) ? node.type(node.props) : node.props.children;
 const findAll = (tree, match) => {
   const found = [];

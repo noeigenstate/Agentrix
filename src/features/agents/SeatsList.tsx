@@ -9,7 +9,7 @@ import { agentOfModel, changedSeats, getSlot, rowFor, runningFast } from './rout
 import { canCopy, NO_PICKS, type LibraryPicks } from './seats-batch';
 import { LibraryAdd, LibraryCount, LibraryTick, TeamPick, TeamSelectBar } from './SeatsBatch';
 import { roleDefinition, roleName } from './RoleEditor';
-import { ChangedMark, englishName, RetiredTag, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
+import { ChangedMark, englishName, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
 import type { DialogPart } from './SeatsDialog';
 
 // The team dialog's left side: the owner and the lead, the members as a table, or the role library as rows. A pressed member shows in the right column (SeatsDetails).
@@ -56,7 +56,6 @@ function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; chang
       <span className="seats-tile-text">
         <span className="seats-tile-name"><b title={name}>{name}</b>
           {role.source === 'custom' && <span className="seats-tile-own">{t('项目')}</span>}
-          <RetiredTag state={state} role={role} />
           {lead && <span className="seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
           {changed && <ChangedMark />}
           <StateMark mark={slotState(state, id)} /></span>
@@ -67,7 +66,7 @@ function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; chang
       </span>
     </button>
     {role.deprecated && role.enabled && <button type="button" className="seats-btn is-small is-filled" data-retire-role={id}
-      onClick={() => state.roles.change(role, { enabled: false })}>{t('停用')}</button>}
+      onClick={() => state.roles.change(role, { enabled: false })}>{t('移出团队')}</button>}
   </article>;
 }
 
@@ -170,8 +169,7 @@ function LibraryRow({ state, role, visible, picks, setPicks }: DialogPart & Pick
     <span className="seats-row-tick"><LibraryTick role={role} visible={visible} picks={picks} setPicks={setPicks} /></span>
     <RoleIcon id={id} />
     <button type="button" className="seats-row-name" data-edit-role={id} title={t('角色设置')} onClick={() => edit(role)}><b>{name}</b>
-      {role.source === 'custom' ? <span className="seats-tile-own">{t('项目角色')}</span> : english && <span className="seats-role-english" lang="en">{english}</span>}
-      <RetiredTag state={state} role={role} /></button>
+      {role.source === 'custom' ? <span className="seats-tile-own">{t('项目角色')}</span> : english && <span className="seats-role-english" lang="en">{english}</span>}</button>
     <p>{roleDuty(role)}</p>
     <span className="seats-row-end">{Object.hasOwn(picks.counts, id) && canCopy(role) ? <LibraryCount role={role} picks={picks} setPicks={setPicks} />
       : role.enabled ? <span className="seats-library-joined"><Check size={14} aria-hidden="true" />{t('已加入')}</span>

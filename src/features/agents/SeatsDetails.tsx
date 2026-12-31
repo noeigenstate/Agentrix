@@ -139,14 +139,6 @@ export function StateMark({ mark }: { mark: ReturnType<typeof slotState> }) {
   return mark && <span className={`seats-state is-${mark.kind}`} title={mark.title}><Warning size={14} aria-hidden="true" /><span>{mark.short}</span></span>;
 }
 
-// A role Agentrix no longer ships stays for the project that still uses it: it says so, names the role that took its work over.
-export function RetiredTag({ state, role }: DialogPart & { role: TeamRole }) {
-  if (!role.deprecated) return null;
-  const heir = state.draft.roles.find(item => item.id === role.deprecated!.replacement);
-  const words = t('已下线，建议改用「{role}」', { role: heir ? roleName(heir) : role.deprecated.replacement });
-  return <span className="seats-tag is-retired" title={words} data-role-retired={role.id}>{t('已下线')}<span className="seats-sr-only">{words}</span></span>;
-}
-
 // Why a provider's list could not be read, and, where models known before are still offered, that they may be out of date.
 function listNotes({ info, catalog, remoteRefusals }: DialogState['source'], family: AgentProvider): string[] {
   const { label, models: { catalogBackground } } = adapterOf(family)!.manifest, error = info.catalogErrors?.[family];
@@ -299,7 +291,6 @@ function RoleDetails({ state, role }: DialogPart & { role: TeamRole }) {
         {english && <span className="seats-role-english" lang="en">{english}</span>}
         {specialties.length > 0 && <span className="seats-tag" title={names} role="group" tabIndex={0} aria-label={`${count} · ${names}`}>{count}</span>}
         {role.source === 'custom' && <span className="seats-tag">{t('项目角色')}</span>}
-        <RetiredTag state={state} role={role} />
         {role.kind === 'lead' && <span className="seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
         {!sameSeat(working[id], baseline[id]) && <ChangedMark />}</div>
       <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}

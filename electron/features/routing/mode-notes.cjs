@@ -37,7 +37,7 @@ function formatRoleTable(roles, budget = Infinity, guidePath = null) {
   const custom = workers.some(role => role.source === 'custom');
   for (const [limit, short] of TABLE_STAGES) {
     const rows = workers.map(role => {
-      const label = !short && role.source === 'custom' ? `${role.name} (project role)` : role.deprecated ? `${role.name} (retired; use ${role.deprecated.replacement})` : role.name;
+      const label = !short && role.source === 'custom' ? `${role.name} (project role)` : role.name;
       const access = (role.definitionEnglish ?? role.definition)?.access;
       const rights = short ? shortRights(access) : permissionWords(access);
       return `${role.id} = ${label} (${rights})` + (limit ? `: ${duty(role, limit)}` : '');

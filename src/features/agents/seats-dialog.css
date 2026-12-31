@@ -125,7 +125,6 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-group-head > h4 { margin: 0; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .seats-mode-note, .seats-team-empty { margin: 0; padding-bottom: 12px; color: var(--text-2); }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
-.seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 /* With conductor mode off the members grey out, but 添加角色 stays pressable: the library is where a team starts. */
 .seats-team-grid { position: relative; margin: 0 -12px; --btn-fill: transparent; --btn-over: var(--bg-hover); }
 .seats-team-grid.is-unavailable { opacity: 0.45; pointer-events: none; }

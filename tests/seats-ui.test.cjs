@@ -192,7 +192,7 @@ function mount(t, file, name, props, stubs) {
 }
 const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader', 'DialogHeader', 'DialogFoot', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'DialogMenu', 'DialogWork', 'PaneSwitches',
-  'TeamRoster', 'RoleTile', 'TeamHead', 'RoleIcon', 'RoleActions', 'RoleLibrary', 'LibraryRow', 'StateMark', 'RetiredTag', 'ChangedMark',
+  'TeamRoster', 'RoleTile', 'TeamHead', 'RoleIcon', 'RoleActions', 'RoleLibrary', 'LibraryRow', 'StateMark', 'ChangedMark',
   'DetailsColumn', 'RoleDetails', 'SelectionDetails', 'ModelPalette', 'PickerSettings', 'TeamModelOptions', 'FastTiers', 'ProviderMark', 'ListNote', 'CustomModel',
   'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'PathText',
 ]);
@@ -2470,7 +2470,7 @@ test('with the Orchestrator alone the team box says how to add members, and 添�
   assertRule(css, '.seats-team-grid.is-unavailable', { opacity: '0.45', 'pointer-events': 'none' }, 'the members grey out with conductor mode off');
 });
 
-test('the team chart offers no team preset, and a retired role says what replaced it and stops in one click', async t => {
+test('the team chart offers no team preset, and a role no longer shipped reads like any member and leaves in one click', async t => {
   const retired = { ...shipped({ id: 'researcher', name: '研究', duty: '技术研究', detail: '', outputs: '' }, 'library'), enabled: true, deprecated: { replacement: 'architect' } };
   const info = seatsInfo({ roles: [...team.roles.map(role => shipped(role)), retired],
     template: { roles: {}, conductor: true }, config: { roles: { researcher: { enabled: true } }, conductor: true } });
@@ -2480,10 +2480,11 @@ test('the team chart offers no team preset, and a retired role says what replace
   for (const words of ['团队预设', '普通软件', '游戏开发', 'Team preset', 'Game development']) assert.ok(!text.includes(words), 'no preset words: ' + words);
   assert.equal(byAttr(tree, 'data-preset'), undefined);
   assert.equal(byAttr(tree, 'data-preset-choice'), undefined);
-  assert.match(textOf(byAttr(tree, 'data-role-retired', 'researcher')), /Retired; use "Architect" instead/);
+  assert.ok(!text.includes('Retired'), 'no label that reads like a lost connection');
+  assert.equal(textOf(byAttr(tree, 'data-retire-role', 'researcher')), 'Remove');
   byAttr(tree, 'data-retire-role', 'researcher').props.onClick();
   tree = h.render();
-  assert.equal(byAttr(tree, 'data-role-retired', 'researcher'), undefined, 'a stopped role leaves the team');
+  assert.equal(byAttr(tree, 'data-retire-role', 'researcher'), undefined, 'a stopped role leaves the team');
   byAttr(tree, 'data-save').props.onClick();
   await settle();
   assert.deepEqual(h.calls, [['project', 'p1', { roles: {}, conductor: true }, 'at-open']]);

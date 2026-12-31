@@ -45,7 +45,7 @@ function teamRows(shipped, library, roles, spec, summary) {
     const model = modelWords(seat), launch = launchWords(id, lead, specialties);
     summary.push((role.source === 'custom' ? id : name) + ' ' + model);
     const shipped = (old ?? definitions.get(id))?.split('|').slice(2, 5).map(value => value.trim());
-    const label = role.deprecated ? retiredRole(id).name.en + ' (retired; use ' + role.deprecated.replacement + ')'
+    const label = role.deprecated ? retiredRole(id).name.en
       : role.source === 'custom' ? cell(name) + ' (project role)' : shipped?.[0] ?? cell(name);
     const definition = role.definitionEnglish ?? role.definition;
     const cells = definition ? definitionCells(definition) : shipped?.slice(1);

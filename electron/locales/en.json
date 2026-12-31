@@ -2884,8 +2884,6 @@
   "关卡与配置": "Levels and data",
   "关卡场景、遭遇、任务和配置": "Level scenes, encounters, quests and data",
   "场景与配置、引用验证": "Scenes and data, reference checks",
-  "已下线": "Retired",
-  "已下线，建议改用「{role}」": "Retired; use \"{role}\" instead",
   "角色定义": "Role definition",
   "角色定义里“{field}”不符合要求，请打开这个角色修改。": "\"{field}\" in a role's definition is not valid. Open the role to fix it.",
   "@ 角色": "@ a role",

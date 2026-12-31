@@ -82,7 +82,7 @@ function mount(t, file, name, props) {
 }
 
 const inline = new Set(['Field', 'AccessChoice', 'SharedRules', 'RoleModel', 'RoleFast', 'RunSettings', 'Segments',
-  'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'PresetChoice', 'RetiredTag',
+  'EditorFooter', 'RoutingTabs', 'MenuHeader', 'DialogHeader', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'PresetChoice',
   'ModelPalette', 'DialogMenu', 'DialogFoot', 'DialogWork', 'TeamRoster', 'RoleTile', 'TeamHead', 'LibraryRow', 'LibraryAdd', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'ProviderMark', 'PathText']);
 const childrenOf = node => inline.has(node.type?.name) ? node.type(node.props) : node.props.children;
 const walk = (node, visit) => {
