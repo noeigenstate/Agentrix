@@ -1,3 +1,4 @@
+import { createContext } from 'react';
 import type { AgentProvider } from './agent-events';
 import type { DiscussionRef, ResourceWait, Result } from './types';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
@@ -243,6 +244,10 @@ export const runOf = (terminalId: string, messageId: string, person: string) =>
 // words on the owner's messages to members, by the message's id. What it says of a message of another conversation is never told.
 export const ROOM_TOLD = 'agentrix:room-told';
 export type RoomTold = { terminalId: string; messages: ReadonlyArray<{ messageId: string; deliveries: readonly RoomDelivery[] }> };
+// Whether the owner's message a quote names (its entry's id) is drawn, or may still come with an earlier page: the conversation tells the quotes in it.
+export const QuotedMessages = createContext<(entryId: string) => boolean>(() => true);
+// The line of a quote a click is for, which holds that id (data-ask): the one clicked, else the first that leads to a message.
+export const quoteLine = (target: Element) => target.closest<HTMLElement>('[data-ask]') ?? target.closest('.reply-quote')?.querySelector<HTMLElement>('[data-ask]') ?? null;
 // A message of the owner's that cannot go out again by itself, as the room recorded it, told in the window (the event ROOM_RETURNED) for their unsent drafts:
 // its pictures are gone, or nobody knows who refused it. text: its words with the notes under them, its quote apart; images: its pictures where this window still
 // has them, missing: how many it has not; unread: what to say of a video that lost its own. refused: who refused it (personOf), as the team has them (null: nobody it knows),

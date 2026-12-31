@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useContext, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { CaretDown, Image as ImageIcon, XCircle } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
 import { shownMarks } from '../../shared/app-name.ts';
 import { jumpToMessage } from '../../shared/message-jump.ts';
+import { QuotedMessages, quoteLine } from '../../shared/room-types.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
 import { ownWords, placePictures, quoteExcerpt } from './message-quote';
@@ -15,6 +16,7 @@ import { markedWords, type TeamName } from './room-mentions.ts';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import { failureReason, type LatestResult, type RoundAsk } from './result-round';
 import './reading-quote.css';
+import './reply-quote.css';
 
 // Agentrix attaches at most four pictures to a message; a terminal may hold more, and the fourth cell then counts the rest.
 const SHOWN = 4, FLASH_MS = 1200;
@@ -26,11 +28,14 @@ export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!as
 
 // The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it. With motion reduced it is there at
 // once, still lit: the light is a background that does not move. One above what a long conversation draws is brought in first, page by page, as its
-// 显示更早的对话 does.
-function jumpTo(from: Element, id: string) {
-  const feed = from.closest('.conversation-feed'), find = () => feed?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(id)}"]`);
-  const target = find();
-  if (target) light(target); else if (feed) void bringIn(feed, find).then(found => { if (found) light(found); });
+// 显示更早的对话 does. idOf: read anew for each page, as the view names the bubble once it has it (NativeSessionView.tsx). A quote that led nowhere is plain
+// text by then: the focus its button had stays in the conversation.
+function jumpTo(from: Element, idOf: () => string) {
+  const feed = from.closest('.conversation-feed'), find = () => feed?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(idOf())}"]`);
+  const target = find(), focused = document.activeElement;
+  if (target) light(target); else if (feed) void bringIn(feed, find).then(found => {
+    if (found) light(found); else if (focused && !focused.isConnected) feed.closest<HTMLElement>('[tabindex]')?.focus({ preventScroll: true });
+  });
 }
 
 const PAGE_MS = 5000, MOST_PAGES = 40;
@@ -71,26 +76,24 @@ function Thumbs({ cells }: { cells: string[] }) {
 }
 
 // One message of the quote as "<who>：<words>": its pictures where its "[Image #N]" words stood, and its words (a quote it carried left out), as many as a quote may hold.
-// lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words).
+// lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words). Words that lead to no message are no button.
 function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string; many: boolean; lead: string | null; members: readonly TeamName[] }) {
   const own = apartNotes(ask.text, ask.images), shown = withPictures(own.text, own.images), placed = placePictures(shown.text, shown.images, () => true);
   const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], said = ask.sender?.kind === 'system' ? shownMarks(placed.text) : placed.text;
-  const words = markedWords(quoteExcerpt(ownWords(said)), lead, members);
-  return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
+  const words = markedWords(quoteExcerpt(ownWords(said)), lead, members), leads = useContext(QuotedMessages)(ask.id);
+  const line = <span><b className="reply-quote-who">{who}{t('：')}</b>{words || <span className="is-quiet">{attachedName(own, cells.length, t)}</span>}</span>;
+  return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={leads ? ask.id : undefined}>
     {many && <span className="reply-quote-meta">{stepTime(ask.at)}{ask.inserted && <em>{t('中途补充')}</em>}</span>}
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>
       {cells.length > 0 && <Thumbs cells={cells} />}
-      <button type="button" className="reply-quote-text" title={t('跳到原消息')}>
-        <span><b className="reply-quote-who">{who}{t('：')}</b>{words
-          || <span className="is-quiet">{attachedName(own, cells.length, t)}</span>}</span>
-      </button>
+      {leads ? <button type="button" className="reply-quote-text" title={t('跳到原消息')}>{line}</button> : <span className="reply-quote-text">{line}</span>}
     </span>
   </div>;
 }
 
 // What the latest answer answers, quoted above it as one person quotes another: a rule at its side, smaller and quieter words, two lines until 展开 at its end.
 // Each line starts with whose it is: 我 for the owner, the lead's or role's name, Agentrix 通知; a quote with any non-owner message has a dashed rule.
-// A click on the words goes back to that message; a click on a picture shows it large.
+// A click on the words goes back to that message, one beside them to the first there is; a click on a picture shows it large.
 export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]; projectId: string }) {
   const team = useTeam(projectId), lead = leadName(team, t), members = memberNames(team, t);
   const items = useRef<HTMLDivElement>(null), asks = quotedAsks(all), shown = asks.length > 0;
@@ -111,8 +114,10 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   const names = speakers.map(({ kind, who }) => kind === 'owner' ? t('我') : kind === 'system' ? t('Kapelo 通知') : who);
   const jump = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as Element;
-    if (target.closest('button:not(.reply-quote-text)')) return;
-    jumpTo(event.currentTarget, (target.closest('[data-ask]') as HTMLElement | null)?.dataset.ask ?? asks[0].id);
+    if (target.closest('button:not(.reply-quote-text), .reply-quote-item:not([data-ask])')) return;
+    // A line that led nowhere names no message any more: what it named then is still the one asked for.
+    const line = quoteLine(target), asked = line?.dataset.ask ?? asks[0].id;
+    jumpTo(event.currentTarget, () => line?.dataset.ask ?? asked);
   };
   return <div className={`reply-quote${owner ? '' : ' is-system'}${open ? ' is-open' : ''}`} onClick={jump}>
     <div ref={items} className="reply-quote-items">{asks.map((ask, index) => <AskRow key={ask.id} ask={ask} who={names[index]} many={asks.length > 1}

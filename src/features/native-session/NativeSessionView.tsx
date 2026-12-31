@@ -25,7 +25,7 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
   useStickToBottom, useVisibleTail, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
 import { splitNotes } from '../../shared/message-notes.ts';
 import type { LeadReceipts } from '../room/RoomLive';
-import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, runOf, type RoomMember } from '../../shared/room-types.ts';
+import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, QuotedMessages, quoteLine, runOf, type RoomMember } from '../../shared/room-types.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
 import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
@@ -33,7 +33,7 @@ import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, firstDraft, forMain, goOnTyping, hearLead, heldSends, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, mayHaveArrived, LEAD,
-  leadMessageOf, leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, openFirst, placeTyped, restoreDrafts, returnFirst, reviseDraft, sendOut, sendTurnsBy, setAside, standFor, takeHeld,
+  leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, openFirst, placeTyped, restoreDrafts, returnFirst, reviseDraft, sendOut, sendTurnsBy, setAside, standFor, takeHeld,
   takeOut, takeUnsent, typedOf, waitTurn, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
@@ -177,6 +177,17 @@ function withMembers(model: NativeModel, entries: ConversationEntry[], receipts:
   });
 }
 
+// The lead's bubbles by the id this app gave each message and by their own, which is their program's (Codex names a message itself). One its program gives back
+// without our id has its own alone.
+function bubbleIds(model: NativeModel, entries: readonly ConversationEntry[]) {
+  return new Map(entries.filter(({ role }) => role === 'user').flatMap(({ id }) => {
+    const sent = model.items[id]?.content.clientMessageId;
+    return [[id, id], ...(typeof sent === 'string' ? [[sent, id]] : [])] as Array<[string, string]>;
+  }));
+}
+// The room names a message by its id alone or after its segment.
+const messageOf = (entryId: string) => entryId.slice(entryId.lastIndexOf(':') + 1);
+
 // The owner's last message, by the id it was sent under, the same before and after the runtime echoes it.
 function lastAsked(model: NativeModel, entries: readonly ConversationEntry[], { prompts }: NativePending) {
   if (prompts.length) return prompts[prompts.length - 1].id;
@@ -221,6 +232,8 @@ type ConversationView = {
   startLine: string | null; errorLine: string | null; denial: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
   // The members' receipts of the lead's messages that went to them as well (withMembers), and whether the card is hidden (its clocks wait).
   receipts: LeadReceipts; paused: boolean;
+  // Whether a quote's message is there to go back to (QuotedMessages).
+  leadsTo: (entryId: string) => boolean;
   // Its process waits for free memory or CPU: told on the working line, with its stop, and nothing the owner has to settle.
   waitingFor: ResourceWait | null;
   // Still replayed or restored (nothing enters with motion), and the requests that came while the session was shown (each rises in once).
@@ -311,9 +324,9 @@ function conversationOf(view: ConversationView) {
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
       {pages.error && <p role="status">{pages.error}</p>}
       {!under && openingLine}</> } }}>
-    <ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} terminalId={terminalId}
+    <QuotedMessages.Provider value={view.leadsTo}><ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} terminalId={terminalId}
       live={!view.settled} model={view.firstModel} inserts={inserts} onError={view.onError}
-      onOpenLink={view.onOpenLink} paused={view.paused}>{afterFeed}</ConversationFeed>
+      onOpenLink={view.onOpenLink} paused={view.paused}>{afterFeed}</ConversationFeed></QuotedMessages.Provider>
   </ConversationDecorations.Provider>;
 }
 
@@ -915,13 +928,17 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     } else void tellLead({ ...blankDraft(), text: request, images: requestImages(entries) });
   }), resendPrompt = useSteady(resend);
   const whyCard = useSteady((id: string) => returnedWords(keptReason(model.reasons[id]), agent) ?? unexplained(agent));
-  // A member quotes the room's record of the owner's message. Where the lead got that message as well its bubble goes by the runtime's id, so the quote is told
-  // that one before it looks for it (ReplyQuote.tsx).
-  const quoteClicked = (event: MouseEvent<HTMLElement>) => {
-    const ask = (event.target as Element).closest<HTMLElement>('[data-ask]'), id = ask?.dataset.ask && leadMessageOf(terminalId, ask.dataset.ask);
-    const bubble = id && entries.find(entry => entry.role === 'user' && model.items[entry.id]?.content.clientMessageId === id);
-    if (bubble) ask!.dataset.ask = bubble.id;
-  };
+  // A member quotes the room's record of the owner's message. Where the lead got that message as well, under the same id (sendOut), its bubble goes by the runtime's
+  // id, so the quote clicked is told that one before it looks for it, and again with each earlier page it brings in (ReplyQuote.tsx).
+  const bubbles = useMemo(() => bubbleIds(model, entries), [entries]), sought = useRef<HTMLElement | null>(null);
+  const bubbleOf = (entryId: string) => bubbles.get(entryId) ?? bubbles.get(messageOf(entryId));
+  const nameBubble = () => { const ask = sought.current, id = ask?.dataset.ask && bubbleOf(ask.dataset.ask); if (id) ask!.dataset.ask = id; };
+  const quoteClicked = ({ target }: MouseEvent<HTMLElement>) => { sought.current = quoteLine(target as Element); nameBubble(); };
+  useLayoutEffect(nameBubble, [bubbles]);
+  // A quote leads somewhere while its message is drawn, by the lead's conversation or the room, or an earlier page is left. Told anew only when that changes.
+  const inRoom = roomInserts.map(({ key }) => key);
+  const leadsTo = useHeld(paused, () => (entryId: string) => earlier || !!bubbleOf(entryId) || inRoom.includes(entryId) || inRoom.includes(messageOf(entryId)),
+    [earlier, [...bubbles.keys(), ...inRoom].join()]);
   const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
@@ -948,7 +965,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, firstModel, entries, grouped, pending, change, decision, roleAwaiting, speaker,
     open, writable, locked, working, stopping, waiting, settled, result, unanswered, stopped, unknown, startLine, errorLine, denial, retrying, noticeLine, checkNotice, roomInserts, receipts,
     paused, waitingFor, restoring, newRequests, start: tail.earlier, toManager, toResearcher: position === 'researcher', earlier, morePages: tail.hasEarlier, ready, content, reader,
-    onError, onOpenLink, setError, quoteMessage, continueWith, retry, whyCard, resendPrompt, discardPrompt, sendNow, showEarlier };
+    onError, onOpenLink, setError, quoteMessage, continueWith, retry, whyCard, resendPrompt, discardPrompt, sendNow, showEarlier, leadsTo };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
   // its working line's clock waits, and then not until it shows.
   const conversation = useHeld(paused, () => conversationOf(view), [...Object.values(view), currentLanguage()]);

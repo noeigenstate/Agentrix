@@ -263,7 +263,9 @@ export const asDraft = ({ clientMessageId, text, images = [], missing, reason }:
 // makes no draft: the room says so, with the way to send it again (RoomLive.tsx). The lead has no such place, so its refusal makes one whenever it comes.
 export type Told = DeliveryTold;
 // session, showing: the lead's and the terminal's (workspace-gone.ts) it went out in; messageId: the lead's message; roomId: the roles', by which the room
-// tells what becomes of it. Both ids are given here, before anything goes out, so whatever main says first finds its record. answered: the ways the answer to the call is in of.
+// tells what becomes of it. Both are given here, before anything goes out, so whatever main says first finds its record, and are one id (sendOut): a member's answer names
+// the room's message, and the quote over it finds the lead's by that after a reload too. Only a record made for what is back from the room has two. answered: the ways the
+// answer to the call is in of.
 // resendOf: the room's message the roles' one sends again, for main to mark it (RoomSendInput). left: the terminal is in another conversation since (leftBehind).
 // cut: the page that made the call is gone, so its answer never comes.
 // move: the lead's message was sent during a move to another CLI, for the one named here: main holds it until the move is over (heldSends).
@@ -272,8 +274,6 @@ export type Sent = { terminalId: string; showing: number; session: string; draft
 const sendsOf = (terminalId: string) => sends.get(terminalId) ?? [];
 // Whether the lead's message went out as a send of this window, whose record tells what becomes of it.
 export const isRecorded = (terminalId: string, messageId: string) => sendsOf(terminalId).some(send => send.messageId === messageId);
-// The lead's message of the send that is this message of the room's, whose entry main names by the message's id alone or after its segment.
-export const leadMessageOf = (terminalId: string, entryId: string) => sendsOf(terminalId).find(({ roomId, ways }) => ways.has(LEAD) && entryId.endsWith(roomId))?.messageId;
 const isOf = (send: Sent) => ({ from }: Draft) => from?.send === send;
 const everyDraft = (terminalId: string) => { const { box, unsent } = draftsOf(terminalId); return [box, ...unsent]; };
 // Whether main may still change something by it: a way it did not settle yet, or a draft of it. The lead can refuse even what was delivered to it, in its session.
@@ -299,7 +299,7 @@ const resendOf = (terminalId: string, { from }: Draft) => !from || !rolesOf(from
 // again: the room's message the owner sends again from the room itself (its 重新发送); a draft says it by itself. What main says of the one sent again is then
 // nothing for its members any more.
 export function sendOut(terminalId: string, session: string, draft: Draft, ways: readonly string[] = [LEAD], again?: string, move?: ShownTarget): Sent {
-  const send = recordOf(terminalId, session, draft, ways), { from } = draft;
+  const id = crypto.randomUUID(), send = recordOf(terminalId, session, draft, ways, id, id), { from } = draft;
   send.resendOf = again ?? resendOf(terminalId, draft);
   if (from) { from.ways.forEach(way => from.send.ways.delete(way)); if (rolesOf(from).length) sentAgain(terminalId, from.send.roomId, rolesOf(from)); }
   if (move && ways.includes(LEAD)) { send.move = move; listAgain(terminalId); } else keepSends(terminalId);
