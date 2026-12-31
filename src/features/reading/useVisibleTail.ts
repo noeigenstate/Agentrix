@@ -36,6 +36,25 @@ const behind = (anchor: Element | undefined, records: readonly MutationRecord[])
 // Neither is the owner's words; the agent's answer stays. A split keeps them.
 export const mainHides = (entry: ConversationEntry) => entry.role === 'user' && (entry.internal === true || entry.sender?.kind === 'system');
 
+// The messages main sent that joined a round, each by the first record after it (several in a row as one), and when the last one came. The agent's turn may
+// have ended before one with no closing words, which no record tells, so the feed may place what was started before it above what came after it.
+export type JoinedWake = { at: number; told: string };
+export function joinedWakes(entries: readonly ConversationEntry[]): { before: ReadonlyMap<string, JoinedWake>; last: number | null } {
+  const before = new Map<string, JoinedWake>();
+  let wake: JoinedWake | undefined, last: number | null = null;
+  entries.forEach((entry, index) => {
+    if (entry.queued || entry.notice) return;
+    if (entry.role === 'user' && entry.internal && !opensRound(entries, index)) {
+      wake = { at: entry.at, told: `${wake ? `${wake.told}\n` : ''}${entry.text ?? ''}` };
+      last = entry.at;
+      return;
+    }
+    if (wake && entry.role !== 'user') before.set(entry.id, wake);
+    wake = undefined;
+  });
+  return { before, last };
+}
+
 // Slice after grouping: consecutive tools count as one reading block. main: the main conversation, where what mainHides names stays only where it begins a
 // round (opensRound), as the turn's edge it draws nothing for; one that joined the round in hand goes.
 export function blocks(entries: readonly ConversationEntry[], main = false): ConversationBlock[] {

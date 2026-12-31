@@ -61,7 +61,7 @@ test('a refusal, no answer or a wrong call starts nothing and says why in a sent
 test('the description says when to use it, to end the turn and to write one summary; edit_team takes the same fields, null to clear one', async () => {
   const { tool } = setup(), edit = editTeamTool(definition, validInput), fields = ['count', 'members', 'models'];
   assert.match(tool.description, /asks for several researchers, or names a number or models/);
-  assert.match(tool.description, /end your turn.*one summary.*agreed.*disputed.*recommendation.*gaps/i);
+  assert.match(tool.description, /tell the owner.*end your turn.*one summary.*agreed.*disputed.*recommendation.*gaps.*Credit a point only to/i);
   assert.match(edit.tool.description, /discussion.*null clears/);
   for (const words of [tool.description, edit.tool.description]) assert.match(words, /members named without a number all take part/);
   for (const field of fields) assert.deepEqual(edit.tool.inputSchema.properties[field], tool.inputSchema.properties[field]);

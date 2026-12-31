@@ -29,7 +29,8 @@ function discussTool({ definition, validInput, ask, startRoles }) {
   const tool = definition('discuss', 'Several researchers answer one question at the same time, each on its own and read-only. Use it when the owner asks for several '
     + 'researchers, or names a number or models for it. Leave out what the owner did not name: the project\'s setting, else 3 read-only members on their own models, fills it. '
     + 'Two or more members named without a number all take part. '
-    + 'Then end your turn: Agentrix wakes you once with all answers, and you write one summary: what is agreed, what is disputed, your recommendation, the gaps.',
+    + 'Then tell the owner so in one line and end your turn: Agentrix wakes you once with all answers, and you write one summary: what is agreed, what is disputed, your recommendation, the gaps. '
+    + 'Credit a point only to those whose own answer says it.',
   { question: { type: 'string', minLength: 1, maxLength: QUESTION_LIMIT, description: 'The whole question with all the researchers must know: they see nothing of this conversation' },
     ...DISCUSSION_FIELDS }, ['question']);
   const unanswered = error => {
