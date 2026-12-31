@@ -148,7 +148,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
         {ultracode && ' · Ultracode'}
         {target && <span className="activity-routing-target" data-routing-target title={leadTip}> → {target}</span>}
       </span>
-      {workingRoles.includes(role) && <Hammer className="activity-routing-hammer" size={14} role="img" aria-label={working} focusable="false" />}
+      {workingRoles.includes(role) && <span className="activity-routing-hammer"><Hammer size={14} role="img" aria-label={working} focusable="false" /></span>}
     </li>;
   };
   // Read-only summary: the team settings open from the Team and models entry at the bottom left.

@@ -97,7 +97,9 @@ test('routing shows one hammer per seat with an unfinished role across the proje
   const render = items => routingWorkMarkup(terminal, { terminals: [terminal, { id: 'other', agentUsage: { calls: [{ items }] } }] });
   const both = render([running, starting, reviewing]);
   assert.deepEqual(hammerSeats(both), ['developer']);
-  assert.match(both, /activity-routing-setting"[^>]*>[^<]*(?:<[^>]*>[^<]*)*?<\/span><svg class="activity-routing-hammer" data-icon="Hammer" role="img" aria-label="Working" focusable="false" width="14"/);
+  assert.match(both, /activity-routing-setting"[^>]*>[^<]*(?:<[^>]*>[^<]*)*?<\/span><span class="activity-routing-hammer">/);
+  assert.match(both, /<span class="activity-routing-hammer"><svg data-icon="Hammer" role="img" aria-label="Working" focusable="false" width="14"/,
+    'the moving box is HTML, not the svg');
   assert.deepEqual(hammerSeats(render([done, starting, reviewing])), ['developer']);
   assert.deepEqual(hammerSeats(render([done, done, reviewing])), []);
 });

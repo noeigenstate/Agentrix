@@ -33,9 +33,9 @@ const tell = () => { if (mark()) document.dispatchEvent(new Event('visibilitycha
 export function markSeen(seen: boolean) { shown = seen; tell(); }
 
 // The marks that move as long as an agent works, by their keyframes. Left to run, every refresh of the screen drew the page again, 240 times a second at
-// 240 Hz, for hours. The spinner and the hammer are icons, which Chromium moves on the page's main thread, so each was styled anew as well and steps in
-// their timing change nothing in that; Codex's working dot (reading.css) was only drawn.
-export const PACED: readonly string[] = ['spinner-turn', 'activity-routing-strike', 'reading-mark-pulse'];
+// 240 Hz, for hours. The spinner is an icon, which Chromium moves on the page's main thread, so it was styled anew as well and steps in its timing change
+// nothing in that; Codex's working dot (reading.css) was only drawn. The hammer is not one of them: the compositor steps it (activity-pane.css).
+export const PACED: readonly string[] = ['spinner-turn', 'reading-mark-pulse'];
 /** How often the marks move (ms): 25 times a second. */
 export const PACE_MS = 40;
 

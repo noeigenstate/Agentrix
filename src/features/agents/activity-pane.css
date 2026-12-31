@@ -218,11 +218,23 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* The role's name takes the room it needs first; the setting ends in an ellipsis (its title holds it whole). */
 .activity-routing-setting { flex: 0 100 auto; font-size: 12px; color: var(--flow-faint); font-variant-numeric: tabular-nums; }
 .activity-routing-fast-icon { display: none; }
-.activity-routing-hammer { flex: none; color: var(--running); transform-origin: 22% 80%; animation: activity-routing-strike 600ms ease-in-out infinite; }
+/* On an HTML box round the icon, never on the svg, and in steps throughout: so the compositor turns it, 25 times a second. One keyframe every 40ms,
+   each the angle an ease-in-out strike of 600ms has there. Ten strikes make one cycle: React listens for animationiteration, and for that event Chromium
+   wakes the page with every refresh of the screen in the last 40ms of each cycle. */
+.activity-routing-hammer { display: flex; flex: none; color: var(--running); transform-origin: 22% 80%; animation: activity-routing-strike 6000ms step-end infinite; }
 @keyframes activity-routing-strike {
-  0%, 100% { transform: rotate(0); }
-  35% { transform: rotate(-24deg); }
-  52%, 72% { transform: rotate(16deg); }
+  0%, 10%, 20%, 30%, 40%, 50%, 60%, 70%, 80%, 90%, 100% { transform: rotate(0deg); }
+  0.6667%, 10.6667%, 20.6667%, 30.6667%, 40.6667%, 50.6667%, 60.6667%, 70.6667%, 80.6667%, 90.6667% { transform: rotate(-1.8deg); }
+  1.3333%, 11.3333%, 21.3333%, 31.3333%, 41.3333%, 51.3333%, 61.3333%, 71.3333%, 81.3333%, 91.3333% { transform: rotate(-7.2deg); }
+  2%, 12%, 22%, 32%, 42%, 52%, 62%, 72%, 82%, 92% { transform: rotate(-14.9deg); }
+  2.6667%, 12.6667%, 22.6667%, 32.6667%, 42.6667%, 52.6667%, 62.6667%, 72.6667%, 82.6667%, 92.6667% { transform: rotate(-21.2deg); }
+  3.3333%, 13.3333%, 23.3333%, 33.3333%, 43.3333%, 53.3333%, 63.3333%, 73.3333%, 83.3333%, 93.3333% { transform: rotate(-23.9deg); }
+  4%, 14%, 24%, 34%, 44%, 54%, 64%, 74%, 84%, 94% { transform: rotate(-16.8deg); }
+  4.6667%, 14.6667%, 24.6667%, 34.6667%, 44.6667%, 54.6667%, 64.6667%, 74.6667%, 84.6667%, 94.6667% { transform: rotate(7.8deg); }
+  5.3333%, 15.3333%, 25.3333%, 35.3333%, 45.3333%, 55.3333%, 65.3333%, 75.3333%, 85.3333%, 95.3333% { transform: rotate(16deg); }
+  8%, 18%, 28%, 38%, 48%, 58%, 68%, 78%, 88%, 98% { transform: rotate(13.3deg); }
+  8.6667%, 18.6667%, 28.6667%, 38.6667%, 48.6667%, 58.6667%, 68.6667%, 78.6667%, 88.6667%, 98.6667% { transform: rotate(7.3deg); }
+  9.3333%, 19.3333%, 29.3333%, 39.3333%, 49.3333%, 59.3333%, 69.3333%, 79.3333%, 89.3333%, 99.3333% { transform: rotate(1.9deg); }
 }
 /* Like every other animation, the hammer follows the app's motion setting: Windows' reduced motion stops it only under "system"
    (the global rule in styles.css handles "off"); the default "smooth" keeps it tapping. */

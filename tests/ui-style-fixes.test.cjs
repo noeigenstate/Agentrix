@@ -218,7 +218,7 @@ const agents = [['Claude', '<dl class="api-usage"><div class="api-row"><dt>通�
 // The routing card as RoutingKeyCard.tsx draws it: each model once, its members below, two short ones to a line.
 const member = (name, effort, { fast = false, working = false } = {}) => `<li class="activity-routing-row${fast ? ' is-wide' : ''}">
   <span class="activity-routing-role">${name}</span><span class="activity-routing-setting">${effort}${fast ? `<span class="activity-routing-fast"> · 快速</span>
-  <svg class="activity-routing-fast-icon" width="14" height="14"></svg>` : ''}</span>${working ? '<svg class="activity-routing-hammer" width="14" height="14"></svg>' : ''}</li>`;
+  <svg class="activity-routing-fast-icon" width="14" height="14"></svg>` : ''}</span>${working ? '<span class="activity-routing-hammer"><svg width="14" height="14"></svg></span>' : ''}</li>`;
 const group = (model, family, members) => `<div class="activity-routing-group"><p class="activity-routing-model"><i class="activity-routing-mark" data-family="${family}"></i>
   <strong class="activity-routing-model-name">${model}</strong></p><ul class="activity-routing-members">${members.join('')}</ul></div>`;
 const pane = `<div class="project-panel has-activity" style="position:relative;height:700px">
