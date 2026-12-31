@@ -1,7 +1,7 @@
 // The panes the two positions of a project talk in, so that what draws a conversation can name who leads it, and a position is shown by its name. Written before a pane is
 // first drawn (ProjectTerminals), and read only.
 import { POSITIONS, positionPanes, type Position, type PositionPanes } from '../../electron/shared/positions.mjs';
-export { POSITION_NAMES, POSITIONS, positionOf, positionPanes, type Position, type PositionPanes } from '../../electron/shared/positions.mjs';
+export { POSITION_NAMES, POSITIONS, SEAT_OF, positionOf, positionPanes, type Position, type PositionPanes } from '../../electron/shared/positions.mjs';
 
 const known = new Map<string, PositionPanes>();
 // The projects drawn with one lead, and the panes of a split since then that main still opens: it starts the conversations of a split itself (electron/app/lead-positions.cjs).

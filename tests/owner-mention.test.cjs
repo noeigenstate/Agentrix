@@ -32,6 +32,7 @@ const { InputGate, SubmissionTracker, isTerminalResponse } = require('../electro
 const { observeOwnerTerminalWrites, registerApplicationIpc } = require('../electron/app/application-ipc.cjs');
 const { registerAgentsIpc } = require('../electron/features/agents/ipc.cjs');
 const { briefOf } = require('../integration/dispatch.cjs');
+const { beforeReadingCommands } = require('./helpers/role-texts.cjs');
 
 function fakeNotifications() {
   const shown = [], clicks = [];
@@ -284,8 +285,9 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
       + '≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).\n'
       + 'Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??'],
   ]) {
-    const oldZh = { ...factory.orchestrator.zh, description: factory.orchestrator.zh.description.replace(REPORT_RULE.zh, prevReport[0]) };
-    const oldEn = { ...factory.orchestrator.en, description: factory.orchestrator.en.description.replace(REPORT_RULE.en, prevReport[1]) };
+    const [zh, en] = [factory.orchestrator.zh, factory.orchestrator.en].map(beforeReadingCommands);
+    const oldZh = { ...zh, description: zh.description.replace(REPORT_RULE.zh, prevReport[0]) };
+    const oldEn = { ...en, description: en.description.replace(REPORT_RULE.en, prevReport[1]) };
     assert.equal(isLegacyDefaultDefinition('orchestrator', oldZh), true);
     assert.equal(isLegacyDefaultDefinition('orchestrator', oldEn), true);
   }

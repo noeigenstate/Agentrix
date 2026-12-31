@@ -1,7 +1,7 @@
 // The roles a native lead starts in one turn are a batch: once listed, an end of a member waits in main (native-session/role-batches.cjs)
 // at most COALESCE_MS for the ends that come with it, then the ends go as one notice in the lead's order, naming the members still
-// running. Decisions, approvals, refusals and a member waiting to start wake the lead at once; restarts, a replaced or switching lead
-// and a lost batch never lose a wake.
+// running. Decisions, approvals, refusals and a member waiting to start wake the lead at once, but no end of a discussion's researcher
+// does; restarts, a replaced or switching lead and a lost batch never lose a wake.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -1216,15 +1216,54 @@ test('a researcher that waits for the computer or never starts does not split a 
   assert.deepEqual(g.texts(), [told([g.ids[0]])]);
 });
 
-test('a question of a researcher goes at once and the rest of its discussion once; a stuck one is told once and then waited for no longer', async t => {
-  const h = await discussing(t), [a, b, c] = h.ids;
-  await h.ended(b, { needsDecision: true });
-  assert.deepEqual(h.texts(), [told([b, { needsDecision: true }])]);
-  await h.ended(a);
-  await h.later(HOLD_MS);
-  await h.ended(c);
-  assert.deepEqual(h.texts().slice(1), [told([a], [c])]);
+test('a researcher that ended with a question, an approval or a refusal waits for its discussion, whose one notice says who asked', async t => {
+  const question = { needsDecision: [{ question: 'How do I read the source?', options: [], recommendation: 'Allow commands.' }] };
+  const asks = { decision: [{ needsDecision: true }, question], approval: [{}, { needsApproval: [{ action: 'Run a command', reason: 'To read' }] }],
+    refusal: [{ refused: [{ action: 'Bash', target: 'cat', reason: 'scope' }] }, {}] };
+  for (const [name, [event, asked]] of Object.entries(asks)) for (const how of ['live', 'receipt', 'restart', 'unlisted']) {
+    const h = await discussing(t, how === 'unlisted' ? { sealed: false, running: true } : {}), [a, b, c] = h.ids, label = `${name}, ${how}`;
+    const { route } = researcher(a);
+    h.deps.readLeadHandback = async (_s, _project, id) => ({ seat: 'architect', answer: `Words of ${id}.`, route, ...(id === b && asked) });
+    if (how === 'receipt') {
+      await h.ended(a);
+      h.receipts.set(b, { ended: { agent: 'claude', reason: 'exit', exitCode: 0, ...event } });
+    } else await h.ended(b, event);
+    if (how === 'restart') {
+      h.deps.closeRoleDelivery();
+      h.restart();
+      await h.ended(b, event);
+    }
+    await h.later(COALESCE_MS);
+    await h.later(HOLD_MS);
+    await h.deps.flushRoleEnds('pane');
+    if (how !== 'receipt') await h.ended(a);
+    assert.deepEqual(h.sent, [], label);
+    await h.ended(c);
+    assert.equal(h.sent.length, 1, label);
+    const parts = h.texts()[0].split(/(?=\[Agentrix\] architect)/);
+    assert.deepEqual(parts.map(part => h.ids.findIndex(id => part.includes(`Words of ${id}.`))), [0, 1, 2], label);
+    assert.deepEqual(parts.map(part => part.includes('ended with a question')), [false, name !== 'refusal', false], label);
+    if (name === 'decision') assert.ok(parts[1].includes('Decision: How do I read the source?'), label);
+    assert.equal(h.checks.size, 0, label);
+  }
+});
 
+test('a researcher that waits for a permission or is newly stuck lets a held question go with it at once', async t => {
+  for (const waits of ['permission', 'stuck']) {
+    const h = await discussing(t), [a, b] = h.ids;
+    let stuck = null;
+    h.deps.roleWaits = { confirmedStuck: (_pane, id) => id === b ? stuck : null };
+    await h.ended(a, { needsDecision: true });
+    assert.deepEqual(h.sent, [], waits);
+    if (waits === 'stuck') stuck = { reason: 'silent' };
+    else h.receipts.set(b, { waiting: { kind: 'sandbox', message: 'waiting for sandbox permissions' } });
+    await h.check();
+    assert.equal(h.sent.length, 1, waits);
+    assert.ok(h.texts()[0].startsWith(told([a, { needsDecision: true }])), waits);
+  }
+});
+
+test('a stuck researcher is told once and then waited for no longer', async t => {
   const g = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), [d, e, f, i] = ids;
   for (const id of ids) g.receipts.set(id, AT_WORK);
   g.deps.roleWaits = { confirmedStuck: (_pane, id) => id === e ? { reason: 'silent' } : null };

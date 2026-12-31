@@ -9,6 +9,8 @@ const QUESTION_LIMIT = 20000, TITLE_LIMIT = 60, SHOWN_LIMIT = 200;
 
 const briefOf = (question, number) => `You are one of ${number} researchers who answer the same question on their own: none sees another's work, and one reader compares all answers.
 Give your recommendation first, then your reasons. Show the evidence for each claim: file and line, a command's output, or a source. Say what you could not check.
+Here you answer as a researcher, whatever your role otherwise does or says about commands. Read the project yourself, also by commands that only read or search. Change nothing.
+If you cannot open something, name it in your answer and go on with what you have: do not ask for it, and hand back no needsDecision for it.
 
 # The question
 

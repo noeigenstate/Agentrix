@@ -2,6 +2,7 @@
 // stuck or failed (red), working (blue), offline (a clock, the avatar faded), online (green). Main reports a stuck run and a member's
 // presence; a member without them is online and not stuck. Pure: the words take the caller's translate function.
 
+import type { Position } from './position-panes.ts';
 import OFFLINE_WORDS from '../../electron/features/routing/offline-reasons.json' with { type: 'json' };
 
 export type StuckReason = 'silent' | 'not_ending' | 'start_failed';
@@ -41,11 +42,11 @@ export function stuckWords(stuck: MemberStuck, now: number, t: Translate) {
 
 const clock = (at: number) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; };
 
-// "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线. split: the lead is two positions, and the team's is the manager.
-export function offlineWords(presence: MemberPresence, t: Translate, split = false) {
+// "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线. lead: the position the member waits for where the lead is two (true: the team's, the manager).
+export function offlineWords(presence: MemberPresence, t: Translate, lead: Position | boolean = false) {
   const reason = presence.reason && Object.hasOwn(OFFLINE_WORDS, presence.reason) ? presence.reason : null;
   if (!reason) return t('离线');
   const why = reason === 'quota_exhausted' && presence.resetsAt ? t('额度用完了，{time} 恢复', { time: clock(presence.resetsAt) })
-    : split && reason === 'no_lead' ? t('工程经理没在运行') : t(OFFLINE_WORDS[reason]);
+    : lead && reason === 'no_lead' ? t(lead === 'researcher' ? '研究员没在运行' : '工程经理没在运行') : t(OFFLINE_WORDS[reason]);
   return t('离线 · {reason}', { reason: why });
 }

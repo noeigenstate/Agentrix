@@ -4,15 +4,16 @@
 import type { Count, Phase, RemoteRunView, RunProgress, RunStep, RunView } from '../../shared/types';
 import { memoryLine } from '../../shared/memory-steps.ts';
 import { resourceWords } from '../../shared/project-state.ts';
+import type { Position } from '../../shared/position-panes.ts';
 import type { CallRow } from './subagent-splits.ts';
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
 // ---- opening it -------------------------------------------------------------------------------------------------------------------------
 export const MEMBER_WINDOW = 'agentrix:member-window';
-// seat: whose window; runId: the run to show (one opened from the conversation); last: the member's last task, from its card; trigger: where focus
-// returns when it closes.
-export type MemberWindowRequest = { projectId: string; seat: string; runId?: string | null; last?: CallRow | null; trigger?: HTMLElement | null };
+// seat: whose window; runId: the run to show (one opened from the conversation); last: the member's last task, from its card; lead: the position
+// that sent the run, where it is not the manager; trigger: where focus returns when it closes.
+export type MemberWindowRequest = { projectId: string; seat: string; runId?: string | null; last?: CallRow | null; lead?: Position; trigger?: HTMLElement | null };
 export function openMemberWindow(detail: MemberWindowRequest) {
   window.dispatchEvent(new CustomEvent<MemberWindowRequest>(MEMBER_WINDOW, { detail }));
 }

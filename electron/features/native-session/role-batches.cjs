@@ -5,8 +5,8 @@
 // here; whether a member ended, was told or was read comes from durable records: the end notices, the notice journal and the
 // lead's signed run list (lead-runs.cjs leadBatch). After a restart each end not yet told comes back from its outbox and waits
 // again, so a lost wait loses no wake. An end that comes while its turn still runs waits for the turn's end, never interrupting it.
-// An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation. So
-// does a wait while a member waits before it can start and a member confirmed stuck (role-waits confirmedStuck). A batch the run list
+// An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation (not in a
+// discussion, below). So does a wait while a member waits before it can start and a member confirmed stuck (role-waits confirmedStuck). A batch the run list
 // no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended or UNSEALED_MS after its first end was
 // held, lets its ends go one by one. While the pane has no session (its lead restarting) nothing is let go: the ends wait for it.
 // A listed batch that holds no end yet is watched too (watch: at its turn's end, and once a restarted pane is bound again) while a
@@ -20,8 +20,9 @@
 // another conversation the notice says at once that no check ran. One that began changing files while the check ran is named with the result, which is then not this
 // batch's. The check stops its own process tree after AUTO_CHECK_MS; a check that is due and gives no result says why.
 // The researchers of one discussion (discuss-tool.cjs) are a batch of their own (leadBatch `discussion`), and its answers are read together:
-// no COALESCE_MS, no flush and no member waiting for room on the computer lets an end go before the last. What the lead must act on and a
-// member newly found stuck still go at once; a stuck one is told once and waited for no longer. SEAL_MS and UNSEALED_MS limit only the wait
+// no COALESCE_MS, no flush, no member waiting for room on the computer and no end that asks (a decision, an approval, a refused operation)
+// lets an end go before the last; the one notice marks who asked (lead-runs.cjs roleEndText). Only a member that waits for a permission or
+// is newly found stuck lets the ends held so far go at once; a stuck one is told once and waited for no longer. SEAL_MS and UNSEALED_MS limit only the wait
 // for the list: past them the researchers known so far are the batch. One at work is waited for however long it takes, until its end,
 // main's read of its receipt or the stuck check says otherwise; one whose receipt cannot be read for HOLD_MS is waited for no longer.
 const { spawn, execFile } = require('node:child_process');
@@ -49,6 +50,8 @@ const TAIL_BYTES = 600;
 const count = list => Array.isArray(list) ? list.length : list?.count ?? 0;
 const urgent = ({ event, result }) => event.needsDecision === true || count(event.refused) > 0
   || [result?.needsDecision, result?.needsApproval].some(list => Array.isArray(list) && list.length > 0);
+// Whether an end wakes the lead before the rest of its batch: a discussion's never does.
+const pressingIn = (batch, notice) => !batch?.discussion && urgent(notice);
 const clean = notice => notice?.event.reason === 'exit' && !urgent(notice) && !(notice.event.outOfScopeCount > 0) && !count(notice.event.outOfScope);
 
 // The last `limit` bytes of a check's output, whole characters only, without terminal control sequences.
@@ -224,7 +227,7 @@ function createRoleBatches(deps, send) {
     const prior = entry.held.get(id)?.release;
     const release = prior && notice.release ? replay => { prior(replay); notice.release(replay); } : prior ?? notice.release;
     entry.held.set(id, { ...notice, release: once(release) });
-    if (urgent(notice)) {
+    if (pressingIn(batch, notice)) {
       // Recovery may replay the urgent end first even though the remaining receipts are already on disk.
       if (batch.members?.some(member => !finished(entry, member))) {
         entry.batch = batch;
@@ -351,11 +354,11 @@ function createRoleBatches(deps, send) {
       }
       entry.since ??= deps.now();
       entry.held.set(member.id, { project, event, result, binding });
-      pressing ||= urgent({ event, result });
+      pressing ||= pressingIn(batch, { event, result });
     }
     if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return;
     // An end the lead must act on that waited for the pane's session goes now that it has one.
-    pressing ||= [...entry.held.values()].some(urgent);
+    pressing ||= [...entry.held.values()].some(notice => pressingIn(batch, notice));
     // A watch that holds nothing goes on only while a member has not begun, for HOLD_MS at most: past the start window main's read
     // ends a member never begun, and a member that began ends through the app.
     if (!entry.held.size) {

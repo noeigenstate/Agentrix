@@ -1087,3 +1087,20 @@ test('a run handed back with a step open shows its report as any handback, tagge
   assert.match(refused.ui.byClass('member-window-tag')[0].props.className, /is-failed/);
   assert.match(refused.ui.text(refused.ui.byClass('member-window-report')[0]), /^最终汇报 · 没做完未完成：操作被拒绝/);
 });
+
+test('with two positions a member’s head speaks of the lead that sent its run: the Researcher’s own, or the manager', async t => {
+  const away = TEAM.roles.map(item => item.id === 'frontend' ? { ...item, presence: { state: 'offline', reason: 'no_lead' } } : item);
+  const win = await open(t, { items: [], runs: { a: view('a', [], { state: 'failed', failure: { reason: 'restart-interrupted', detail: null }, endedAt: NOW }) }, seat: null });
+  win.state.project = { ...project([]), kind: 'local', positions: { researcher: 'r', manager: 't1' } };
+  const terminals = win.state.project.terminals, pane = { ...terminals[0], id: 'r' };
+  globalThis.window.agentrix.routingSeats = () => Promise.resolve({ ...TEAM, roles: away });
+  const head = async (lead, cliActive = false) => {
+    win.state.project = { ...win.state.project, terminals: [{ ...pane, cliActive }, ...terminals] };
+    win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend', runId: 'a', lead }); await win.redraw();
+    return win.ui.text(win.ui.byClass('member-window-head')[0]);
+  };
+  assert.match(await head('researcher'), /离线 · 研究员没在运行/);
+  assert.match(await head('manager'), /离线 · 工程经理没在运行/);
+  assert.match(await head(undefined), /离线 · 工程经理没在运行/);
+  assert.match(await head('researcher', true), /待命/, 'its own lead runs: the manager’s pane says nothing of it');
+});

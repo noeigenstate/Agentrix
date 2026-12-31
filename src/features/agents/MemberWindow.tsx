@@ -13,7 +13,7 @@ import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { fastWord } from '../../shared/fast-mode.ts';
 import { knownTime } from '../../shared/time.ts';
-import { positionPanes } from '../../shared/position-panes.ts';
+import { positionPanes, type Position } from '../../shared/position-panes.ts';
 import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
@@ -120,7 +120,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].filter(tabStop), at = items.indexOf(document.activeElement as HTMLElement);
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
-  const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting', !!positionPanes(project));
+  const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting', leadOfRun(project, request.lead));
   return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}${wide && shown ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
       <WindowHead id={nameId} name={name} seat={seat} member={member} row={gone ? null : row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
@@ -145,17 +145,25 @@ function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
+function leadOfRun(project: Project, position: Position = 'manager') {
+  const panes = positionPanes(project);
+  return panes && { position, running: !!project.terminals.find(({ id }) => id === panes[position])?.cliActive };
+}
+
 // The head's one mark and its words. waiting: the shown run waits for the owner's confirmation, so the head is amber even before the member list knows it.
-// split: the project's lead is two positions.
-function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean, split: boolean) {
-  const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
+// lead: the position the member works for, null with one lead. Main's word on a member is asked for the manager's pane, so where the Researcher sent the
+// run that word on the lead is read from the Researcher's own pane.
+function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean, lead: { position: Position; running: boolean } | null) {
+  const stuck = member?.stuck ?? null, told = member?.presence ?? null;
+  const presence = told?.reason === 'no_lead' && lead?.position === 'researcher' && lead.running ? null : told;
   const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
   // Held until the computer has room for all of it: not at work yet, so the dot is that of a run that has not begun.
   const held = mark === 'working' && live.every(heldFor), dot = held ? 'is-starting' : mark === 'offline' ? null : HEAD_DOT[mark];
   // A copy someone stopped never speaks for the head while another still runs (member-window stoppedEnd).
-  const lead = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
-  const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t) : mark === 'offline' && presence ? offlineWords(presence, t, split)
-    : live.length > 1 && !held ? t('{count} 个进行中', { count: live.length }) : lead ? stateText(lead, rowState(lead), t) : t('待命');
+  const first = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
+  const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t)
+    : mark === 'offline' && presence ? offlineWords(presence, t, lead?.position)
+    : live.length > 1 && !held ? t('{count} 个进行中', { count: live.length }) : first ? stateText(first, rowState(first), t) : t('待命');
   return { mark, dot, words };
 }
 

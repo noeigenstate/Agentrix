@@ -3,7 +3,7 @@ const { roleLocks, validRoleId, validCustomRoleId, normalizeRoleText, checkTeamR
 const {
   normalizeRoleDefinition, isLegacyRoleDefinition, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition,
 } = require('./role-definition.mjs');
-const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
+const { currentDefault, factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { roleDefinitionText, roleCardKey } = require('../agents/role-definition.cjs');
 const { writeSeatMap, SEAT_BYTES } = require('../agents/call-seat.cjs');
 const { adapterOfModel, agentOfModel, validModel } = require('./seat-rules.mjs');
@@ -61,19 +61,26 @@ const cardLimitError = error => error.code === 'role-card-too-large'
   ? { bytes: error.bytes, limit: error.limit, message: `Role description is too large (${Math.ceil(error.bytes / 1024)} KB; limit 256 KB). Shorten the role description.` }
   : undefined;
 
+// A stored text that is an earlier shipped one follows the shipped text: a role drops it, a copy, which holds its text in full, gets today's.
+function storedDefault(id, ...forms) {
+  if (!validCustomRoleId(id)) return forms.some(form => isLegacyDefaultDefinition(id, form)) ? { legacyDefault: true } : undefined;
+  const definition = forms.map(currentDefault).find(Boolean);
+  return definition && { definition };
+}
+
 function parseRoleDefinition(id, rawDef, stored, names, name = '') {
   if (stored && isLegacyRoleDefinition(rawDef)) {
     const { legacy, error } = normalizeLegacyRoleDefinition(rawDef, { mapId: mapRetiredId });
     if (error) fail(error.code, id, error.field);
-    if (isLegacyDefaultDefinition(id, rawDef) || isLegacyDefaultDefinition(id, legacy)) return { legacyDefault: true };
+    const current = storedDefault(id, rawDef, legacy);
+    if (current) return current;
     const merged = mergeLegacyRoleDefinition(legacy, { names, name });
     if (merged.error) fail(merged.error.code, id, merged.error.field, cardLimitError(merged.error));
     return { definition: merged.definition };
   }
   const { definition, error } = normalizeRoleDefinition(rawDef, { name });
   if (error) fail(error.code, id, error.field, cardLimitError(error));
-  if (stored && isLegacyDefaultDefinition(id, definition)) return { legacyDefault: true };
-  return { definition };
+  return stored && storedDefault(id, definition) || { definition };
 }
 
 function customFields(id, raw, entry, stored, names) {

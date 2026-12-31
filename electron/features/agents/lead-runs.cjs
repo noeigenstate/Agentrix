@@ -738,11 +738,16 @@ function roleNotes(id, result, limit = NOTES_LIMIT) {
   return lines.join('\n');
 }
 
+// Whether a researcher of a discussion ended with a question or an approval: its end waits for the others', so the notice must tell it
+// from those that answered.
+const researcherAsks = ({ route, needsDecision, needsApproval }) => !!route?.discussion && [needsDecision, needsApproval].some(list => list?.length > 0);
+
 function roleEndText(event, result, limit = Infinity) {
   if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
   const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${noticeOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`];
   if (failureReason(event)) parts.push(`Reason: ${failureReason(event)}`);
   if (result.route) parts.push(`Model: ${event.model && event.model !== 'unreported' ? event.model : result.route.model} · ${event.effort ?? result.route.effort}`);
+  if (researcherAsks(result)) parts.push('Asked: this researcher ended with a question or an approval, so its words below may be no answer to the discussion.');
   parts.push(result.answer);
   for (const item of Array.isArray(result.needsDecision) ? result.needsDecision : []) {
     parts.push([`Decision: ${item.question}`, ...(item.options ?? []).map(option => `- ${option.label}: ${option.effect}`),

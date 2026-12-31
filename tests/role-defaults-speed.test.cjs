@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const factory = require('../electron/features/routing/role-defaults.json');
 const legacy = require('./fixtures/legacy-report-roles.json');
 const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
+const { cleanConfig } = require('../electron/features/routing/team-roles.cjs');
+const retired = require('../electron/features/routing/retired-roles.json');
 
 // The shipped roles with scoped writes: each carries the same rules against the self-made waste measured in team runs.
 const BUILDERS = ['developer', 'frontend', 'backend', 'performance', 'devops', 'gameplay', 'engine-tools', 'tech-art', 'level-content'];
@@ -241,5 +243,38 @@ test('builder cards that stopped on any ambiguity upgrade silently to the narrow
     const before = broadStop(id, lang);
     assert.notEqual(before.description, factory[id][lang].description, `${id}.${lang} changed`);
     assert.equal(isLegacyDefaultDefinition(id, before), true, `${id}.${lang}`);
+  }
+});
+
+// The two lines of the Product card that forbade every command, as shipped before: a CLI that reads files by commands read nothing.
+const READING = {
+  zh: ['命令只用来读取或搜索项目；不运行构建、测试、安装、启动或会改动任何东西的命令。', '不要运行命令。', '不直接修改仓库文件', '不直接修改仓库文件、不执行终端命令'],
+  en: ['Use commands only to read or search the project; run none that build, test, install, start or change anything.', 'Do not run commands.',
+    'Do not edit files or write code', 'Do not edit files, write code, or execute terminal commands'],
+};
+const NO_COMMANDS = ['orchestrator', 'product', 'designer', 'game-designer', 'concept-art', 'researcher', 'docs'];
+
+test('no shipped role is told to run no command: those that only read may read and search by commands', () => {
+  const all = { ...factory, ...Object.fromEntries(Object.entries(retired).map(([id, role]) => [id, role.definition])) };
+  for (const [id, locales] of Object.entries(all)) for (const lang of ['zh', 'en']) {
+    const { description } = locales[lang];
+    assert.doesNotMatch(description, /不要运行命令|不执行终端命令|(?:run|execute) (?:shell |terminal )?commands(?! that)/i, `${id}.${lang}`);
+    assert.equal(description.endsWith('\n' + READING[lang][0]), NO_COMMANDS.includes(id), `${id}.${lang}`);
+  }
+});
+
+test('a saved role or copy with the old text gets the new one and keeps its access; a text the owner changed stays', () => {
+  const entry = { seats: ['orchestrator', 'product'], library: [], roles: [] };
+  for (const lang of ['zh', 'en']) {
+    const [now, before, nowRule, beforeRule] = READING[lang], current = factory.product[lang];
+    const old = { ...current, description: current.description.replace(now, before).replace(nowRule, beforeRule) };
+    const own = { ...old, description: old.description + '\nMy rule.' };
+    const read = definition => cleanConfig({ roles: { product: { definition }, 'x-one': { name: 'One', from: 'product', definition },
+      'x-two': { name: 'Two', definition } } }, entry, [], { stored: true }).config.roles;
+    const upgraded = read(old), kept = read(own);
+    assert.equal(upgraded.product?.definition, undefined, 'the role follows the shipped text');
+    for (const id of ['x-one', 'x-two']) assert.deepEqual(upgraded[id].definition, current, `${id}.${lang}`);
+    for (const id of ['product', 'x-one', 'x-two']) assert.deepEqual(kept[id].definition, own, `${id}.${lang}`);
+    assert.equal(read({ ...old, access: 'scoped' })['x-one'].definition.access, 'scoped');
   }
 });

@@ -177,6 +177,24 @@ test('the notice of a researcher’s end names the model it ran on, a member’s
   assert.equal(await read(plain, { model: 'claude-opus-5-6' }), `[Agentrix] reviewer (${plain}) · handed back\n\nUse one file.`);
 });
 
+test('a researcher’s end that asks is marked before its words, also where the notice is cut; an answer and a member’s question are not', async t => {
+  const h = pane(t, { people: [{ seat: 'architect', ...SONNET }] }), asked = /\n\nAsked: this researcher ended with a question or an approval[^\n]+\n\n/;
+  h.turn();
+  const { started: [{ id }] } = await h.tools.discuss({ question: 'x' });
+  const { id: plain } = await h.tools.start_role({ seat: 'reviewer', title: 'Look', brief: 'Look.', readOnly: true });
+  const read = async (run, result, limit) => roleEndText({ id: run, reason: 'exit', exitCode: 0 }, await readLeadHandback({ bootstrapFile: h.bootstrap }, { kind: 'local', path: h.project }, run,
+    { readStored: async () => null, readArtifact: async () => ({ answer: 'I could not read it.', needsDecision: [], needsApproval: [], ...result }) }), limit);
+  const question = { needsDecision: [{ question: 'May I?', options: [], recommendation: 'Yes.' }] };
+  for (const result of [question, { needsApproval: [{ action: 'Run', reason: 'Read' }] }]) {
+    const text = await read(id, result);
+    assert.match(text, asked);
+    assert.ok(isNoticeText(text));
+    assert.doesNotMatch(await read(plain, result), asked);
+  }
+  assert.match(await read(id, { ...question, answer: 'long '.repeat(2000) }, 1000), asked);
+  assert.doesNotMatch(await read(id, {}), asked);
+});
+
 // A start through the real launcher; its helper runs in this process with the stand-in Claude broker.
 async function routed(h, route, { seat = 'architect', agent = route.agent, between = () => {}, brief = 'Which store fits?' } = {}) {
   const id = randomUUID(), frames = [], events = [], prompts = [], file = path.join(h.root, id + '.md');

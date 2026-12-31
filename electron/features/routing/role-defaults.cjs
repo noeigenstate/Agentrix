@@ -19,6 +19,7 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     'a420f73e142982f47418026f826ebbd6e60d985bfd055b16521357cbe331e5a1', '87a22649fd1d668044c5cafc7eb6fa329695a7177c5488a1da9efd63bda9099c',
     '47eea6ce33d2e1b269d8e877db262ab21339b5259721de22681e50aa0ec978b1', '6371f0270256f8e785429274aa30d6588fdaec9802b5fa12858fc4e1c846174e',
     '504a848572c1bd639a8d368b1902f5b916cfdc2cda78cdc9c45c0a7acee8ec70', 'c4dd91ed62d59fb568ec383efb7e5e2c9d8e5f3d8b616c3c315fe0faa4213ea7',
+    'a615b665c5b3859515f4dfa283d9900ffdab1c85becf107a08be53394e8f79ec', '6c4647b8d6d9498515211fe8e462ff52a8336d0e2ac3b5a7841874b223532739',
   ],
   product: [
     '047ffb795cbfe48b705477e90d028a0700ff8aade1c66b45428276929c1aa843', '6a22c0cc9c578f9a83347f4f81217b860022e1d45a1e5757e98d6fc8d524c02c',
@@ -26,6 +27,7 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     '4fec616d7ee9e2612c4e5619f66f2e3d32f43aa7b4384ad0af1548955d504c19', 'ea6ebc4ee371dbb695975e6a0a7f20b03a901fc8a43b6d2ce114578d461c4c8b',
     '959d9fc250a57ce670619a152fe0cdb027ffc450c92e654bdfa31c0ba62162f0', '719b30fc262453db4c3c954937e71f17fe119932fa0e16eef0c6511884bbfa75',
     'c6d85839abbaaad6628ca85e996465c00d37fb38b0752b6070122d2c17646e1a', 'b5326c1079d97f6fa32c834aebcab11a753308ed3f8978533737569661fe00a3',
+    'b227fe6b23ada05281e4d3a0a7aeef052fd8168ad2f58688fbbff0c210e29207', 'f50b8941c937e410a5589964b43635803724f453017660a46d9113ca8584b9a8',
   ],
   architect: [
     'c152e03a8bf5ed484ee812826d487dbc16ebfbdbed17dbf1901a984a4e5ddcf9', 'd657577236dc7c637f8f0eeca86bb1990a61bae4f311d12f5cff40b26583a68a',
@@ -40,6 +42,7 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     '746365eee95525ec4a0ca8de02d957b66fefeb562a7bf87ab285dcecaf071145', '3568a2ec9ebaf576721dca0801d2ff2c9dd929e824b0daafcfc20c4b8065c069',
     'bb37b8984886532bc6e601b984caf5bb2cf29b3a836f3237b7529af3f07c81cb', '70dc8c35f485903fce00b1a1a3880da2d0d84f3a9fe114040e05297c180174e7',
     '6c69d05c5af5a7fdaae717474a28bbf461249893a9f32e6f3fbaa864647c89bb', '29246ebd0685677c22647823ff8accc35f74c3095649a4b20a94548fbfa53090',
+    'bf2f9328488d23307e3525b30120d89b4a9bddc63a0a0b431902392399610d91', 'ea21cb9af764a762476fd86d9bfc02af9ee10220c3e96fbd086267ab1b69c28c',
   ],
   developer: [
     'f25eab22dc10ce106a838e4f4b16df18a1d56071e5ce66e04e86ea6622436b6b', '52f9490f10e33a6a5c418f1af0ba520a6716be75db13d7ef75d1cee5fa6ab68d',
@@ -121,6 +124,7 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     '0ae7bf78dd306f9ba44299aa9a40bcc4c811f51d7a69b8009a5d5776b5bca81e', '7cab8bb1c1f0747cdf02638b3173f6d881d104a975bab670cb1731fe424a13e2',
     '19a6d6db9806d04597041ada8d1e6f0f0a162fb03d8e03d2418d2cc32aef2b71', '1914dbe5233432ec7fe6359c87297dd5014fb73333630424fd56a04cbcde64ad',
     '50a00ba87457dd974e441551eaf7daedf1a514b000b9f8d2a6c7ffd33d055284', '09680be0dabb1855d39f3939a3d5f1d4f61e6694646adf82d779085ac3517dc7',
+    'ecab83e6cb607f2dbb61215af7cbfee05f5be3e716293d0e4b592f5a209c75bb', '88fa6e8c3ed48d590d3249591d98721b7afade293fc04ff72fc986f1e22cfc68',
   ],
   gameplay: [
     '8f66805c1aeea4e040dc3b5770eca3b44b6a9b1289c7da94306dfb5ec4433643', '8c7dfc2bda76d0a2b194803011cba7106aab32146e28485cda1d614dba11ca67',
@@ -173,12 +177,14 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     '86f897dcf87753133e163b0fa4be8258533fcd18248f74a2353fa1107a4614e0', 'ec258de90de52bef3909462425b3c97e741624f51b03ac14d5d96235a7b32d90',
     'e3e52ad8b93eb8eb9d4e402f8dfa8f861a49cfb10d2d07a0a3f6a75d9ed9818b', '45536585b4c3d567e6be7821bf5b2015d49f332e1b9a8c203b76465e0f7f4738',
     '0ee6a6d2adb9c0f7dc3113c54b55b3e2b3cca73884e0bed25a5f49a0449b6358', 'dde2fef7b3df745e3d6f108896450d4d7169cb3a256886f702eb3d7a1e4a6964',
+    '0124d1c4f22d7b551a2f8e49a3a0e174c6f160039e5b60a0440f5fd0e61d5279', '4480ebedf3ac90ab2b91c0e59d06b975fae1a85e2a59899e32b04b09e969b02a',
   ],
   researcher: [
     'd3e22078b04cdd5401d6207be53e48a93889c470ec191122fed6c48e8848406a', '429bbc56b98f3ae13401b576f4219ff375a388d8ba1a67e3340cc963a28e2cb8',
     'f5d4198c89695b2bc79ac57103efd1ac60d99413eaeb53010feea52a59988b8b', '51fd3644ca2fea0caa4e0dfda32421e93d0bc3570a80023b9827a8e8a6e359f6',
     'ebd2d8b2682f89417bda20982715a34f77389bc3248559caa44f1735a343813d', 'f9cefc0e2376fb81140b6c370a49a0fdb3613db47bdc94476d8dd0b8df452222',
     '891f282225eeb0d9a0fd8d46c97845ab92d94cecaddd626043dd9215fc168535', '1cbc91cb246bb1a8836405bb7cfbcd4628a86fb636b9a59fbcd5097a2d476f15',
+    '83c1f53d915c2ecec165bbe23166ba88ed9545b0dbf08d56dcf47a9059f75278', '79d9686910373b9c7eecc46e5690aa64378979027fac555500b43f74d720665b',
   ],
   desktop: [
     'c91c12558bbaec54cbba293cd3ddc6e2a75a3fd4543e859e1f5280410f3e56d5', 'a0aad266e6c9f70ce8b028e2cadefd002066baac0bf218982e294315f30f3387',
@@ -203,6 +209,7 @@ const LEGACY_DEFAULT_DIGESTS = Object.fromEntries(Object.entries({
     'ef61dea3701c24f5b23deaeaa9300898b6f5fc1d696c94c21eecf860664b73de', '3dbf64afed63c824481cc7eb06a196d1fa19ebe2de39061e9386f379af04b5ac',
     '2976d1e061dc7fda4fd6ad053d822ecf17f7029f609bd09da2ca794dba3b735f', 'b76fc423fb5dfa33933ba4540005ef5d1b386b4267566f4524d35bb7c3b4a1d1',
     '544a172db529da65e92b21fe24f7398c7a71c59111c65a23f7a4c2f74039b5da', '7e3e36f9bc4a5b150134c02cb83bcd333827dc0e7fa0383063fc57b64910f6dd',
+    'c8b968b36c1d918839e568fab33623710b17e50f2336f335066a7341a946a9c1', 'e822d5abf9793957df1993c130380d53376b64dabab27222a07c8839b5bea538',
   ],
   a11y: [
     '8d4719e37b5735e6b5721a76d8d8bd9c39a113b74403f2dcc8d28c79163d74d2', 'd0be77ab08a757a048cdcc3a16148bdcccd589841695d170e81c71160ab0d18d',
@@ -223,6 +230,16 @@ function definitionDigest(definition) {
 
 function isLegacyDefaultDefinition(id, definition) {
   return !!definition && Object.hasOwn(LEGACY_DEFAULT_DIGESTS, id) && LEGACY_DEFAULT_DIGESTS[id].has(definitionDigest(definition));
+}
+
+// The text shipped today for an earlier shipped one, in its language, whichever role it belongs to: a copy may no longer name its source.
+// The copy's own access stays: a new text never widens what it may change.
+function currentDefault(definition) {
+  const digest = definitionDigest(definition), id = Object.keys(LEGACY_DEFAULT_DIGESTS).find(id => LEGACY_DEFAULT_DIGESTS[id].has(digest));
+  if (!id) return undefined;
+  const locale = /\p{Script=Han}/u.test(definition.description ?? definition.objective) ? 'zh' : 'en';
+  const { description } = (shipped[id] ?? retiredRoles[id].definition)[locale];
+  return { description, access: definition.access ?? (definition.tools?.write === 'scoped' ? 'scoped' : 'read') };
 }
 
 const retiredRole = id => Object.hasOwn(retiredRoles, id) ? retiredRoles[id] : undefined;
@@ -250,4 +267,4 @@ function factoryDefinition(entry, id, locale = 'zh') {
   return { description, access: writes ? 'scoped' : 'read' };
 }
 
-module.exports = { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds };
+module.exports = { currentDefault, factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds };

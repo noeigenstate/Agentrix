@@ -5121,5 +5121,6 @@
   "没有 Git 的项目": "Projects without Git",
   "成员窗口现在会显示每一步，运行记录也放进了项目自己的私有文件夹。": "The member window now shows every step, and run records are kept in a private folder of the project.",
   "提示跟着语言走": "Notices follow your language",
-  "切换语言后，已经显示的提示和消息状态也会跟着换。": "After you switch languages, notices and message states already on screen change too."
+  "切换语言后，已经显示的提示和消息状态也会跟着换。": "After you switch languages, notices and message states already on screen change too.",
+  "研究员没在运行": "the Researcher is not running"
 }

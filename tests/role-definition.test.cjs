@@ -17,6 +17,7 @@ const {
   ROLE_CARD_MAX_BYTES, ROLE_DEFINITION_LIMITS, normalizeLegacyRoleDefinition, mergeLegacyRoleDefinition, normalizeRoleDefinition,
 } = require('../electron/features/routing/role-definition.mjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { beforeReadingCommands } = require('./helpers/role-texts.cjs');
 
 const text = readFileSync(require.resolve('../resources/routing/model-routing.md'), 'utf8');
 const entry = { ...guideMetadata(text, 'model-routing'), text };
@@ -171,15 +172,16 @@ test('stored default reports upgrade in both languages and edits to wording or a
     '≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.',
     '1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
   ].join('\n');
+  const shipped = { zh: beforeReadingCommands(current.orchestrator.zh), en: beforeReadingCommands(current.orchestrator.en) };
   const prevOrchestrator = {
     zh: {
-      ...current.orchestrator.zh,
-      description: current.orchestrator.zh.description.replace(REPORT_RULE.zh.split('\n')[1],
+      ...shipped.zh,
+      description: shipped.zh.description.replace(REPORT_RULE.zh.split('\n')[1],
         '需要主人决定的事单独成段，以 @主人 开头，写明选项、建议和理由。不需要主人决定时不要 @。').replace(OWNER_CHAT_RULE, prevFormats),
     },
     en: {
-      ...current.orchestrator.en,
-      description: current.orchestrator.en.description.replace(
+      ...shipped.en,
+      description: shipped.en.description.replace(
         REPORT_RULE.en,
         'Plain everyday words; no paths/commands/code; local previews OK.\n'
           + 'Start a paragraph with @Owner only for decisions (options, recommendation, why).\n' + prevFormats,
@@ -264,7 +266,7 @@ test('v1.7.1 shipped defaults for product, designer, reviewer, qa and security u
     },
   };
   for (const [id, langs] of Object.entries(v171Lines)) for (const [lang, patches] of Object.entries(langs)) {
-    const lines = current[id][lang].description.split('\n');
+    const lines = beforeReadingCommands(current[id][lang]).description.split('\n');
     for (const [index, text] of Object.entries(patches)) lines[Number(index)] = text;
     const old = { ...current[id][lang], description: lines.join('\n') };
     assert.equal(isLegacyDefaultDefinition(id, old), true, `v1.7.1 ${id}.${lang}`);

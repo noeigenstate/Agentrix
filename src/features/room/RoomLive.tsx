@@ -23,7 +23,7 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { failureText } from '../agents/AgentCalls';
-import { leftOpenStep } from '../agents/member-window.ts';
+import { leftOpenStep, openStepWord } from '../agents/member-window.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
 import { AgentMark, attachedName, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, ownWords, quoteExcerpt, ReplyQuote, roomSent,
   splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
@@ -34,7 +34,7 @@ import { leadShown, withoutMark } from '../reading/member-names.ts';
 import { begunRuns, discussing, failureIn, inProgress, ownerItems,
   paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type DiscussionItem, type TeamItem, type WakeItem } from './room-live';
-import { isResearcher } from '../../shared/position-panes.ts';
+import { isResearcher, SEAT_OF } from '../../shared/position-panes.ts';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
@@ -65,9 +65,10 @@ const markOf =(speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker
 const Dot = () => <i className="room-dot" aria-hidden="true">·</i>;
 
 // The member window (src/features/agents, which listens for this event) opens on one run of a role; its focus goes back to the button that opened it.
+// A run the Researcher sent says so: the window's head then speaks of the Researcher, else of the manager.
 const MEMBER_WINDOW_EVENT = 'agentrix:member-window';
-const openMember = (projectId: string, { seat, runId }: { seat: string | null; runId: string }) => (event: MouseEvent<HTMLElement>) =>
-  window.dispatchEvent(new CustomEvent(MEMBER_WINDOW_EVENT, { detail: { projectId, seat, runId, trigger: event.currentTarget } }));
+const openMember = (projectId: string, { seat, runId, lead }: Pick<RunItem, 'seat' | 'runId'> & Partial<Pick<RunItem, 'lead'>>) => (event: MouseEvent<HTMLElement>) =>
+  window.dispatchEvent(new CustomEvent(MEMBER_WINDOW_EVENT, { detail: { projectId, seat, runId, ...(lead?.seatId === SEAT_OF.researcher && { lead: 'researcher' }), trigger: event.currentTarget } }));
 
 // Per-source pause channel so RoomLiveSource can pause mounted RunLines inside ConversationFeed without forcing a feed re-render.
 type PauseSignal = { paused: boolean; listeners: Set<() => void> };
@@ -189,12 +190,14 @@ function RoleHead({ item, name, model, projectId }: { item: RunItem; name: strin
 // How a run that ended badly did: the room's own record says only that it failed (nothing at all of a run the owner started, which has no dispatch), so
 // why is read from the workspace, which has main's detail, else from the run's saved record, which outlives it and tells the role's words from main's.
 // Listened for only until the reason is known. What was read of a run is kept for the window, so a view drawn anew says it from its first drawing. unread: a run
-// with no dispatch whose end nothing has told yet, neither a report nor a failure so far.
+// with no dispatch whose end nothing has told yet, neither a report nor a failure so far. open: it handed back with a step to approve, which the room's record does not
+// say; read for a researcher that leaves no decision, as its line in the group is all that is seen of its end.
 type RunEnd = { failure: RunFailure | null; saved: { why: RunView['failure']; open: boolean; spoke: boolean } | null; read: boolean };
 const UNREAD: RunEnd = { failure: null, saved: null, read: false };
 const ends = new Map<string, RunEnd>();
 function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem) {
-  const [end, setEnd] = useState(() => ends.get(runId) ?? UNREAD), asked = dispatch ? dispatch.state === 'failed' : !!handback;
+  const [end, setEnd] = useState(() => ends.get(runId) ?? UNREAD), failing = dispatch?.state === 'failed';
+  const asked = dispatch ? failing || !!dispatch.discussion && dispatch.state === 'done' && handback?.block.needsDecision === 0 : !!handback;
   useEffect(() => {
     const api = window.agentrix as Partial<Window['agentrix']> | undefined;
     if (!asked || !api) return;
@@ -219,7 +222,7 @@ function useRunEnd(projectId: string, { runId, dispatch, handback }: RunItem) {
   const { failure, saved, read } = end, why = failure ?? saved?.why ?? null;
   const unread = asked && !dispatch && !read && !failure && !!(globalThis.window?.agentrix as Partial<Window['agentrix']> | undefined)?.runView;
   // Handed back with a step still open is no failure, whatever an older record of the room says.
-  return { failed: asked && !saved?.open && (dispatch?.state === 'failed' || !!why), why, spoke: saved?.spoke ?? null, unread };
+  return { failed: asked && !saved?.open && (failing || !dispatch && !!why), open: !!saved?.open, why, spoke: saved?.spoke ?? null, unread };
 }
 
 // A run that failed, and why in words where main says it.
@@ -270,12 +273,14 @@ function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSign
   </>;
 }
 
-// How far one researcher is, in words. One at work or waiting says it as a role's line does; a failed one says why where main tells it.
-function researcherState({ question, dispatch }: RunItem, end: ReturnType<typeof useRunEnd>, wait: ReturnType<typeof useRunWait>, team: Team) {
+// How far one researcher is, in words. One at work or waiting says it as a role's line does; a failed one says why where main tells it; one that handed back
+// a question says who decides, as its report's label does, and one with a step to approve says so as the member list does.
+function researcherState({ question, dispatch, handback }: RunItem, end: ReturnType<typeof useRunEnd>, wait: ReturnType<typeof useRunWait>, team: Team) {
   if (dispatch?.state === 'waiting') return question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : t('等你确认');
   if (dispatch?.state === 'running') return wait ? resourceWords(wait, t) : t('正在处理');
   if (end.failed) return [t('失败'), end.why && failureText(end.why)].filter(Boolean).join(' · ');
-  return t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
+  if (handback && handback.block.needsDecision > 0) return t('待{lead}决定', { lead: leadOf(team) });
+  return end.open ? openStepWord(t) : t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
 }
 
 // One researcher of a discussion: its name, model and state in one line. Its answer unfolds under it; with none yet, the line opens its member window.

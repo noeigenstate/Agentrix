@@ -72,12 +72,12 @@ test('the 18 factory roles have complete valid bilingual definitions', () => {
     }
   }
   for (const id of ['product', 'designer', 'game-designer', 'concept-art']) {
-    assert.match(factory[id].zh.description, /不要运行命令。$/);
-    assert.match(factory[id].en.description, /Do not run commands\.$/);
+    assert.match(factory[id].zh.description, /\n命令只用来读取或搜索项目；不运行构建、测试、安装、启动或会改动任何东西的命令。$/);
+    assert.match(factory[id].en.description, /\nUse commands only to read or search the project; run none that build, test, install, start or change anything\.$/);
   }
   for (const id of ['reviewer', 'architect', 'qa', 'game-qa', 'developer', 'backend']) {
-    assert.doesNotMatch(factory[id].zh.description, /不要运行命令。$/);
-    assert.doesNotMatch(factory[id].en.description, /Do not run commands\.$/);
+    assert.doesNotMatch(factory[id].zh.description, /不要运行命令|命令只用来读取/);
+    assert.doesNotMatch(factory[id].en.description, /Do not run commands|Use commands only to read/);
   }
 });
 

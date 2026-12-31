@@ -1,5 +1,5 @@
 // Several researchers on one question are one quiet group in the conversation: who, on which model, how far, each answer folded until it is asked for.
-const { test, before } = require('node:test');
+const { test, before, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
@@ -9,10 +9,18 @@ globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElement
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
 const at = minute => new Date(2026, 10, 30, 22, minute).getTime();
 const team = { names: new Map([['lead', { name: '总指挥', custom: false }], ['reviewer', { name: '审核', custom: false }], ['qa', { name: '测试', custom: false }]]), conductor: true, lead: 'lead' };
-const load = rendererLoader({ '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
+// With a bridge each effect runs once as its component draws, so the markup is what the window settles on; unfolded: every researcher's line is open.
+let unfolded = false;
+const hooks = { ...React, useState: initial => React.useState(unfolded && initial === false ? true : initial),
+  useEffect(run) { const ran = React.useRef(false); if (globalThis.window && !ran.current) { ran.current = true; run(); } } };
+// What a click on a line does, by the line's title.
+const clicks = new Map(), jsx = require('react/jsx-runtime');
+const noted = make => (type, props, key) => { if (props.onClick) clicks.set(props.title, props.onClick); return make(type, props, key); };
+const load = rendererLoader({ react: hooks, 'react/jsx-runtime': { ...jsx, jsx: noted(jsx.jsx), jsxs: noted(jsx.jsxs) }, '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team }, './useNow': { useNow: () => at(10) } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
 const i18n = load('src/shared/i18n.ts'), live = load('src/features/room/room-live.ts'), view = load('src/features/room/RoomLive.tsx');
 before(() => i18n.applyLanguage('zh'));
+afterEach(() => { delete globalThis.window; unfolded = false; });
 
 const agent = (role, seat, runId, model) => ({ kind: 'agent', role, seatId: seat, seatName: seat, agent: 'claude', model, modelVerified: true, runId });
 const entry = (id, minute, speaker, block) => ({ id, roomId: 'pane', segmentId: 's', turnId: null, at: at(minute), speaker, provenance: 'runtime_event', blocks: [block] });
@@ -56,4 +64,36 @@ test('one that failed or was stopped says so in words', () => {
   const [item] = live.liveItems([run('a', 'reviewer', 'failed', 1), run('b', 'qa', 'stopped', 2)]), said = text(draw(item));
   assert.match(said, /审核 Sonnet 5\.6 失败/); assert.match(said, /测试 Sonnet 5\.6 已停止/);
   assert.doesNotMatch(said, /还没有开始/, 'nothing is waited for once all known runs ended');
+});
+
+test('one that handed back a question says who is to decide, never that it is done, and unfolds to the question', () => {
+  const asks = answer('a', 'reviewer', 6, '我打不开源码。');
+  asks.blocks[0].needsDecision = 1;
+  const question = entry('s:room:question:a:lead', 6, asks.speaker, { kind: 'role-question', runId: 'a', text: '我该怎么读源码？', awaiting: 'lead' });
+  const [item] = live.liveItems([run('a', 'reviewer', 'done', 1), asks, question, run('b', 'qa', 'done', 2), answer('b', 'qa', 7, '放在边缘。')]), said = text(draw(item));
+  assert.match(said, /审核 Sonnet 5\.6 待总指挥决定/); assert.match(said, /测试 Sonnet 5\.6 已完成/);
+  assert.doesNotMatch(said, /我该怎么读源码/, 'folded until it is asked for');
+  unfolded = true;
+  assert.match(text(draw(item)), /待总指挥决定.*我该怎么读源码？.*我打不开源码。|我打不开源码。.*我该怎么读源码？/);
+});
+
+test('one that handed back with a step to approve says so in the member list’s words, by the run’s record', () => {
+  const now = value => ({ then: done => { done(value); return now(value); } }), record = { state: 'done', failure: null, report: '有一步要批准。' };
+  globalThis.window = { agentrix: { getState: () => now({ ok: true, value: { projects: [] } }), onState: () => () => {},
+    runView: (_project, runId) => now({ ...record, runId, ...(runId === 'open' && { openStep: true }) }) } };
+  const [item] = live.liveItems([run('open', 'reviewer', 'done', 1), answer('open', 'reviewer', 6, '有一步要批准。'), run('whole', 'qa', 'done', 2), answer('whole', 'qa', 7, '放在边缘。')]);
+  const said = text(draw(item));
+  assert.match(said, /审核 Sonnet 5\.6 已交回，有一步等确认/); assert.match(said, /测试 Sonnet 5\.6 已完成/);
+});
+
+test('a line asks for its member window, and says when the Researcher sent the run', () => {
+  const asked = [], sent = { ...run('a', 'reviewer', 'running', 1), speaker: agent('lead', 'research-lead', null, 'claude-opus-5-5') };
+  for (const entry of [sent, run('a', 'reviewer', 'running', 1)]) {
+    draw(live.liveItems([entry])[0]);
+    globalThis.window = { dispatchEvent: event => asked.push(event.detail) };
+    clicks.get('查看进度')({ currentTarget: null });
+    delete globalThis.window;
+  }
+  const request = { projectId: 'p', seat: 'reviewer', runId: 'a', trigger: null };
+  assert.deepEqual(asked, [{ ...request, lead: 'researcher' }, request]);
 });

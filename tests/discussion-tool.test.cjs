@@ -30,7 +30,8 @@ test('a discussion asks main for its people and starts one read-only role for ea
   assert.match(roles[1].title, /^Discussion 2\/2: Should the list be paged or scrolled\?/);
   assert.ok(roles[1].title.length <= 80);
   assert.ok(roles[0].brief.endsWith(question));
-  for (const words of [/on their own/, /recommendation first/i, /file and line/, /could not check/]) assert.match(roles[0].brief, words);
+  for (const words of [/on their own/, /recommendation first/i, /file and line/, /could not check/,
+    /as a researcher, whatever your role/, /Read the project yourself, also by commands that only read/, /Change nothing/, /cannot open something, name it.*do not ask/]) assert.match(roles[0].brief, words);
   assert.deepEqual(answer, { started: [{ id: 'run-0', seat: 'reviewer', title: roles[0].title }, { id: 'run-1', seat: 'reviewer', title: roles[1].title }], failed: [],
     researchers: [{ id: 'run-0', seat: 'reviewer', model: 'opus', effort: 'max' }, { id: 'run-1', seat: 'reviewer', model: 'gpt-6.1-sol', effort: 'low' }] });
 });
