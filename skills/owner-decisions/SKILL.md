@@ -21,3 +21,4 @@ Apply these as they stand; do not weigh them again. For anything not listed, dec
 - **Spacing:** larger gaps at the sides and between parts, rather than more on one screen.
 - **Releases:** the lead decides when a tested version goes out, publishes it and reports.
 - **The "/" list** offers only the few commands with a use here, and the project's own; the others still work when written in full.
+- **Two leads (Researcher and engineering manager):** the owner talks with the Researcher alone, without @; the Researcher passes work and direct words on to the manager and says so. Talking never interrupts the manager; the stop button does, at once. The two may advise and object; after one exchange without agreement the owner decides.

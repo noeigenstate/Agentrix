@@ -2,6 +2,7 @@ const process = require('node:process');
 const path = require('node:path');
 const { physicalDirectory, sameDirectory, expandShortPath } = require('../../session-files.cjs');
 const { execFile } = require('node:child_process');
+const { ownPid } = require('../../shared/own-child.cjs');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
@@ -85,6 +86,10 @@ function modelOption(row) {
 }
 const dispatchRoleServer = ({ toolNames = ['finish_role'], ...server }) => ({ ...server,
   tools: Object.fromEntries(toolNames.map(name => [name, { approval_mode: 'approve' }])) });
+// Whether a session only reads, with no approval to ask for: a read-only role, and the Researcher of a split lead (shared/positions.mjs).
+const onlyReads = spec => !!spec.readOnly && (spec.owner === 'dispatch' || spec.position === 'researcher');
+// The Engineering Manager's questions go to the Researcher. Said outright: a thread of a single lead, and the owner's own configuration, can have the tool on.
+const NO_QUESTIONS = Object.fromEntries(Object.keys(OWNER_QUESTIONS).map(name => [name, false]));
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 // Windows and an SSH host answer a writable request read-only when their Codex has no Windows sandbox configured.
 const REMOTE_WRITE = '远端 Codex 只给了只读沙箱，无法使用「先询问」。远端是 Windows 时，请在远端 Codex 用户配置的 [windows] 中设置 sandbox = "unelevated"（Kapelo 不会改远端的配置），或改用「全部放开」或「按 Codex 配置」。';
@@ -257,7 +262,7 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
   if (child.exitCode != null || child.signalCode != null) { release(); return Promise.resolve(); }
   // Windows finds the tree only through a live app-server, and Codex's children outlive it (no job ends them): the tree is
   // stopped before our input ends (Codex leaves on end of input), and the stop ends when the server has gone and taskkill has finished.
-  const tree = !child.remote && process.platform === 'win32' && child.pid;
+  const pid = ownPid(child), tree = pid && process.platform === 'win32';
   return new Promise((resolve, reject) => {
     let gone = false, treeStopped = !tree;
     const remove = () => { clearTimeout(timer); child.removeListener('close', closed); child.removeListener('exit', exited); };
@@ -271,7 +276,7 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
     if (!child.remote) child.once('exit', exited);
     if (child.remote) { try { child.stdin.end(); } catch { } child.kill('SIGKILL'); }
     else if (tree) {
-      execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'],
+      execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/pid', String(pid), '/t', '/f'],
         { windowsHide: true, timeout: 2000 }, error => {
           if (error) {
             // The process can exit before taskkill looks up its PID (128, process not found).
@@ -280,9 +285,9 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
           }
           treeStopped = true; settle();
         });
-    } else if (!child.pid) child.kill('SIGKILL'); // No pid, no process group to stop: the child alone is asked to go, and no tree stop failed.
+    } else if (!pid) child.kill('SIGKILL'); // Not started here, no process group to stop: the child alone is asked to go, and no tree stop failed.
     else {
-      try { process.kill(-child.pid, 'SIGKILL'); }
+      try { process.kill(-pid, 'SIGKILL'); }
       catch (error) { if (error.code !== 'ESRCH') onTreeStopFailure(error); child.kill('SIGKILL'); }
     }
   });
@@ -444,8 +449,8 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       const ownPermissions = () => spec.owner === 'gui' && !spec.readOnly;
       // Dispatch answers Codex approvals using the role's assignment. The owner's session keeps its own permissions choice.
       function threadPolicy() {
-        if (spec.owner === 'dispatch') return spec.readOnly ? { sandbox: 'read-only', approvalPolicy: 'never' }
-          : { sandbox: 'danger-full-access', approvalPolicy: 'untrusted' };
+        if (onlyReads(spec)) return { sandbox: 'read-only', approvalPolicy: 'never' };
+        if (spec.owner === 'dispatch') return { sandbox: 'danger-full-access', approvalPolicy: 'untrusted' };
         const policy = ownPermissions() ? PERMISSIONS[spec.permissions] : {};
         const sandbox = spec.readOnly ? 'read-only' : policy.sandbox;
         return { ...(sandbox ? { sandbox } : {}), ...(policy.approvalPolicy ? { approvalPolicy: policy.approvalPolicy } : {}) };
@@ -845,12 +850,12 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           && (spec.kind === 'ssh' ? path.resolve(result.cwd) !== path.resolve(wireCwd) : !sameDirectory(result.cwd, wireCwd))) throw new Error('invalid_thread');
         if (options.permissions) assertProfile(options, result, tmpdirEnv);
         else assertSandbox(options.sandbox, result.sandbox, place());
-        if (spec.owner === 'dispatch' && result.approvalPolicy !== options.approvalPolicy) {
+        if ((spec.owner === 'dispatch' || onlyReads(spec)) && result.approvalPolicy !== options.approvalPolicy) {
           throw Object.assign(new Error('Codex did not apply the worker approval policy.'), { code: 'approval_policy_mismatch' });
         }
         if (silentReopen) loadParkState().assertHeldPermissions(options, result, threadResponse);
         startedWritable = options.sandbox === 'workspace-write';
-        legacyReadOnly = spec.owner === 'dispatch' && options.sandbox === 'read-only';
+        legacyReadOnly = onlyReads(spec) && options.sandbox === 'read-only';
         if (resuming && result.thread.status?.type === 'active') throw new Error('thread_in_use');
         assertOpen();
         parkState?.opened(result.thread);
@@ -884,7 +889,9 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
       // A thread's config on start and resume: the owner's host setup kept out (agent-projection), Agentrix's role server in, of
       // whose tools only the registered worker tools are approved without a separate request.
       async function threadConfig(context) {
-        const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
+        const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) }
+          // Without approvals Codex refuses every tool that would need one, so the lead's own are approved: main decides their rights.
+          : { agentrix: onlyReads(spec) ? { ...spec.roleServer, default_tools_approval_mode: 'approve' } : spec.roleServer };
         agentsOff = ownAgentsOff(spec);
         const instructions = spec.owner === 'dispatch' ? [context, ROLE_INSTRUCTIONS, windowsLocal() && WINDOWS_FILES].filter(Boolean).join('\n\n') : context || '';
         let configRead = null;
@@ -902,7 +909,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
         assertOpen();
         const guarded = processGuard && spec.kind !== 'ssh' && await guardConfig(projected);
         assertOpen();
-        return { ...projected, ...guarded, ...(spec.owner === 'gui' && OWNER_QUESTIONS), ...(seat().effort && { model_reasoning_effort: seat().effort }) };
+        return { ...projected, ...guarded, ...(spec.owner === 'gui' && (spec.position === 'manager' ? NO_QUESTIONS : OWNER_QUESTIONS)), ...(seat().effort && { model_reasoning_effort: seat().effort }) };
       }
 
       // Every thread on this computer, an owner's (lead or not) and a role's (a read-only one asks no approval), refuses stops by
@@ -936,7 +943,7 @@ function createCodexRuntime({ spawnProcess = spawnOwned, resolveExecutable = cod
           }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE).finally(() => { creatingThread = false; });
         };
         const legacy = /(?:^|\s)(?:agentrix|codex(?:_cli_rs|-cli)?)\/0\.(?:166|167)\./.test(userAgent);
-        const temp = spec.owner === 'dispatch' && spec.readOnly && spec.kind !== 'ssh' && !legacy && dispatchTempRoot(params.cwd);
+        const temp = onlyReads(spec) && spec.kind !== 'ssh' && !legacy && dispatchTempRoot(params.cwd);
         let response;
         try { response = await requestWithServiceTier(temp ? value => send(temporaryProfile(value, temp)) : send, params); }
         catch (error) {

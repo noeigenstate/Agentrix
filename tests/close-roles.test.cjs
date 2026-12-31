@@ -16,6 +16,7 @@ const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { bindRoleConversation, leadRunRegistry, retireRoleConversation } = require('../electron/features/agents/lead-runs.cjs');
 const { registerRoleStarts } = require('../electron/features/resources/role-starts.cjs');
+const { createTeamFolders } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const dispatch = require('../integration/dispatch.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
@@ -162,6 +163,38 @@ test('outside Git, where a role has no inbox, closing ends its helper with all i
   await f.pane('a', { shown: [role.id] });
   f.host.disposeTerminal('a');
   await gone(role);
+  assert.deepEqual([(await role.receipt()).ended.reason, f.logs], ['killed', []]);
+});
+
+test('outside Git, a role with an inbox is asked through it first, by a Stop of its lead and as its pane closes', SLOW, async t => {
+  const f = app(t, { git: false }), control = createDispatchControl({ resolveRun: auth => ({ runId: auth.runId, projectId: 'a', cwd: f.repo, allow: [], agent: 'codex', readOnly: true, local: true }) });
+  const { address } = await control.listen(), bootstrap = path.join(f.runtime, 'role.json'), temporary = path.join(f.root, 'other');
+  f.lifetime.defer('close control', () => control.close());
+  fs.mkdirSync(temporary);
+  f.host.teamFolders = createTeamFolders({ dataDir: f.root, projects: () => [f.project], projectOf: () => f.project, report: assert.ifError, temporary });
+  const named = f.host.teamFolders.open(f.project);
+  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'a', projectPath: f.repo, sessionKey: 'synthetic-key', controlAddress: address, controlCapability: 'synthetic', ...named }), { mode: 0o600 });
+  const [stopped, closed] = await Promise.all([f.role({ bootstrap }), f.role({ bootstrap })]);
+  await f.pane('a', { shown: [stopped.id] }); await f.pane('b', { shown: [closed.id] });
+  assert.equal(await f.host.closeRoles.stop('a'), 1);
+  f.host.disposeTerminal('b');
+  for (const role of [stopped, closed]) {
+    await gone(role);
+    const { ended } = await role.receipt(), inbox = fs.readFileSync(path.join(named.teamFolder, 'inbox', `${role.id}.jsonl`), 'utf8');
+    assert.deepEqual([ended.reason, ended.stoppedBy, JSON.parse(inbox).type], ['killed', 'owner', 'stop']);
+  }
+  assert.deepEqual(f.logs, []);
+});
+
+test('outside Git, a role whose inbox cannot be used is ended at once', SLOW, async t => {
+  const f = app(t, { git: false }), role = await f.helper(), folder = path.join(f.root, 'inboxes');
+  f.host.teamFolders = { folderOf: () => folder };
+  // An inbox without the board of its team.
+  fs.mkdirSync(path.join(folder, 'inbox'), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(folder, 'inbox', `${role.id}.jsonl`), '');
+  await f.pane('a', { shown: [role.id] });
+  f.host.disposeTerminal('a');
+  await waitFor(async () => (await role.receipt()).settled && !alive(role.pid), 'the role ended', 10000);
   assert.deepEqual([(await role.receipt()).ended.reason, f.logs], ['killed', []]);
 });
 

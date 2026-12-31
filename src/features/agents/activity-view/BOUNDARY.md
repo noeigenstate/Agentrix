@@ -1,6 +1,7 @@
 # Boundary: Activity view
 
 Shows the expanded project's usage and quota in the Activity pane. The routing dialog supplies the routing section and host.
+In a project with two positions the routing dialog's team column stands where the routing section does (`TeamColumn`), and below 1200px the pane lies over the conversation.
 Each agent shows its channel and quota windows as soon as a project opens. An allowance split by model (`usage.quotaGroup`) shows the groups of the models the project runs.
 ## Owns
 - `src/features/agents/ActivityPane.tsx`
@@ -17,12 +18,12 @@ Each agent shows its channel and quota windows as soon as a project opens. An al
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/lead-state.ts` (whether the lead works or waits, from main's state)
 - `src/features/agents/RoutingKeyCard.tsx`
+- `src/features/agents/TeamColumn.tsx` (loaded with the first project that has two positions) and `src/features/agents/team-column.ts` (whether the shown project has a team column, and whether it lies over the conversation)
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/routing-seats.ts` (the seat each enabled role runs, for the models in use)
 - `src/features/agents/routing-store.ts` (shared routing read and listener for the card)
 - `src/features/native-session/native-billing-link.ts`
-- `src/features/native-session/native-bridge.ts`
-- `src/features/native-session/native-store.ts`
+- `src/features/native-session/native-bridge.ts` and `src/features/native-session/native-store.ts`
 - `src/features/native-session/native-words.ts`
 - `src/shared/**`
 

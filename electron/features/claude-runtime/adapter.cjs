@@ -31,9 +31,11 @@ async function modelProbe(host, cwd, installed) {
   const key = host.claudeRuntime?.route?.().choice === 'subscription' ? null : host.claudeRuntime?.credentials.read();
   let rows = [];
   try {
-    if (installed()) rows = await probeClaude({
+    // Without a path the SDK would start the Claude Code inside its own package: none found is none started.
+    const file = installed() ? await resolveClaudeExecutable({ locator: claudeLocator }) : null;
+    if (file) rows = await probeClaude({
       loadSdk: createSdkLoader({ packaged: app.isPackaged }),
-      options: { cwd, pathToClaudeCodeExecutable: await resolveClaudeExecutable({ locator: claudeLocator }),
+      options: { cwd, pathToClaudeCodeExecutable: file,
         ...(key ? { env: apiEnvironment(process.env, key) } : {}) },
     });
   } catch { /* The keyed model list is independent of the SDK probe. */ }

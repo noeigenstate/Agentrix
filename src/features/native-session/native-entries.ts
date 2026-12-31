@@ -1,7 +1,8 @@
 // A native session as the reading view reads a conversation: the model's items become ConversationEntry[] and the messages not yet in the
 // conversation become pending prompts, and the reading view's own components draw both. Pure: the same model gives the same entries. A field no
 // event carried stays empty (no time is 0, no output is made up); a thinking summary is not part of the reading view's conversation.
-import type { AgentActionBrief, ConversationEntry } from '../../shared/types';
+import { POSITIONS } from '../../shared/position-panes.ts';
+import type { AgentActionBrief, ConversationEntry, Letter } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { roleCallOf, roleLines, type RoleCall } from '../../shared/role-steps.ts';
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
@@ -225,6 +226,18 @@ function inTurns(model: TakenModel, list: readonly NativeItem[], entries: readon
 
 // One item's entry, or null when it shows none. held: the runtime has not taken the message (only a user message reads it); own: the message as
 // sent from here (only a user message reads it); settled: its turn is over (only a step reads it); joined: joinedOf names it.
+// A letter of the two positions is a notice by its id too, so no part of a round's result (isNotice). One that lacks its sides or its words is not drawn.
+function letterEntry(item: NativeItem, at: number): MessageEntry | null {
+  const letter = item.content.letter as Partial<Letter> | undefined, side = (name: unknown) => (POSITIONS as readonly unknown[]).includes(name);
+  if (!letter || !side(letter.from) || !side(letter.to)) return null;
+  const text = typeof letter.text === 'string' ? letter.text : '', title = typeof letter.title === 'string' ? letter.title : '';
+  if (!text.trim() && !title.trim()) return null;
+  const no = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+  return { id: `notice:${item.id}`, at: no(letter.at) ?? at, role: 'assistant', text: text || title, notice: true, letter: { no: no(letter.no), from: letter.from!, to: letter.to!,
+    kind: letter.kind ?? 'word',
+    title, text, task: no(letter.task), status: letter.status ?? null, at: no(letter.at) } };
+}
+
 function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'language' | 'entry'>): MessageEntry | null {
   const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
   if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
@@ -243,6 +256,7 @@ function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'l
     const asks = item.content.mentionsOwner === true ? { mentionsOwner: true as const } : {};
     return text || generated && pictures ? { id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) } : null;
   }
+  if (item.kind === 'letter') return letterEntry(item, at);
   if (line) return { id: item.id, at, role: 'assistant', text: line, notice: true };
   // The pictures a step gave back belong to its output; `imagesOmitted` where some or all could not be kept.
   const tool = stepOf(item, settled), images = picturesOf(item), omitted = item.content.imagesOmitted === true;

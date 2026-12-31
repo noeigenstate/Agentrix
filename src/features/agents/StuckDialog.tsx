@@ -6,10 +6,11 @@ import { X } from '@phosphor-icons/react';
 import type { RunStep } from '../../shared/types';
 import { showModalHeld } from '../../shared/held-turns.ts';
 import { t } from '../../shared/i18n';
+import { wakeAt } from '../../shared/useNow.ts';
 import { stuckMinutes, stuckWords, type MemberStuck } from '../../shared/member-state.ts';
 import { stopProblem } from './AgentCalls';
 import type { CallRow } from './subagent-splits.ts';
-import type { Member } from './team-directory.ts';
+import { stuckChange, type Member } from './team-directory.ts';
 import { useRunView } from './useRunView.ts';
 
 type Busy = 'stop' | 'restart' | 'wait' | null;
@@ -29,6 +30,30 @@ export async function settleStuck({ projectId, row, runId, resume }: { projectId
   if (!resume) return stopProblem(row.terminalId, row.item.id);
   const result = await window.agentrix.room.stopAndResume(projectId, row.terminalId, runId);
   return result.ok ? null : result.error;
+}
+
+// acted: the member as it was when the owner acted on it. The stop ends its being stuck before the answer is known, and the dialog stays for that.
+type StuckMember = Member & { stuck: NonNullable<Member['stuck']> };
+type Opened = { seat: string; runId: string | undefined; opener: HTMLElement | null; acted?: StuckMember };
+// The member with the run the dialog was opened for, while that one is stuck: another stuck run of the member never takes its place under the buttons.
+function stuckOn(members: readonly Member[], { seat, runId }: Opened): StuckMember | undefined {
+  const member = members.find(item => item.seat === seat), row = member && [...member.active, ...member.finished ? [member.finished] : []].find(({ item }) => item.stuck?.runId === runId);
+  return row?.item.stuck && { ...member!, stuck: { row, stuck: row.item.stuck } };
+}
+/** The one stuck dialog of a list of members: `open` shows it for a member (runId: which of its stuck runs, else the one its card speaks for), and the
+ *  element it was opened from takes the focus back. */
+export function useStuckDialog(projectId: string, members: readonly Member[]) {
+  const now = Date.now(), [woken, wake] = useState(0), [opened, setOpened] = useState<Opened | null>(null);
+  const member = opened ? stuckOn(members, opened) ?? opened.acted : undefined;
+  // Gone with what it was opened for: the member stuck again later opens nothing by itself.
+  useEffect(() => { if (opened && !member) setOpened(null); }, [opened, !member]);
+  // Open, it says for how many minutes.
+  const due = member ? stuckChange(member, now) : null;
+  useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
+  const close = () => { opened?.opener?.focus(); setOpened(null); };
+  const open = ({ seat, stuck }: Member, opener: HTMLElement | null, runId = stuck?.stuck.runId) => setOpened({ seat, runId, opener });
+  return { open, dialog: member && <StuckDialog projectId={projectId} member={member} stuck={member.stuck} now={now}
+    onAct={() => setOpened(was => was && { ...was, acted: member })} onClose={close} /> };
 }
 
 export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {
@@ -53,7 +78,9 @@ export function StuckDialog({ projectId, member, stuck, now, onAct, onClose }: {
   const settle = (resume: boolean) => act(resume ? 'restart' : 'stop', () => settleStuck({ projectId, row: stuck.row, runId: stuck.stuck.runId, resume }));
   // While an action runs the dialog stays: its answer closes it or says why not, and Esc or the close button would leave that answer to no one.
   // The browser closes it all the same at a second Esc: it opens again, and closed at any other time the parent is told.
-  return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onCancel={event => { event.preventDefault(); if (!busy) close(); }}
+  // Esc is this dialog's alone: the column it may stand in, over the conversation, would close with it.
+  return <dialog ref={dialog} className="settings-dialog stuck-dialog" aria-labelledby={titleId} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}
+    onCancel={event => { event.preventDefault(); if (!busy) close(); }}
     onClose={() => { if (busy) dialog.current?.showModal(); else onClose(); }}>
     <div className="dialog-content">
       <div className="dialog-heading"><h2 id={titleId}>{t(ended ? '{name} 没有接着做' : '{name} 卡住了', { name: member.name })}</h2>

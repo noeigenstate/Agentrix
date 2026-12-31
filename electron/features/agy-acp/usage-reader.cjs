@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { cliEnvironment, locateAgy, versionOf, older, minVersion, fileVersionKey, sharedVersionCache } = require('./locator.cjs');
+const { ownPid } = require('../../shared/own-child.cjs');
 
 const MAX_OUTPUT = 256 * 1024;
 const MAX_DIAGNOSTIC = 4096;
@@ -77,8 +78,9 @@ async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, s
     clearTimeout(deadline);
     signal?.removeEventListener('abort', abort);
     // The POSIX process group remains addressable even if the CLI exited first.
-    if (process.platform !== 'win32' && child.pid && (child.exitCode != null || child.signalCode != null)) {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+    const pid = process.platform !== 'win32' && ownPid(child);
+    if (pid && (child.exitCode != null || child.signalCode != null)) {
+      try { process.kill(-pid, 'SIGKILL'); } catch {}
     }
     // The reading is already made: a stop that fails does not replace it.
     try { await stopChild(child); } catch {}

@@ -510,7 +510,7 @@ export function leaveConversation(terminalId: string, session: string) {
   };
 }
 // Whether the draft stands for somebody who may have got it.
-export const isUnsure = (terminalId: string, { id }: Draft) => { const draft = draftOf(terminalId, id); return !!draft && doubtsOf(draft).length > 0; };
+export const isUnsure = (terminalId: string, { id }: Draft) => { const draft = draftOf(terminalId, id); return !!draft && (doubtsOf(draft).length > 0 || draft.doubt?.[LEAD] === ''); };
 // The same, or an earlier start left it in doubt: its line in the list says that in main's words (whyUnsent), and the box of a pane has no other place for it.
 export const mayHaveArrived = isDoubted;
 
@@ -616,6 +616,38 @@ export function moveBox(from: string, to: string) {
   }
   moveWords(from, to);
   if (!firstGoes(from)) passFirst(from, to, goes);
+}
+// Everything the owner has not sent in a conversation they cannot write to any more goes to another one: a lead split into two positions, or joined again. Each draft becomes a message
+// of its own there, for that conversation's lead alone; one that may have arrived keeps saying so. The box goes to the box where that is empty, else with the others to the list.
+const handed = (draft: Draft): Draft => {
+  const { from: _, why: __, nobody: ___, gone: ____, unchecked: _____, ...own } = ownersAgain(draft);
+  return { ...own, targets: [], kept: true, ...(isDoubted(draft) && { doubt: { [LEAD]: draft.doubt?.[LEAD] ?? '' } }) };
+};
+function passDrafts(from: string, to: string) {
+  if (from === to || terminalGone(to)) return;
+  lookUp(from);
+  if (hasFirst(from)) returnFirst(from);
+  const { box, unsent } = draftsOf(from), typed = handed(box), others = unsent.map(handed);
+  if (isBlank(typed) && !others.length) return;
+  // There before it is gone here, so the disk is never without it.
+  keep(to, now => isBlank(now.box) && !isBlank(typed) ? { ...withAside(now, others), box: typed } : withAside(now, [typed, ...others]));
+  keep(from, ({ hidden }) => ({ box: blankDraft(), unsent: [], hidden: new Set([...hidden, ...unsent.map(({ id }) => id)]) }));
+}
+// Once, from a conversation that is ending. What its lead has not read goes too, as one that may have arrived: main's word on it can come after the pane is gone, when nobody hears it.
+export function handDrafts(from: string, to: string) {
+  lookUp(from);
+  const unread = sendsOf(from).filter(({ ways, messageId }) => ways.get(LEAD) === 'pending' || ways.get(LEAD) === 'taken' && receipts.get(from)?.[messageId] === 'delivered');
+  for (const send of unread) settle(send, LEAD, 'unknown');
+  passDrafts(from, to);
+  for (const send of unread) send.ways.delete(LEAD);
+}
+// Now, and whenever a message comes back there later; what it gives ends that.
+export function handsDrafts(from: string, to: string) {
+  // What it writes there is told before it is gone here: that is no news to hand on again.
+  let handing = false;
+  const hand = () => { if (handing) return; handing = true; try { passDrafts(from, to); } finally { handing = false; } };
+  hand();
+  return watchDrafts(hand);
 }
 // Where the owner was typing in a box that goes: another box of the terminal that takes its place in the same commit goes on from there, so a key typed as a
 // conversation opens or a switch ends lands where the last one did.

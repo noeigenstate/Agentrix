@@ -1,4 +1,4 @@
-import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
+import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, CaretLeft, CaretRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree,
   ClockCounterClockwise } from '@phosphor-icons/react';
@@ -7,7 +7,7 @@ import { askEarlier, nativeBridge } from '../native-session/native-bridge.ts';
 import { nativeShown, nativeTells, useNativeValue } from '../native-session/native-store.ts';
 import { ProjectTerminals } from '../terminal/ProjectTerminals';
 import { leadInUse, terminalInUse, visibleTerminals } from '../terminal/terminal-visibility.ts';
-import { setActiveTerminal, useActiveTerminal } from '../terminal/active-terminal';
+import { setActiveTerminal, showPosition, useActiveTerminal } from '../terminal/active-terminal';
 import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
 import { routingRoleName } from '../../shared/routing-command.ts';
@@ -20,6 +20,8 @@ import { skipUnseenInCard } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
 import { projectState, resourceWords, type ProjectState } from '../../shared/project-state.ts';
+import { POSITION_NAMES, positionPanes } from '../../../electron/shared/positions.mjs';
+import { pressingPosition, type Pressing } from './position-badge.ts';
 
 const api = window.agentrix;
 
@@ -69,6 +71,21 @@ export function CompletedAgo({ at, live, title }: { at: number; live: boolean; t
     return () => clearTimeout(timer);
   }, [at, live, now]);
   return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now).toLowerCase() })}</span>;
+}
+
+// With two positions a badge that waits for the owner, by a question or a new answer, is the way to the conversation it waits in; it expands a small card.
+function PositionBadge({ project, pressing, className, status, focused, onFocus, children }: {
+  project: Project; pressing: Pressing; className: string; status: string; focused: boolean; onFocus: (id: string) => void; children: ReactNode;
+}) {
+  const name = t(POSITION_NAMES[pressing.position]), decision = project.awaitingDecision;
+  const title = `${name} · ${pressing.badge.wait ? resourceWords(pressing.badge.wait, t) : decision?.excerpt || status}`;
+  if (pressing.state !== 'decide' && pressing.state !== 'unread') return <span className={className} title={title}>{children}</span>;
+  const show = () => {
+    if (!focused) onFocus(project.id);
+    showPosition(project.id, pressing.position);
+    if (decision && decisionTerminal(project)?.id === pressing.pane.id) revealDecision(project.id, decision);
+  };
+  return <button type="button" className={`${className} status-button`} title={title} onClick={show} aria-label={[project.name, name, status].join(t('，'))}>{children}</button>;
 }
 
 type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
@@ -175,7 +192,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     note();
     return note;
   }, [hidden]);
-  const activeTerminalId = useActiveTerminal(project.id);
+  // Of two positions the Researcher's conversation is the one in use until another is picked.
+  const activeTerminalId = useActiveTerminal(project.id) ?? positionPanes(project)?.researcher ?? null;
   const terminals = visibleTerminals(project.terminals, focused);
   const first = terminals[0];
   const currentTerminal = useNativeValue(all => terminalShown(project.terminals, focused, activeTerminalId, id => all.has(id) && nativeShown(all.get(id))));
@@ -193,9 +211,10 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     if (id) { setActiveTerminal(project.id, id); if (!focused) onFocus(project.id); }
   };
   const completionAge = project.lastCompletedAt === null ? Infinity : Date.now() - project.lastCompletedAt;
-  const working = project.cliActive && project.codexActivity === 'working';
+  // An answer of the Researcher shows as one while the manager works on.
+  const pressing = pressingPosition(project), working = pressing?.state !== 'unread' && project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
-  const state = projectState(project), byMembers = state.items.length > 0;
+  const state = pressing?.badge ?? projectState(project), byMembers = state.items.length > 0;
   // The fresh-completion mark lasts its first nine seconds; the card drops it on time without waiting for another render.
   const [, settle] = useState(0);
   useEffect(() => {
@@ -211,11 +230,11 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     const native = codexActivity === 'interrupted' && nativeRuntimeSessionId ? all.get(id)?.model : null;
     return native?.identity?.runtimeSessionId === nativeRuntimeSessionId && native?.turn.status === 'failed';
   }));
-  const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = statusText(project, state, failed);
+  const badgeClass = `status-badge ${STATE_CLASS[state.kind]}`, status = pressing?.state === 'stopped' ? t('已停止') : statusText(project, state, failed);
   // The tag keeps to its few words; how much is free is in its tooltip.
   const statusTitle = state.wait ? resourceWords(state.wait, t) : status;
   // A state of the members is not the Orchestrator's: a neutral mark stands in for its brand there.
-  const Brand = byMembers ? UsersThree : project.cliActive && project.agent ? brandIconOf(project.agent) : null;
+  const speaker = pressing?.pane ?? project, Brand = byMembers ? UsersThree : speaker.cliActive && speaker.agent ? brandIconOf(speaker.agent) : null;
   const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={12} aria-hidden="true" />}<span>{status}</span></>;
   // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
   const showDecision = () => {
@@ -276,13 +295,16 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={12} />{project.ssh?.host}</small>}
       </button>
       {!working && !byMembers && !state.wait && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
-      {showHeaderActions && (decision
+      {showHeaderActions && (pressing
+        ? <PositionBadge project={project} pressing={pressing} className={badgeClass} status={status} focused={focused} onFocus={onFocus}>{badge}</PositionBadge>
+        : decision
         ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
         : state.kind === 'review' && !focused
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
-      {focused && currentTerminal && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
+      {/* With two positions the first tab's parts lead to the members. */}
+      {focused && currentTerminal && !positionPanes(project) && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
         onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
       {showHeaderActions && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>

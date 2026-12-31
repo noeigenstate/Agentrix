@@ -237,7 +237,9 @@ function flushAll() {
 // Tells of a slot that shows again (App.tsx takes one off the page by its style). Without it nothing is taken as covered: its words would wait for no one.
 let openings: MutationObserver | undefined;
 const slotOf = (view: Element | undefined) => view?.closest<HTMLElement>('.project-slot');
-const covered = (terminalId: string) => !!openings && slotOf(views.get(terminalId))?.style?.display === 'none';
+// Of a project whose lead is two positions, the split of the one not shown is off the page as well (ProjectTerminals).
+const splitOf = (view: Element | undefined) => view?.closest<HTMLElement>('.terminal-slot');
+const covered = (terminalId: string) => !!openings && [slotOf(views.get(terminalId)), splitOf(views.get(terminalId))].some(slot => slot?.style?.display === 'none');
 const unseen = (terminalId: string) => !isSeen() || covered(terminalId);
 // Whether an untold terminal waits to be seen: it has nothing but more words to tell.
 const held = (terminalId: string) => !news.has(terminalId) && unseen(terminalId);
@@ -248,7 +250,7 @@ function tellSeen(terminalIds: readonly string[]) {
 const windowSeen = () => { if (isSeen()) tellSeen([...new Set([...untold, ...batches.keys()])]); };
 function slotsShown(changes: MutationRecord[]) {
   const back = new Set(changes.flatMap(({ oldValue, target }) => oldValue?.includes('display: none') ? [target] : []));
-  if (back.size) tellSeen([...views].flatMap(([id, view]) => back.has(slotOf(view)!) ? [id] : []));
+  if (back.size) tellSeen([...views].flatMap(([id, view]) => back.has(slotOf(view)!) || back.has(splitOf(view)!) ? [id] : []));
 }
 
 // The pace of a terminal's view in one of the overview's small cards, or in a card behind an opened project where that is not held; 0 for any other.
@@ -339,7 +341,9 @@ export function placeSession(terminalId: string, view: Element) {
   const card = slotOf(view), pressed = () => tellAll(terminalId);
   views.set(terminalId, view);
   card?.addEventListener('click', pressed, { capture: true });
-  if (card && typeof MutationObserver === 'function') (openings ??= new MutationObserver(slotsShown)).observe(card, { attributeFilter: ['style'], attributeOldValue: true });
+  if (card && typeof MutationObserver === 'function') for (const slot of [card, splitOf(view)]) {
+    if (slot) (openings ??= new MutationObserver(slotsShown)).observe(slot, { attributeFilter: ['style'], attributeOldValue: true });
+  }
   return () => {
     card?.removeEventListener('click', pressed, { capture: true });
     if (views.get(terminalId) === view) views.delete(terminalId);

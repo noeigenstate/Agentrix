@@ -36,11 +36,14 @@ export function SeatsHost({ onError }: { onError: (message: string) => void }) {
       const mine = ++request;
       // The dialog's code loads while its data is read.
       const code = loadDialog().then(module => module.default, () => LazyDialog);
-      const seats = info ?? await window.agentrix?.routingSeats?.(projectId, terminalId).catch(() => null);
+      const read = (terminal?: string | null) => window.agentrix?.routingSeats?.(projectId, terminal).catch(() => null);
+      let seats = info ?? await read(terminalId), pane = terminalId;
+      // The Researcher's own answer holds what it may send alone: the window sets the whole team, which is the project's.
+      if (projectId && seats?.positions && seats.lead === seats.positions.researcher) { seats = await read(null); pane = undefined; }
       if (request !== mine) return;
       if (!seats) { onError(t('无法读取模型路由状态')); return; }
       const Dialog = await code;
-      if (request === mine) setDialog({ Dialog, projectId, terminalId, seat, info: seats, opener, request: mine });
+      if (request === mine) setDialog({ Dialog, projectId, terminalId: pane, seat, info: seats, opener, request: mine });
     };
     window.addEventListener(OPEN_SEATS, open);
     return () => { request++; window.removeEventListener(OPEN_SEATS, open); };

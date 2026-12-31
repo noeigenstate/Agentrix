@@ -5,7 +5,7 @@ import { agentOfModel } from '../../../electron/features/cli-adapters/registry.m
 import { t } from '../../shared/i18n';
 import { effortWord, fastValue, fastWord } from '../../shared/fast-mode.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
-import { displayedSeat, seatSettingText } from './routing-seats';
+import { displayedSeat, namedRoles, seatSettingText } from './routing-seats';
 import { followSeats } from './routing-store.ts';
 
 // What the wheel moves: nothing, the list, or the whole pane where the cards above leave the list less than four rows (activity-pane.css).
@@ -112,7 +112,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     return () => { cancelAnimationFrame(frame); mutation.disconnect(); resize.disconnect(); };
   }, [info]);
   if (!info?.roles?.length) return null;
-  const roles = info.roles.filter(role => role.enabled !== false);
+  const roles = (info.positions ? namedRoles(info) : info.roles).filter(role => role.enabled !== false);
   const pending = info.routing?.state === 'pending' || info.routing?.state === 'invalid';
   const titleOf = (role: typeof roles[number]) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
   const workingRoles = info.conductor ? roles.filter(role => workingSeats?.has(role.id) || leadWorking && role.id === info.lead) : [];

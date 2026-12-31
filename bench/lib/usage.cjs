@@ -98,9 +98,10 @@ function totals(rows) {
     unreportedRuns: rows.filter(row => TOKENS.some(key => row[key] === null)).length };
 }
 
-// The record kept in results.json: the orchestrator, each seat and each family, unknown values as 未知.
-function usageReport({ lead, roles, subagents }) {
-  const rows = [lead, ...subagents, ...roles];
+// The record kept in results.json: the orchestrator, each seat and each family, unknown values as 未知. With two positions the orchestrator is the
+// Engineering Manager and the Researcher stands apart.
+function usageReport({ lead, researcher = null, roles, subagents }) {
+  const rows = [lead, ...researcher ? [researcher] : [], ...subagents, ...roles];
   const seats = new Map();
   for (const row of [...subagents, ...roles]) seats.set(row.seat, [...(seats.get(row.seat) ?? []), row]);
   const families = new Map();
@@ -108,6 +109,7 @@ function usageReport({ lead, roles, subagents }) {
   const clean = value => Object.fromEntries(Object.entries(value).map(([key, item]) => [key, typeof item === 'number' || item === null ? shown(item) : item]));
   return {
     orchestrator: clean(lead),
+    ...(researcher && { researcher: clean(researcher) }),
     seats: [...seats].map(([seat, list]) => ({ seat, models: [...new Set(list.map(row => row.model))], ...clean(totals(list)) })),
     families: Object.fromEntries([...families].map(([family, list]) => [family, clean(totals(list))])),
     runs: [...subagents, ...roles].map(clean),

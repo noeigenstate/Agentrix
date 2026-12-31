@@ -36,6 +36,7 @@ test('a change that was made is one line of who did what to which role, its mode
   assert.deepEqual(['enable', 'disable', 'remove'].map(action => words(draw({ action })).split(' · ')[0]),
     ['总指挥 启用了角色 登录安全', '总指挥 停用了角色 登录安全', '总指挥 移除了角色 登录安全']);
   assert.equal(words(draw({ action: 'remove' })), '总指挥 移除了角色 登录安全', 'a role that is gone has no model or access to tell');
+  assert.deepEqual(['split_lead', 'join_leads'].map(action => words(draw({ action }))), ['总指挥 分成了研究员和工程经理', '已合回一个总指挥'], 'a join names nobody');
 });
 
 test('a change waiting for the owner says who asks for which role with which access, and offers 允许 and 不允许', () => {

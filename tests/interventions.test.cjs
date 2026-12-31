@@ -238,7 +238,7 @@ test('inbox bounds, foreign repositories and a redirected inbox directory are re
   const foreign = path.join(f.root, 'foreign'); fs.mkdirSync(foreign);
   execFileSync('git', ['init', '-q'], { cwd: foreign, stdio: 'ignore', windowsHide: true });
   projectTeam(foreign, true); f.target.projectPath = foreign;
-  await assert.rejects(f.api.interveneAgent('terminal', f.target.callId, 'wrong repo'), /不可用/);
+  await assert.rejects(f.api.interveneAgent('terminal', f.target.callId, 'wrong repo'), /另一个 Git 仓库/);
   f.target.projectPath = f.repo;
   const original = path.dirname(f.inbox.file), outside = path.join(f.root, 'outside'); fs.mkdirSync(outside);
   fs.renameSync(original, original + '-original');

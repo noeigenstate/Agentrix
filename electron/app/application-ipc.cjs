@@ -2,9 +2,11 @@ const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { createOwnerAnswers } = require('./owner-question-list.cjs');
 const { createTypedDrafts, createHeldMessages, savedDrafts } = require('./typed-drafts.cjs');
 const { createCarryOn } = require('./carry-on.cjs');
+const { createLeadPositions } = require('./lead-positions.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
+const { positionOf } = require('../shared/positions.mjs');
 
 // How long the window may take to cover itself before an update.
 const COVER_MS = 3000;
@@ -40,6 +42,8 @@ function registerApplicationIpc(host) {
     handle('owner-questions:settle', answers.settle);
   }
   registerNativeRequests(host, handle);
+  if (host.leadPositions) for (const action of ['split', 'join']) handle(`positions:${action}`, projectId => host.leadPositions[action](projectId));
+  if (host.stopManager) handle('project:stop-manager', projectId => host.stopManager(projectId));
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
@@ -137,7 +141,7 @@ function registerTitlebarState(host, listen) {
   if ((host.process || process).platform === 'darwin') listen('titlebar:state', state => host.macTitlebar?.update(state));
 }
 
-function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions, releaseProjectMemory }, id) {
+function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions, releaseProjectMemory, letters, teamFolders }, id) {
   const leaving = store.projects?.find(project => project.id === id);
   ciWatch?.cancelProject(id);
   ownerDecisionsOf(sessions)?.clearProject(leaving, true);
@@ -148,6 +152,8 @@ function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, s
   store.remove(id);
   // The memory thread lets go of the project's database connections and file watches; opening the project again opens them anew.
   if (leaving) void releaseProjectMemory?.(leaving);
+  letters?.remove(id);
+  if (leaving) void teamFolders?.remove(leaving);
 }
 
 // What the owner wrote in these panes that nobody has yet, as the question before they close or their project is removed names it: the words in each message box,
@@ -206,7 +212,9 @@ function registerAppWorkspace(host, handle) {
   }, getRecentProjects: () => store.recentProjects(), getRecentSSH: () => store.recentSSH(),
     forgetRecentSSH: (host, folder) => store.forgetSSH(host, folder), clearSSHHistory: () => store.clearSSHHistory(), existsSync: fs.existsSync,
     getRecentEntry: folder => store.recentEntry(folder), forgetRecent: folder => store.forget(folder), clearHistory: () => store.clearHistory(),
-    getEditorFile, allowEditorClose, disposeProjectTerminals, findProject,
+    getEditorFile, allowEditorClose, findProject,
+    // What still runs is known only while the panes are there.
+    disposeProjectTerminals: project => { host.teamFolders?.leave(project); disposeProjectTerminals(project); },
     confirmTerminalClose: (id, verb, all, deletes) => confirmTerminalClose(id, verb, all, deletes, () => unsentIn(host, projectTerminalIds(findProject(id)))),
     closeProjectPreviews: id => previewResources.closeProject(id),
     removeProject: id => removeProject(host, id), projectData,
@@ -403,7 +411,10 @@ function registerAppTerminal(host, { handle, listen }) {
       host.typedDrafts?.keep(id, null); send('drafts:closed', id);
     },
     // A restart keeps the words of its pane.
-    confirmTerminalClose: (id, verb) => confirmTerminalClose(id, verb, false, undefined, verb === '关闭' ? () => unsentIn(host, [id]) : undefined),
+    confirmTerminalClose: (id, verb) => {
+      if (verb === '关闭' && positionOf(store.findTerminal(id)?.project, id)) throw new Error('一个岗位的对话不能单独关闭。先合回一个总指挥。');
+      return confirmTerminalClose(id, verb, false, undefined, verb === '关闭' ? () => unsentIn(host, [id]) : undefined);
+    },
     confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
     disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, scheduleState, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
@@ -411,4 +422,4 @@ function registerAppTerminal(host, { handle, listen }) {
 
 module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
   registerAppTerminal, registerAppWorkspace, removeProject, runningWork, restartBlocker, laterRestartBlocker, createTurnHold, createTypedDrafts, createHeldMessages, countRequests, watchKeeps,
-  createCarryOn };
+  createCarryOn, createLeadPositions };

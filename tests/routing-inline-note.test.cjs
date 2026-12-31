@@ -70,6 +70,8 @@ test('a local project without a usable skill is not told to look in or write to 
     + 'Project skills: /srv/app/skills, a folder each with a SKILL.md (name and description front matter). '));
 });
 
+const ASK = 'one question per @Owner paragraph, its options as a list right under it, recommended first. ';
+
 test('native mode, solo leads and teams get the owner chat rule once on launch and mode switches', () => {
   const chat = OWNER_CHAT_RULE.replaceAll('\n', ' ');
   assert.match(chat, /Result or action first\. No itemized recap\./);
@@ -85,6 +87,7 @@ test('native mode, solo leads and teams get the owner chat rule once on launch a
   for (const remote of [false, true]) {
     for (const conductor of [true, false]) for (const roles of [[], workers]) {
       const launch = launchNote({ conductor, remote, roles });
+      assert.equal(launch.split(ASK).length, 2, 'every session that talks with the owner is told once how to ask');
       for (const note of [launch, modeNote(conductor, null, remote, true, roles)]) {
         assert.equal(note.split(chat).length, 2);
         assert.doesNotMatch(note, /["\\\n\r]/);

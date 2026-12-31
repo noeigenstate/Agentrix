@@ -8,7 +8,7 @@ const { workerOf } = require('../cli-adapters/workers.cjs');
 const { routingOwned, routingPatch } = require('../agents/agent-command.cjs');
 const { refusedCommand } = require('../agents/refused-commands.cjs');
 const { createRequests } = require('./requests.cjs');
-const { createPolicy } = require('./policy.cjs');
+const { createPolicy, isResearcher, isManager } = require('./policy.cjs');
 const { ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { billingIdentityError, startupFailure, endedWords, LIMIT_MESSAGES } = require('./identity.cjs');
 const { apiErrorKind } = require('../../conversation-record.cjs');
@@ -565,7 +565,8 @@ function createClaudeSession(spec, emit, dependencies) {
   // Whether the CLI runs as root, on the server or on this computer (query.cjs queryOptions).
   let root = false;
   // Settings → Claude Code 权限 now, for the owner's session (a role keeps its role policy).
-  const permissionsOf = () => ownerPermissions(dependencies.permissions?.() ?? spec.permissions);
+  // The Researcher asks nothing but its questions, whatever Settings say (policy.cjs isResearcher).
+  const permissionsOf = () => isResearcher(spec) ? 'ask' : ownerPermissions(dependencies.permissions?.() ?? spec.permissions);
   const remoteAbort = new AbortController();
   const shellControllers = new Set();
   // A stopped command whose end never arrives (a server that lost the close) must not hold up the query and the channel behind it.
@@ -1621,7 +1622,7 @@ function createClaudeSession(spec, emit, dependencies) {
           const over = () => closed || stopping || run.closing || run.interruptedInputs;
           // A change that stops the turn cancels what waits here; one that leaves background work alone lets it ask afterwards.
           if (over() || routing && !await requests.hold(routingSettled(), context) || over()) return { behavior: 'deny', message: '会话已停止。' };
-          if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
+          if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly) && !isManager(spec)) return requests.open(name, input, context);
           const decision = policy(name, input), refusal = () => ownAgentRefusal(spec, name), refused = decision.behavior !== 'deny' && refusal();
           if (refused) return { behavior: 'deny', message: refused };
           // A role asks as bypassPermissions would (a root CLI runs in the default mode); the owner's session as Settings say now.

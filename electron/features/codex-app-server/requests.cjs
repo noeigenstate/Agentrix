@@ -12,6 +12,10 @@ const CANCELLED = {
 };
 // An ask turned down where no one stopped the work: an approval's decline lets its turn go on.
 const DECLINED = { ...CANCELLED, command: { decision: 'decline' }, 'file-change': { decision: 'decline' }, elicitation: { action: 'decline', content: null, _meta: null } };
+// What the Engineering Manager of a split lead (shared/positions.mjs) reads as the answer to each of its questions: they open no card.
+const MANAGER_QUESTION = 'The Engineering Manager does not ask the owner. Call report with status "question", the question as text and its choices as options: '
+  + 'the Researcher asks the owner. Go on with whatever does not depend on the answer.';
+const managerAnswers = ({ questions = [] }) => ({ answers: Object.fromEntries(questions.map(({ id }) => [id, { answers: [MANAGER_QUESTION] }])) });
 const COMMAND_KINDS = new Set(['command', 'humanCommand', 'writeStdin']);
 const TITLES = { command: '它要运行命令', writeStdin: '它要向正在运行的程序输入内容', delete: '它要删除文件', 'file-change': '它要修改文件', permissions: '它要更多权限', question: '它有问题要问你', elicitation: '它需要你填写信息' };
 // An event names its item only by an ID of the session's form (native-session/validate.cjs), or the router drops the card. Another item
@@ -155,7 +159,7 @@ const allowance = (kind, params) => kind === 'permissions' ? granted(params) : [
 
 // permissions(): what the owner's session may do now (full, config, ask), or null where someone else decides (a role's helper).
 // A sub-agent of this conversation (events.helper) asks through the same cards, named as `asker`. ownFolder(cwd): it is the session's own.
-// own: holds the session's two secrets, all that an approval masks. A question, a form with fields and a notice are masked as events are.
+// own: the session's spec, with its position and its two secrets, all that an approval masks. A question, a form with fields and a notice are masked as events are.
 function createRequests(rpc, events, state, isActive = () => true, permissions = () => null, ownFolder = () => false, own = {}) {
   const { clean: cleanEvent = value => value, translate = value => value } = events, clean = secretCleaner({ ...own, env: {} });
   const pending = new Map(), fileChanges = new Map();
@@ -277,6 +281,7 @@ function createRequests(rpc, events, state, isActive = () => true, permissions =
       if (!kind || (lead ? params.turnId && params.turnId !== events.binding.turnId : !asker)) return rpc.reject(message.id);
       if (asker && events.helperEnded(params.threadId)) return rpc.respond(message.id, DECLINED[kind]);
       if (asker && halted === events.binding.turnId) return rpc.respond(message.id, CANCELLED[kind]);
+      if (kind === 'question' && own.position === 'manager') return rpc.respond(message.id, managerAnswers(params));
       // A helper keeps the permissions it was sent out with; the owner may have allowed everything since.
       const allowed = asker && permissions() === 'full' && allowance(kind, params);
       if (allowed) return rpc.respond(message.id, allowed);

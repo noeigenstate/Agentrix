@@ -31,8 +31,9 @@ import { AgentMark, attachedName, canWithdraw, DeliveryNotes, deliveryNote, Inse
 import { excerptShown, splitNotes } from '../../shared/message-notes.ts';
 import { videoLength } from '../../shared/message-video.ts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
-import { begunRuns, failureIn, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
+import { begunRuns, failureIn, ownerItems, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type TeamItem, type WakeItem } from './room-live';
+import { isResearcher } from '../../shared/position-panes.ts';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
@@ -56,6 +57,8 @@ const PHASES: Record<Phase, string> = { learn: '了解情况', research: '查资
 const verified = (speaker: RoomAgentSpeaker | null) => speaker?.modelVerified && speaker.model ? speaker.model : null;
 // The lead by its seat's name in the team (总指挥 / Orchestrator), as the history's switch line names it.
 const leadOf = (team: Team) => roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
+// The position that answers and decides here, null with one lead, whose sentences name it.
+const deciderOf = (team: Team) => team.split ? leadOf(team) : null;
 const markOf =(speaker: RoomAgentSpeaker | null, fallback: ReactNode) => speaker?.agent ? <AgentMark agent={speaker.agent} model={verified(speaker)} /> : fallback;
 const Dot = () => <i className="room-dot" aria-hidden="true">·</i>;
 
@@ -136,12 +139,12 @@ function StopNote({ stop, name, lead, onOpen }: { stop: Extract<LiveBlock, { kin
 // A role's question and report are its words in the conversation: each is quoted in its name the way a reply is (Message). The owner answers a
 // role waiting on it in the member window, where the wait and the role's terminal are.
 function Question({ item, name, team, projectId, onError }: { item: RunItem; name: string; team: Team } & Omit<Props, 'terminalId'>) {
-  const { block: { text: said, awaiting }, mentionsOwner } = item.question!, { names } = wordsOf(team), text = names?.(said, false) ?? said;
+  const { block: { text: said, awaiting }, mentionsOwner } = item.question!, { names } = wordsOf(team), decider = deciderOf(team), text = names?.(said, false) ?? said;
   return <div className={`room-question is-${awaiting}`} role="note">
     <Message id={`${item.key}:question`} className="room-question-body" text={text} who={name} onError={onError}><Markdown text={text} ownerAsk={mentionsOwner} names={names} cards={false} /></Message>
     {/* Only room history saved by older versions holds an owner question; new ones wait on the lead. */}
     {awaiting === 'owner' ? <button type="button" className="button small" onClick={openMember(projectId, item)}>{t('去确认')}</button>
-      : <span className="room-question-wait">{t('等总指挥回答')}</span>}
+      : <span className="room-question-wait">{decider ? t('等{lead}回答', { lead: decider }) : t('等总指挥回答')}</span>}
   </div>;
 }
 
@@ -167,7 +170,7 @@ function whoTitle(item: RunItem) {
 function reportTo(item: RunItem, team: Team) {
   const { block: { summary }, mentionsOwner } = item.handback!, lead = leadOf(team), to = item.dispatch?.toOwner ? t('你') : lead, { members, names } = wordsOf(team);
   const own = withoutMark(summary, [to, lead, '总指挥', 'Orchestrator'], members), words = names?.(own, false) ?? own;
-  return { words, names, to: item.dispatch?.toOwner && mentionsOwner && ownerAskParts(words)[0].token ? null : to };
+  return { words, names, decider: deciderOf(team), to: item.dispatch?.toOwner && mentionsOwner && ownerAskParts(words)[0].token ? null : to };
 }
 
 // The head of a role's own message, drawn whole in the step's status slot so the role's name is a button: it opens the member window on this run, its
@@ -237,7 +240,7 @@ function FailedRun({ item, name, end: { why, spoke }, team, projectId, onError }
 }
 
 // A run in its box: one a message of the owner's started stays on a small card once it failed.
-function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
+function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
   const { item } = props, end = useRunEnd(props.projectId, item);
   // The report of a run the lead passed through answers the owner, as the lead's own reply would.
   return <LiveBox item={item} mine={item.mine && end.failed} answer={!!item.handback && item.dispatch?.toOwner === true}><RunEntry {...props} end={end} /></LiveBox>;
@@ -246,8 +249,8 @@ function RunBox(props: { item: RunItem; paused?: boolean; pauseSignal?: PauseSig
 // A run as one message under the role's name: its line while it works (its question under it), or its own message once the run ended, or the
 // conversation's note of the change when it was stopped midway. The lead's
 // sending is its own words in its conversation, so the room draws no second "@角色 任务" for it.
-function RunEntry({ item, end, projectId, onError, paused, pauseSignal }: { item: RunItem; end: ReturnType<typeof useRunEnd>; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
-  const team = useTeam(projectId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
+function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSignal }: { item: RunItem; end: ReturnType<typeof useRunEnd>; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
+  const team = useTeam(projectId, terminalId), name = nameOf(team, item.seat, item.speaker), dispatch = item.dispatch, model = verified(item.speaker);
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) };
@@ -277,7 +280,7 @@ function WakeNote({ item, projectId }: { item: WakeItem; projectId: string }) {
 
 // A change of the team, the role by the name main gave it then: a shipped one in the window's language, one of the project as it is written.
 function TeamEntry({ item: { change }, projectId, terminalId }: { item: TeamItem } & Omit<Props, 'onError'>) {
-  const team = useTeam(projectId), shipped = team.names.get(change.seat)?.custom === false;
+  const team = useTeam(projectId, terminalId), shipped = team.names.get(change.seat)?.custom === false;
   return <TeamChange change={change} name={shipped ? routingRoleName(change.name, t) : change.name} lead={leadOf(team)} projectId={projectId} terminalId={terminalId} />;
 }
 
@@ -371,7 +374,7 @@ function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayI
     <div className="reading-turn">
       {asks.length > 0 && <ReplyQuote asks={asks} projectId={projectId} />}
       <div className="reading-turn-message"><div className="reading-turn-item-body">
-        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text, ...(item.mentionsOwner ? { mentionsOwner: true } : {}) }} agent={agent} who={name} projectId={projectId} plain={wordsOf(team).names}
+        <AssistantReply entry={{ id: item.key, at: item.at ?? 0, role: 'assistant', text: item.text, ...(item.mentionsOwner ? { mentionsOwner: true } : {}) }} agent={agent} who={name} projectId={projectId} runId={speaker.runId ?? undefined} plain={wordsOf(team).names}
           onError={onError} />
       </div></div>
     </div>
@@ -402,7 +405,7 @@ const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, o
   return still ? <InsertEnter.Provider value={undefined}>{body}</InsertEnter.Provider> : body;
 });
 function itemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal }) {
-  if (item.kind === 'run') return <RunBox item={item} projectId={projectId} onError={onError} paused={paused} pauseSignal={pauseSignal} />;
+  if (item.kind === 'run') return <RunBox item={item} projectId={projectId} terminalId={terminalId} onError={onError} paused={paused} pauseSignal={pauseSignal} />;
   if (item.kind === 'wake') return <LiveBox item={item}><WakeNote item={item} projectId={projectId} /></LiveBox>;
   if (item.kind === 'team') return <LiveBox item={item}><TeamEntry item={item} projectId={projectId} terminalId={terminalId} /></LiveBox>;
   // A role's answer to the owner's message, or the owner's own message to members.
@@ -458,7 +461,7 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   if (!paused || activeResend.current.key !== key) activeResend.current = { key, value: resend };
   const shownResend = activeResend.current.value, alone = shownResend?.alone;
   const { items: rawItems, elsewhere } = usePaneLive(projectId, terminalId, sent, above, paused, alone);
-  const items = useStableItems(key, rawItems);
+  const items = useStableItems(key, useMemo(() => isResearcher(projectId, terminalId) ? ownerItems(rawItems) : rawItems, [projectId, terminalId, rawItems]));
   const refused = useStable(key, useMemo(() => shownResend
     ? elsewhere.filter(item => refusedBy(item, shownResend).length > 0) : [], [elsewhere, shownResend]));
   const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);

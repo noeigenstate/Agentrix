@@ -791,12 +791,18 @@ const RUNNING = `${UUID}(?: \\(stuck: [^\\r\\n]*?\\))?`;
 const AUTO_CHECK = '\\[Agentrix\\] Auto-check \\([^\\r\\n]+?, \\d+ms\\): exit (?:-?\\d+|none \\(stopped\\))(?:\\r?\\n[\\s\\S]*)?';
 const NOTE = `\\[Agentrix\\] Still running in this batch: ${RUNNING}(?:, ${RUNNING})*\\. Their ends come in a later notice\\.(?:\\s+${AUTO_CHECK})?`
   + `|${AUTO_CHECK}`;
+// A letter between the two positions (native-session/letters.cjs noticeText): its head line, then the words of its writer and of the owner.
+const LETTER = '\\[Agentrix\\] From the (?:Researcher · (?:(?:(?:change to |word on )?task \\d+ "[^\\r\\n]*")|word)'
+  + '|Engineering Manager · (?:task \\d+|earlier work) (?:done|failed|question|objection))(?:\\r?\\n[\\s\\S]*)?';
 const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:(?:${NOTICE})\\s+)*`
-  + `(?:${HANDBACK}|(?:${NOTICE})(?:\\s+(?:${NOTE}))?)$`, 'i');
+  + `(?:${HANDBACK}|${LETTER}|(?:${NOTICE})(?:\\s+(?:${NOTE}))?)$`, 'i');
 const PASTED = /^\s*<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>\s*$/;
 // The text a terminal CLI's echo holds once its paste block is taken off.
 const noticeBody = text => typeof text === 'string' ? (PASTED.exec(text)?.[1] ?? text).trim() : '';
 const isNoticeText = text => NOTICE_BATCH.test(noticeBody(text));
+// The one notice that carries pictures: the owner's, with a letter.
+const LETTER_NOTICE = new RegExp(`^${LETTER}$`, 'i');
+const isLetterText = text => LETTER_NOTICE.test(noticeBody(text));
 
 // The router writes the local lead's turn beside its bootstrap for start_role and removes the file when the turn ends.
 // Only the latest owner message the CLI took stays in the session for later automatic turns. It never joins a new owner turn.
@@ -861,10 +867,33 @@ function trackLeadTurn(record, event, { steered = false } = {}) {
   return true;
 }
 
+// Which position a pane's conversation holds, for its tool server: it lists that position's tools. Main writes it before the CLI starts and
+// decides itself on every request. It is the pane's, so a conversation made ready beside the open one (its own bootstrap) reads it too.
+const leadPositionFile = (bootstrap, pane) => path.join(path.dirname(bootstrap), `position-${pane}.json`);
+function writeLeadPosition(bootstrap, { terminalId, sessionKey, position } = {}) {
+  if (!paneId(terminalId)) return;
+  const file = leadPositionFile(bootstrap, terminalId);
+  if (!position) return fs.rmSync(file, { force: true });
+  const value = { session: turnSession(sessionKey), position };
+  try { if (readPrivateText(file, 512) === JSON.stringify(value)) return; } catch { /* Written below. */ }
+  // A conversation that would open with the wrong tools does not open. One whose folder is gone has ended.
+  try { writePrivateJson(file, value, { flush: false }); } catch (error) { if (fs.existsSync(path.dirname(file))) throw error; }
+}
+function readLeadPosition(bootstrap) {
+  let pane, sessionKey, text;
+  try { ({ projectId: pane, sessionKey } = readEnvelope(readPrivateText(bootstrap, 256 * 1024)?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value); }
+  catch { return null; }
+  if (!paneId(pane) || !fs.lstatSync(leadPositionFile(bootstrap, pane), { throwIfNoEntry: false })) return null;
+  try { text = JSON.parse(readPrivateText(leadPositionFile(bootstrap, pane), 512)); } catch { /* Refused below. */ }
+  if (text?.session !== turnSession(sessionKey) || !['researcher', 'manager'].includes(text.position)) throw new Error('The position of this conversation cannot be read.');
+  return text.position;
+}
+
 // `record.spec.sessionKey` is the session's key in its bootstrap; without one no turn is written.
 // The note lives only for this app session (readLeadTurn rejects any other sessionKey), so it stays atomic without fsync.
 function writeLeadTurn(bootstrap, record) {
   const turn = record.leadTurn, file = leadTurnFile(bootstrap), sessionKey = record.spec?.sessionKey;
+  writeLeadPosition(bootstrap, record.spec);
   try {
     if (!turn || typeof sessionKey !== 'string' || !sessionKey) fs.rmSync(file, { force: true });
     else writePrivateJson(file, {
@@ -906,6 +935,6 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 
 module.exports = { bindRoleConversation, retireRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
   isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
-  ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
-  rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
+  ciWatchEndText, noticeTag, noticeBody, isNoticeText, isLetterText, roleAnswerRead: answerRead,
+  rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile, writeLeadPosition, readLeadPosition };
 

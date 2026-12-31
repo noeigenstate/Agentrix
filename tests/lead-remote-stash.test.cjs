@@ -272,7 +272,7 @@ for (const mode of ['pending', 'backlog', 'old files', 'old decision', 'same', '
     await Promise.all(deliveries);
     const current = ['same', 'pending', 'blocked'].includes(mode);
     if (!current) assert.equal(fs.existsSync(path.join(roleInputDirectory(h, 'pane'), id + '.json')), false);
-    assert.deepEqual([s.calls.calls.get(id).done, !!ownerDecisionsOf(h.sessions).get('pane'), deliveries.length], [true, current, Number(current)]);
+    assert.deepEqual([s.calls.calls.get(id).done, !!ownerDecisionsOf(h.sessions).get('pane'), deliveries.length], [true, current && mode !== 'pending', Number(current)]);
     assert.deepEqual([sent, refused], [mode === 'pending' ? [old, id] : current ? [id] : [], current ? [] : [id]]);
   });
 }

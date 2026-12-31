@@ -258,7 +258,7 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
   // A Windows checkout (CI's included) has CRLF endings, and the worker counts the bytes it is sent: none is sent.
   assert.deepEqual(Object.keys(carried).filter(file => !file.startsWith('shims/') && carried[file].includes('\r\n')), []);
-  assert.ok(count === 68, `SSH carries ${count} runtime modules; expected 68`);
+  assert.ok(count === 69, `SSH carries ${count} runtime modules; expected 69`);
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');
   assert.ok(helper <= limit('DISPATCH_HELPER_BYTES') * 0.75, `the ${helper}-byte helper leaves under 25% of DISPATCH_HELPER_BYTES`);

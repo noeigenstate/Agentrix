@@ -183,6 +183,20 @@
   @container project-slot (max-width: 820px) { .focus-mode .project-panel.has-activity .reading-view { --reading-left: 12px; --reading-right: 12px; } }
 }
 @media (max-width: 1000px) { .project-panel.has-activity .panel-terminal-area { margin-right: 0; } .activity-pane, .project-panel.has-activity::before { display: none; } }
+/* The right column that sets the team (two positions, App.tsx): its longest English row needs 352px. Folded, it opens over the conversation, which keeps
+   the place it has without it; the header's controls, which stand on an open pane, stay away as they do without one. */
+.has-team-column .project-panel { --activity-width: clamp(352px, 34cqi + 24px, 364px); }
+.app-shell.has-team-over .project-panel.has-activity .panel-terminal-area { margin-right: 0; }
+.app-shell.has-team-over .project-panel.has-activity::before { display: none; }
+.app-shell.has-team-over .project-panel.has-activity .panel-header > * { visibility: hidden; }
+.app-shell.has-team-over .project-panel.has-activity .activity-pane { --activity-head-end: 0px; top: 0; z-index: 5; display: flex; width: 364px; max-width: 100%;
+  padding-top: 18px; box-shadow: var(--shadow-dialog); }
+.app-shell.has-sidebar.has-team-over .project-panel.has-reading .panel-terminal-area { margin-top: calc(-1 * var(--pane-top)); }
+.app-shell.has-sidebar.has-team-over .project-panel.has-reading .panel-header { pointer-events: none; }
+@media (min-width: 1001px) {
+  @container project-slot (max-width: 820px) { .app-shell.has-team-over .project-panel.has-activity .reading-view { --reading-left: calc(24px + var(--reading-em));
+    --reading-right: calc(24px + var(--reading-em)); } }
+}
 /* The header's sub-agent chip stands in for the pane, so it shows only where the rule above hides the pane. */
 .subagent-chip-anchor { display: none; position: relative; flex: none; }
 @media (max-width: 1000px) { .subagent-chip-anchor { display: block; } }

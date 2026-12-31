@@ -1,0 +1,53 @@
+/* The first tab of a project with two positions (ManagerWork.tsx): the manager and its tasks, on the member list’s own measures (team-directory.css): words 24px from the
+  bar’s edges, 8px inside a row’s fill. */
+.work-manager { display: flex; align-items: center; border-radius: var(--radius-control); }
+.work-manager > .team-member-main { flex: 1; min-width: 0; }
+.work-manager time { font-variant-numeric: tabular-nums; }
+.work-manager > .icon-button { margin-right: var(--space-1); }
+.work-manager.is-shown > .team-member-main { --row: var(--bg-selected); }
+.work-manager.is-shown > .team-member-main::before { content: ''; position: absolute; left: 0; top: var(--space-3); bottom: var(--space-3); width: 2px; border-radius: 1px;
+  background: var(--select-bar); }
+.team-directory-members > .work-manager ~ h3 { margin-top: var(--space-4); }
+.work-empty { margin: var(--space-4) var(--space-2) 0; color: var(--text-2); font-size: var(--fs-ui); line-height: var(--lh-ui); text-wrap: pretty; }
+.work-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.work-head { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 var(--space-2); width: 100%; padding: var(--space-2); border: 0;
+  border-radius: var(--radius-control);
+  background: transparent; color: var(--text-1); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
+button.work-head:hover, .work-part:hover, .work-fold:hover { background: var(--bg-hover); }
+:is(.work-head, .work-part, .work-fold):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.work-mark { display: grid; place-items: center; width: 16px; height: var(--lh-ui); color: var(--text-3); }
+.work-mark i { box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.work-mark.is-waiting i { background: none; border: 1.5px solid currentColor; }
+.work-mark.is-working { color: var(--running); }
+.work-mark.is-done { color: var(--success); }
+.work-mark:is(.is-question, .is-objection, .is-awaiting) { color: var(--warning); }
+.work-mark:is(.is-failed, .is-stuck) { color: var(--danger); }
+.work-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: var(--fw-strong); overflow-wrap: anywhere; }
+:is(.work-head, .work-part) time { color: var(--text-3); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.work-meta { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums; }
+/* Each part has its dot before it; the first of a line, wrapped ones too, has it in the 12px cut off. */
+.work-meta { margin-left: -12px; clip-path: inset(0 0 0 12px); }
+.work-meta > span { display: inline-flex; align-items: center; white-space: nowrap; }
+.work-meta > span::before, .work-meta > .soft-tag + span::before { content: '·'; flex: none; width: 12px; color: var(--text-3); text-align: center; }
+.work-meta > .soft-tag { --tone: var(--warning); margin-left: 12px; }
+.work-meta > .soft-tag::before { content: none; }
+.work-task.is-question .work-meta { margin-top: 2px; }
+.work-caret { display: grid; place-items: center; justify-self: end; height: var(--lh-meta); color: var(--text-3); }
+.work-head[aria-expanded="true"] .work-caret { transform: rotate(180deg); }
+.work-report { margin: 0 var(--space-2) var(--space-2) 32px; color: var(--text-2); }
+.work-report small { color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.work-report p { margin: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); text-wrap: pretty; overflow-wrap: anywhere; }
+.work-parts { margin: 0 0 var(--space-2) 24px; padding: 0; list-style: none; }
+.work-part { display: grid; grid-template-columns: 16px auto minmax(0, 1fr) auto; column-gap: var(--space-2); width: 100%; padding: var(--space-1) var(--space-2); border: 0;
+  border-radius: var(--radius-control);
+  background: transparent; color: var(--text-1); font: var(--fw-regular) var(--fs-meta)/var(--lh-ui) var(--font-ui); text-align: left; }
+.work-part b { font-weight: var(--fw-regular); font-size: var(--fs-ui); }
+.work-part-state { color: var(--text-3); }
+.work-part-title { grid-column: 2 / -1; overflow: hidden; color: var(--text-2); line-height: var(--lh-meta); text-overflow: ellipsis; white-space: nowrap; }
+.work-fold { display: flex; align-items: center; gap: var(--space-2); width: 100%; height: var(--h-control); margin-top: var(--space-3); padding: 0 var(--space-2); border: 0;
+  border-radius: var(--radius-control);
+  background: transparent; color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); text-align: left; }
+.work-fold > span { margin-left: auto; color: var(--text-3); }
+.work-fold[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.work-refused { color: var(--danger-text); }

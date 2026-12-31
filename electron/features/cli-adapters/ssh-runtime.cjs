@@ -15,13 +15,13 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   ...dir('features/codex-app-server', ['index.cjs', 'codex-rpc.cjs', 'events.cjs', 'requests.cjs', 'account.cjs', 'compatibility.cjs', 'environment.cjs', 'status.cjs', 'process-guard.cjs']),
   ...dir('features/claude-runtime', ['locator.cjs', 'path-env.cjs']),
   ...dir('features/cli-adapters', ['workers.cjs', 'worker-git.cjs', 'manifests/worker.cjs', 'process-kill.cjs']),
-  ...dir('shared', ['reason.cjs', 'reasons/claude.cjs', 'reasons/dispatch.cjs', 'reasons/codex.cjs', 'agentrix-shims.cjs', 'stdio-rpc.cjs', 'native-events.cjs', 'privacy-scrub.cjs', 'readable-text.cjs']),
+  ...dir('shared', ['reason.cjs', 'reasons/claude.cjs', 'reasons/dispatch.cjs', 'reasons/codex.cjs', 'agentrix-shims.cjs', 'stdio-rpc.cjs', 'native-events.cjs', 'privacy-scrub.cjs', 'readable-text.cjs', 'own-child.cjs']),
   ...dir('features/agy-acp', ['index.cjs', 'session.cjs', 'events.cjs', 'requests.cjs', 'locator.cjs', 'models.cjs', 'history.cjs', 'turns.cjs', 'usage-reader.cjs', 'profile.cjs', 'messages.cjs'])];
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs', RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/cli-adapters/ssh-runtime.cjs',
   ...dir('features/memory', ['db.cjs', 'write.cjs', 'query.cjs', 'predicates.cjs', 'path-scopes.cjs', 'entry-shape.cjs', 'team-entries.cjs', 'team-evidence.cjs', 'team-projection.cjs']),
   'features/cli-adapters/manifests/families.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs',
-  'features/team/edit-team.cjs', 'features/agy-acp/wal.cjs'];
+  'features/team/edit-team.cjs', 'features/team/letter-tools.cjs', 'features/agy-acp/wal.cjs'];
 
 function carriedEsm(runtime, cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);

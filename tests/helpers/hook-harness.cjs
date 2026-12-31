@@ -20,7 +20,7 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
     const key = name => name.startsWith('.') ? './' + path.basename(name) : name;
     mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)]
       : Object.hasOwn(READERS, key(name)) ? READERS[key(name)]
-      : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons)$/.test(name))
+      : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons|MessageOptions|QuestionOptions)$/.test(name))
         ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
     const compilerOptions = { module: ts.ModuleKind.CommonJS, esModuleInterop, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
     const { outputText } = ts.transpileModule(fs.readFileSync(full, 'utf8'), { compilerOptions });

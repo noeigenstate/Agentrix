@@ -62,8 +62,8 @@ export type RoomBlock =
 
 // A change the lead made to the project's team (edit_team), kept under one entry id while its state changes. asking: wider access waits for the owner.
 // undoable: the owner can still take it back, once.
-export type TeamChangeBlock = { kind: 'team-change'; changeId: string; action: 'create' | 'change' | 'enable' | 'disable' | 'remove'; seat: string; name: string;
-  model: string; access: 'read' | 'scoped' | 'all'; state: 'done' | 'asking' | 'undone' | 'declined' | 'failed'; reason?: string; undoable?: boolean };
+export type TeamChangeBlock = { kind: 'team-change'; changeId: string; action: 'create' | 'change' | 'enable' | 'disable' | 'remove' | 'split_lead' | 'join_leads';
+  seat: string; name: string; model: string; access: 'read' | 'scoped' | 'all'; state: 'done' | 'asking' | 'undone' | 'declined' | 'failed'; reason?: string; undoable?: boolean };
 export type TeamChangeAnswer = 'undo' | 'allow' | 'decline';
 
 export type RoomEntry = {

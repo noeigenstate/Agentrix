@@ -11,3 +11,9 @@
 .reading-owner-ask > :is(.reading-markdown, .reading-plain) { flex: 1; min-width: 0; margin: 0; }
 /* The message 需要你决定 goes to, lit for a moment (as a quote's jump lights the message it answers). */
 :is(.reading-assistant, .room-live).is-flash { border-radius: var(--radius-control); background: var(--bg-selected); }
+/* The answers the message offers, as buttons (MessageOptions.tsx) on the words' measure: right under the question (is-placed), else under the words. */
+.reading-options { max-width: calc(52 * var(--fs-ui)); }
+.reading-options > p { margin: var(--space-4) 0 0; color: var(--text-2); font-size: var(--fs-ui); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+.reading-options > p + .question-options { margin-top: var(--space-2); }
+.reading-options.is-placed { margin: var(--space-3) 0; }
+.reading-options.is-placed > .question-options { margin-top: 0; }

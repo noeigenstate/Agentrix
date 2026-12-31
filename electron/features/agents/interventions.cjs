@@ -1,15 +1,21 @@
-const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const roomQueue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
-const { projectTeam } = require('../team/team.cjs');
+const { projectTeam, runTeam } = require('../team/team.cjs');
 const { controlOf, recordControl, neverTaken, validText, runId } = require('../team/inbox.cjs');
 const { workerOf, workerManifest } = require('../cli-adapters/workers.cjs');
+const { POSITION_NAMES, positionOf } = require('../../shared/positions.mjs');
 
 const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
 const SETTLED = ['delivered', 'consumed', 'rejected'];
 const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
 const NO_FACTS = { read: async () => [] };
 const CHANNEL_GONE = '角色的消息通道不可用，消息没有送达，请稍后再发。';
+// A run in a folder outside Git whose helper opened no inbox, such as one an earlier version started.
+const NO_INBOX_SEND = '这个角色启动时没有接上消息通道（多半是更新 Kapelo 之前启动的），消息没有送达。请等它结束后再发。';
+const NO_INBOX_STOP = '这个角色启动时没有接上消息通道（多半是更新 Kapelo 之前启动的），不能单独停下。可以等它做完，或关闭这个对话，这里的角色会一起结束。';
+// A run in another folder than the project's, or in a Git repository of its own inside it: the project's inbox never reaches it.
+const ELSEWHERE_SEND = '这个角色在项目之外的文件夹，或项目里另一个 Git 仓库里工作，运行中收不到消息，这条没有送达。可以等它做完，再把话交给它。';
+const ELSEWHERE_STOP = '这个角色在项目之外的文件夹，或项目里另一个 Git 仓库里工作，不能单独停下。可以等它做完，或关闭这个对话，这里的角色会一起结束。';
 const TEXT_LENGTH = '插话须为 1 至 4000 个字符。', TEXT_CONTROL = '消息里有无法发送的控制字符，请删掉后再发。';
 // The answer never came: what was written may be read, so nothing here asks for the same words again.
 const UNANSWERED = '服务器没有及时回应，不能确定消息是否送达。请先看角色的回答，再决定是否重发。';
@@ -64,6 +70,12 @@ const REMOTE_INTERVENE_REASONS = Object.freeze({
 const REMOTE_INTERVENE_FALLBACK = '远程角色暂时收不到这条插话，请等它结束后再 @。', INTERVENE_FALLBACK = '角色没有收下这条消息，请稍后再发。';
 const chinese = text => /[\u4e00-\u9fff]/.test(text);
 
+// Why a message has nobody to take it: the pane's lead, or the position it holds in a split one, does not run.
+function noLead(project, terminalId) {
+  const who = POSITION_NAMES[positionOf(project, terminalId)] ?? '总指挥';
+  return `${who}没在运行，消息没有发出。请先启动${who}，再发一次。`;
+}
+
 function interventionReason(code, agent, local = false) {
   const key = typeof code === 'string' ? code.trim() : '';
   if (key === 'image_unsupported') {
@@ -76,11 +88,17 @@ function interventionReason(code, agent, local = false) {
   return local ? INTERVENE_FALLBACK : REMOTE_INTERVENE_FALLBACK;
 }
 
+function noTeam(refused, stopping) {
+  if (refused === 'elsewhere') return stopping ? ELSEWHERE_STOP : ELSEWHERE_SEND;
+  if (refused === 'no_inbox') return stopping ? NO_INBOX_STOP : NO_INBOX_SEND;
+  return CHANNEL_GONE;
+}
+
 const unknownReason = code => typeof code !== 'string' ? undefined : UNKNOWN_REASONS[code] ?? (chinese(code) ? code.slice(0, 300) : undefined);
 
 // What became of a room message that its run left queued when it was lost. A server's inbox is out of reach from here.
-async function lostDelivery({ runId: id, cwd, ownerMessageId, local, disconnected }) {
-  const team = local && typeof cwd === 'string' && projectTeam(cwd);
+async function lostDelivery({ runId: id, cwd, ownerMessageId, local, disconnected }, teamFolder) {
+  const team = local && typeof cwd === 'string' && runTeam(cwd, cwd, id, teamFolder({ runId: id })).team;
   if (team && await neverTaken(team, id, ownerMessageId)) return { status: 'failed', reason: REMOTE_INTERVENE_REASONS.worker_ended_before_read };
   return { status: 'unknown', reason: disconnected ? UNKNOWN_REASONS.ssh_disconnected : UNKNOWN_REASONS.worker_lost };
 }
@@ -104,6 +122,7 @@ function followRoomReceipt(target, receipt, pushed) {
 }
 
 // `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
+// `teamFolder({ terminalId, runId })`: the private folder of the pane's project or, without a pane, of the project that holds the run's inbox.
 // `stopRemote(target)` / `interveneRemote(target, control)` deliver controls for an SSH project's role on its server.
 async function submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput, queued }) {
   target = await notify();
@@ -139,7 +158,8 @@ async function submitRemoteIntervention(target, control, receipt, { text, images
   return receipt;
 }
 
-function createInterventions({ resolve, pushControl, sendDirect, stopRemote, interveneRemote, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
+function createInterventions({ resolve, pushControl, sendDirect, stopRemote, interveneRemote, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now,
+  teamFolder = () => null }) {
   const pending = new Map();
   const recorder = (target, receipt) => async fact => {
     const audit = fact.type === 'withdrawn' ? fact : { ...fact, origin: 'owner',
@@ -208,8 +228,8 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}`
         || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error(CHANNEL_GONE);
-      const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
-      if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error(CHANNEL_GONE);
+      const { team, refused } = runTeam(target.cwd, target.projectPath, target.runId, teamFolder(target));
+      if (!team) throw new Error(noTeam(refused, stopping));
       await team.queueControl(target.runId, control, notify, record).catch(error => { throw admissionFailure(error, stopping); });
       queued?.onHandoff?.();
       if (!room) { try { onControl(target, receipt, stopping); } catch {} }
@@ -237,7 +257,7 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
     interveneAgent: (terminalId, callId, text) => submit(terminalId, callId, text, false),
     // `refusalReason(code, agent, local)`: the words for a refusal that reaches the room after its send was answered.
     interveneRoom: Object.assign((terminalId, callId, text, ownerMessageId, images, options) =>
-      submit(terminalId, callId, text, false, ownerMessageId, images, options), { refusalReason: interventionReason, lostDelivery }),
+      submit(terminalId, callId, text, false, ownerMessageId, images, options), { refusalReason: interventionReason, lostDelivery: lost => lostDelivery(lost, teamFolder) }),
     // noResume: the role ends for good, also with messages waiting that would have it go on.
     stopAgent: (terminalId, callId, { noResume = false } = {}) => submit(terminalId, callId, '', true, undefined, undefined, { noResume }),
     async receipts(terminalId, callId) {
@@ -257,4 +277,4 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
   };
 }
 
-module.exports = { createInterventions };
+module.exports = { createInterventions, noLead };

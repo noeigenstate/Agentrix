@@ -16,6 +16,7 @@ import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
 import { readyView } from '../../shared/ready-view';
 import { t } from '../../shared/i18n';
+import { positionPanes } from '../../shared/position-panes.ts';
 
 // Git titles come from git-status.ts in Chinese, joined with " · " (status · staged · rename); each part is translated.
 const gitTitle = (title: string) => title.split(' · ').map(part => t(part)).join(' · ');
@@ -289,6 +290,7 @@ type Tab = 'agent' | 'files' | 'git';
 export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
   project: Project;
   // The Agent tab's content (the models every terminal of the project called) arrives as a ready node, with how many of those calls are running; this module knows nothing of the agents behind it.
+  // With two positions it is the tab 任务, counted by the tasks still open.
   agentPanel: ReactNode; agentRunning: number;
   hideNoise: boolean; expandedPaths: string[]; selectedFile: string | null;
   // Counts up when the changes view kept or reverted a hunk, so the status and tree are read again at once.
@@ -386,7 +388,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     if (next !== 'git' || tab === 'git') return;
     if (gitOpened) setGitRevision(value => value + 1); else setGitOpened(true);
   };
-  const filesOpen = tab === 'files', gitOpen = tab === 'git';
+  const filesOpen = tab === 'files', gitOpen = tab === 'git', work = positionPanes(project) ? t('任务') : null;
   const changes = git.status?.total || 0;
   // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
   return <aside className="focus-sidebar" aria-label={t('项目侧边栏')}>
@@ -398,7 +400,8 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
       {folderError && <div className="tree-error" role="alert">{folderError}</div>}
       <div className="explorer-bar">
         <div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
-          <button aria-label="Agent" title={t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>Agent{agentRunning > 0 && <span className="explorer-tab-count" title={t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
+          <button aria-label={work ?? 'Agent'} title={work ? t('工程经理和它的任务') : t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>{work ?? 'Agent'}{agentRunning > 0 && <span className="explorer-tab-count"
+            title={work ? t('{count} 个任务没有结束', { count: agentRunning }) : t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
           <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}>{t('文件')}</button>
           <button aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>Git{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>

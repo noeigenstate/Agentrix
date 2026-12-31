@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
-import type { Project } from '../../shared/types';
+import type { Project, ProjectTerminal } from '../../shared/types';
 import { useActiveTerminal } from '../terminal/active-terminal';
 import { leadInUse } from '../terminal/terminal-visibility.ts';
 import { CallsCard } from './AgentCalls';
@@ -8,7 +8,15 @@ import { callSources, countRunning, onOpenCall } from './subagent-splits.ts';
 import { followTeamMode, subscribeTeamMode, teamMode } from './team-mode.ts';
 import { memberSeat, roomMention } from './team-directory.ts';
 import { MEMBER_WINDOW, runIdOf, type MemberWindowRequest } from './member-window.ts';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
+import { openTasks } from '../manager-work/work-list.ts';
+import { positionPanes } from '../../../electron/shared/positions.mjs';
+
+// With two positions the members are the Engineering Manager's, so its pane is their window's lead, and the owner addresses none of them by an @.
+function memberLead(project: Project, selected: ProjectTerminal | undefined) {
+  const panes = positionPanes(project);
+  return { split: !!panes, lead: panes ? project.terminals.find(terminal => terminal.id === panes.manager) : selected };
+}
 
 // Code that loads apart (its own chunk), ahead of its first use in an idle moment. React holds back what a lazy component shows for some 300 ms after its
 // fallback, also when the code is in, so what is loaded is mounted itself; a view keeps the one it mounted with.
@@ -20,11 +28,13 @@ function ahead<P extends object>(read: () => Promise<ComponentType<P>>) {
 }
 // The member directory is drawn only in conductor mode, the member window (with the worker's terminal) only when one opens.
 const teamDirectory = ahead(() => import('./TeamDirectory').then(module => module.TeamDirectory));
+// The manager and its tasks stand in the directory's place where the lead is two positions.
+const managerWork = ahead(() => import('../manager-work/ManagerWork').then(module => module.ManagerWorkPanel));
 const memberWindow = ahead(() => import('./MemberWindow').then(module => module.MemberWindow));
 function useCodeAhead() {
   useEffect(() => {
     if (typeof requestIdleCallback !== 'function') return;
-    const idle = requestIdleCallback(() => { for (const { load } of [teamDirectory, memberWindow]) load().catch(() => {}); });
+    const idle = requestIdleCallback(() => { for (const { load } of [teamDirectory, managerWork, memberWindow]) load().catch(() => {}); });
     return () => cancelIdleCallback(idle);
   }, []);
 }
@@ -64,7 +74,7 @@ function useMemberWindow(projectIds: string, calls: { projectId: string; termina
   return { request, close };
 }
 
-// Conductor mode: the team's member directory (every member, the folded lists and 团队与模型). A single model keeps the detailed
+// Conductor mode: the team's member directory (every member, the folded lists and 团队与模型); with two positions the manager and its tasks, counted by those still open. A single model keeps the detailed
 // Orchestrator block and its sub-agents by model. The lead follows the selected lead pane (the owner's split shell, focused, is not one: the
 // lead card, 主模型 and the member window keep the lead pane picked before it); worker rows span the whole project.
 // previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
@@ -74,7 +84,7 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
 }) {
   const terminals = project.terminals;
   const lastLead = useRef<string | null>(null);
-  const selected = leadInUse(terminals, useActiveTerminal(project.id), lastLead.current);
+  const selected = leadInUse(terminals, useActiveTerminal(project.id) ?? positionPanes(project)?.researcher ?? null, lastLead.current), members = memberLead(project, selected);
   if (selected && !selected.ownerShell) lastLead.current = selected.id;
   useEffect(() => followTeamMode(project.id), [project.id]);
   const conductor = useSyncExternalStore(subscribeTeamMode, () => teamMode(project.id), () => false);
@@ -82,18 +92,21 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
   // @ from the window: the room comes back first (an open preview asks about unsaved edits), then the composer gets the member.
   const mention = (seat: string) => void (async () => { close(false); if (previewOpen && !await onShowRoom()) return; roomMention({ projectId: project.id, action: 'add', seat }); })();
   const directory = useRef<ReturnType<typeof teamDirectory.now> | null>(null);
-  if (conductor) directory.current ??= teamDirectory.now();
-  const Directory = directory.current;
-  const panel = conductor && Directory
+  if (conductor && !members.split) directory.current ??= teamDirectory.now();
+  const work = useRef<ReturnType<typeof managerWork.now> | null>(null);
+  if (members.split) work.current ??= managerWork.now();
+  const Directory = directory.current, Work = work.current;
+  const panel = members.split && Work ? <Suspense fallback={null}><Work project={project} language={currentLanguage()} onShowRoom={onShowRoom} /></Suspense>
+    : conductor && Directory
     ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} onShowRoom={onShowRoom} /></Suspense>
     : <>
       <MainModelGroup terminal={selected} />
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />
     </>;
   return <>
-    {children({ panel, running: countRunning(callSources(terminals)) })}
+    {children({ panel, running: members.split ? openTasks(project.work).length : countRunning(callSources(terminals)) })}
     {request && <Suspense fallback={null}>
-      <request.Window key={request.serial} project={project} lead={selected} request={request} onClose={close} onMention={mention} />
+      <request.Window key={request.serial} project={project} lead={members.lead} request={request} onClose={close} onMention={members.split ? undefined : mention} />
     </Suspense>}
   </>;
 }
@@ -109,7 +122,7 @@ export function OverviewMemberWindow({ projects }: { projects: readonly Project[
 function CardMemberWindow({ project, request, onClose }: {
   project: Project; request: NonNullable<ReturnType<typeof useMemberWindow>['request']>; onClose: (refocus: boolean) => void;
 }) {
-  const lead = leadInUse(project.terminals, useActiveTerminal(project.id));
+  const { lead, split } = memberLead(project, leadInUse(project.terminals, useActiveTerminal(project.id)));
   const mention = (seat: string) => { onClose(false); roomMention({ projectId: project.id, action: 'add', seat }); };
-  return <request.Window project={project} lead={lead} request={request} onClose={onClose} onMention={mention} />;
+  return <request.Window project={project} lead={lead} request={request} onClose={onClose} onMention={split ? undefined : mention} />;
 }

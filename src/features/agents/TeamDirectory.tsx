@@ -31,14 +31,11 @@ import {
   teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { canStop, leftOpenStep, openMemberWindow, openStepWord, stoppedEnd, taskKey } from './member-window.ts';
-import { StuckDialog, stuckReason } from './StuckDialog';
+import { stuckReason, useStuckDialog } from './StuckDialog';
 import './team-directory.css';
 
 type Status = Member['status'];
 type Menu = { seat: string; x: number; y: number; opener: HTMLElement | null };
-// acted: the member as it was when the owner acted on it. The stop ends its being stuck before the answer is known, and the dialog stays for that.
-type StuckMember = Member & { stuck: NonNullable<Member['stuck']> };
-type Stuck = { seat: string; opener: HTMLElement | null; acted?: StuckMember };
 const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', resources: '等待系统资源', failed: '出错需看', offline: '离线', idle: '待命' };
 
 // One card: avatar with its one status mark (a dot, or a clock while offline), the name (×N, 临时), one indicator, one line; the hover buttons and
@@ -259,7 +256,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
 }) {
   const open = useSplits(), info = useDirectorySeats(project.id, lead?.id), projectId = project.id;
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
-  const [menu, setMenu] = useState<Menu | null>(null), [stuck, setStuck] = useState<Stuck | null>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
   const sources = callSources(project.terminals);
   // A stuck call or one waiting for the owner is not working: its time stands still, so it keeps no clock ticking.
   const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working') || sources.some(source => source.calls.some(call => call.items.some(timeRuns)));
@@ -267,7 +264,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const { groups, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
   const finished = recent.map(entry => entry.call);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
-    unread: (seat, row) => isUnread(projectId, seat, row) });
+    unread: (seat, row) => isUnread(projectId, seat, row) }), stuck = useStuckDialog(projectId, members);
   // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on, a call ages out of 最近完成 or a stuck
   // member's minutes go up.
   const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
@@ -287,16 +284,12 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
       const point = 'clientX' in event && event.clientX ? { x: event.clientX, y: event.clientY } : { x: box.left + 16, y: box.bottom };
       setMenu({ seat: member.seat, ...point, opener: target.querySelector('button') ?? target });
     },
-    stuck: (member, opener) => setStuck({ seat: member.seat, opener }),
+    stuck: stuck.open,
   };
   // The Orchestrator as the @ and the menu know it: its seat and name, and no split of its own.
   const leadSeat: Member | null = info?.lead
     ? { seat: info.lead, name: t('总指挥'), temporary: false, status: 'idle', unread: false, active: [], finished: null, order: -1 } : null;
   const closeMenu = (refocus: boolean) => { if (refocus) menu?.opener?.focus(); setMenu(null); };
-  const closeStuck = () => { stuck?.opener?.focus(); setStuck(null); };
-  const stuckMember = members.find((member): member is StuckMember => member.seat === stuck?.seat && !!member.stuck) ?? stuck?.acted;
-  // Gone with what it was opened for: the member stuck again later opens nothing by itself.
-  useEffect(() => { if (stuck && !stuckMember) setStuck(null); }, [stuck, !stuckMember]);
   // Once the team is known and the Orchestrator stands alone, one line says where members come from, and there is nobody to @.
   const alone = !!info && teamRoles(info).length === 0;
   return <div className="team-directory">
@@ -313,7 +306,6 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     </div>
     {menu && <MemberMenu menu={menu} member={menu.seat === leadSeat?.seat ? leadSeat : members.find(member => member.seat === menu.seat)}
       lead={menu.seat === leadSeat?.seat} alone={alone} onClose={closeMenu} act={act} projectId={projectId} terminalId={lead?.id} />}
-    {stuckMember && <StuckDialog projectId={projectId} member={stuckMember} stuck={stuckMember.stuck} now={now}
-      onAct={() => setStuck(opened => opened && { ...opened, acted: stuckMember })} onClose={closeStuck} />}
+    {stuck.dialog}
   </div>;
 }

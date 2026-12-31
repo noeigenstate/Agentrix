@@ -5,10 +5,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readJson, writeJson } = require('./storage.cjs');
+const { SEAT_OF, positionOf } = require('../../shared/positions.mjs');
 
 function roleInputDirectory(deps, id) {
   const root = deps.directory ?? deps.app?.getPath?.('userData');
   return root && path.join(root, 'native-session', 'role-inputs', createHash('sha256').update(String(id)).digest('hex'));
+}
+
+// The position of a pane in its project's split lead (shared/positions.mjs), null for one lead, and the seats its conversation runs on: the
+// Researcher's are its own, everyone else's the project's. `spec`: what its runtime is told; the Researcher's only reads.
+function positionSeat({ store, routing }, id, project = store?.findTerminal?.(id)?.project) {
+  const position = positionOf(project, id);
+  return { position, seats: () => position === 'researcher' ? routing?.seatsInfo?.(project.id, id) : routing?.seatsInfo?.(project.id),
+    option: position && { position }, spec: position && { position, readOnly: position === 'researcher' } };
 }
 
 // A lead switch carries the scope into its new thread. Only a separate launch uses the
@@ -81,7 +90,9 @@ function saveRemoteScope(deps, spec, thread = spec?.providerSessionId) {
   recorded.set(spec, { thread, scope: spec.leadScope, pending: spec.leadScopePending });
 }
 
-const leadMemorySeat = launch => launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id ?? null : null;
+// The team's one row of kind lead is the manager's: the Researcher's seat goes by the position.
+const leadMemorySeat = launch => !launch?.conductor ? null
+  : launch.position === 'researcher' ? SEAT_OF.researcher : launch.roles?.find(role => role.kind === 'lead')?.id ?? null;
 
 // What the native sessions read from the app shell: each agent's connection and subscription limits as the running
 // sessions and the account reads give them, the CLI checks, the spec a connection test runs with, and a native
@@ -225,8 +236,8 @@ function createHostInputs(deps) {
     const savedThread = resume && (saved?.agent || legacyRestoreAgent) === agent ? saved?.threadId || null : null;
     const providerSessionId = launch?.latest ? null : launch?.providerSessionId || savedThread;
     const modelOptions = nativePolicy.rememberModelOptions;
-    const seats = routing?.seatsInfo?.(project.id);
-    const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
+    const pane = positionSeat(deps, id, project), seats = pane.seats();
+    const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions, ...pane.option });
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true,
       ...sessionPermissions(agent) };
     // The owner's seat decides. What the conversation last ran with counts only where no seat names this CLI.
@@ -238,7 +249,7 @@ function createHostInputs(deps) {
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
     // A launch is frozen for the session as the spec is made: a spec that fails to be made ends it again.
     try {
-      const launchInfo = routing?.launch?.(project, project.kind === 'ssh', sessionId, { agent, started: true, spec: runOptions });
+      const launchInfo = routing?.launch?.(project, project.kind === 'ssh', sessionId, { agent, started: true, spec: runOptions, ...pane.option });
       if (project.kind === 'ssh') {
         const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
           sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
@@ -251,7 +262,7 @@ function createHostInputs(deps) {
       const bootstrapFile = path.join(deps.runtimeDir, `${id}.json`);
       const conductor = seats?.conductor === true;
       const dispatchSnapshot = deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: project.path,
-        sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
+        ...deps.teamFolders?.open(project), sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
         lead: nativePolicy.bootstrapLead ? lead : undefined, dispatchSeats: launchInfo?.agentSeats ?? null, conductor });
       // The owner's own ! commands run without the shims: a typed claude or codex is the real CLI.
       const env = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { agent });
@@ -259,7 +270,7 @@ function createHostInputs(deps) {
       const context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), path.join(project.path, 'skills'), launchInfo);
       const spec = { agent, owner: 'gui', projectId: project.id, terminalId: id, cwd, env, shellEnv, context,
         sessionId, sessionKey, bootstrapFile, controlCapability, ...runOptions, memorySeat: leadMemorySeat(launchInfo), seatsMap: launchInfo?.agentSeats, providerSessionId,
-        roleServer: roleServer(env, agent), ...(launchModelOptions && { launchModelOptions }) };
+        roleServer: roleServer(env, agent), ...(launchModelOptions && { launchModelOptions }), ...pane.spec };
       const encodeSeats = seats => JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: seats ?? null });
       env.AGENTRIX_SEATS = nativePolicy.envSeats?.(dispatchSnapshot ?? encodeSeats(null)) ?? encodeSeats(spec.seatsMap);
       nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
@@ -279,7 +290,8 @@ function createHostInputs(deps) {
   }
 
   function leadSwitchTarget({ spec }, select) {
-    const seats = deps.routing?.seatsInfo(spec.projectId), agent = seats?.leadAgent;
+    const { position, seats: read } = positionSeat(deps, spec.terminalId);
+    const seats = position ? read() : deps.routing?.seatsInfo(spec.projectId), agent = seats?.leadAgent;
     const policy = adapterOf(agent)?.nativePolicy;
     if (!policy || agent === spec.agent) return null;
     const seat = seats.leads?.[agent];
@@ -312,9 +324,9 @@ function createHostInputs(deps) {
   function prepareConversationBootstrap(spec, launch, lead) {
     if (!spec.bootstrapFile || spec.kind === 'ssh') return;
     const bootstrapFile = path.join(path.dirname(spec.bootstrapFile), `${spec.terminalId}-${spec.runtimeSessionId}.json`);
-    const { eventServer, controlAddress, store } = deps;
+    const { eventServer, controlAddress, store } = deps, project = deps.findProject(spec.terminalId);
     try {
-      deps.writeBootstrap({ file: bootstrapFile, eventServer, projectId: spec.terminalId, projectPath: deps.findProject(spec.terminalId).path,
+      deps.writeBootstrap({ file: bootstrapFile, eventServer, projectId: spec.terminalId, projectPath: project.path, ...deps.teamFolders?.open(project),
         sessionKey: spec.sessionKey, controlAddress, controlCapability: spec.controlCapability, leadScope: spec.leadScope, paneOutbox: true,
         claudeBackgroundTasks: store.settings?.claudeBackgroundTasks, conductor: launch?.conductor === true,
         dispatchSeats: launch?.agentSeats ?? null, lead: adapterOf(spec.agent).nativePolicy.bootstrapLead ? lead : undefined });
@@ -332,5 +344,5 @@ function createHostInputs(deps) {
     leadSwitchTarget, checkLeadSwitch, prepareSwitchEnvironment, prepareConversationBootstrap };
 }
 
-module.exports = { createHostInputs, roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof,
+module.exports = { createHostInputs, positionSeat, leadMemorySeat, roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof,
   forgetRemoteScope: (deps, id) => launches.get(deps)?.delete(id) };

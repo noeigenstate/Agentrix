@@ -1,15 +1,15 @@
-import { useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { CaretRight, Check, DotsThree, LockSimple, MagnifyingGlass, Plus, User } from '@phosphor-icons/react';
+import { Fragment, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { CaretRight, Check, Compass, DotsThree, MagnifyingGlass, Plus, User } from '@phosphor-icons/react';
 import type { TeamRole } from '../../shared/types';
 import { effortWord, fastWord } from '../../shared/fast-mode.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { t } from '../../shared/i18n';
 import type { ReorderTarget } from '../workspace/useProjectReorder';
-import { agentOfModel, changedSeats, getSlot, rowFor, runningFast } from './routing-seats';
+import { agentOfModel, changedSeats, getSlot, RESEARCHER, rowFor, runningFast } from './routing-seats';
 import { canCopy, NO_PICKS, type LibraryPicks } from './seats-batch';
 import { LibraryAdd, LibraryCount, LibraryTick, TeamPick, TeamSelectBar } from './SeatsBatch';
 import { roleDefinition, roleName } from './RoleEditor';
-import { ChangedMark, englishName, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
+import { ChangedMark, englishName, LeadLock, leadLocked, roleDuty, slotState, StateMark, useRenamed } from './SeatsDetails';
 import type { DialogPart } from './SeatsDialog';
 
 // The team dialog's left side: the owner and the lead, the members as a table, or the role library as rows. A pressed member shows in the right column (SeatsDetails).
@@ -27,7 +27,7 @@ export const ROLE_CARDS: ReorderTarget = {
 };
 
 function RoleIcon({ id }: { id: string }) {
-  const Icon = roleIconOf(id);
+  const Icon = id === RESEARCHER ? Compass : roleIconOf(id);
   return <span className="seats-role-icon"><Icon size={16} aria-hidden="true" /></span>;
 }
 
@@ -56,7 +56,7 @@ function RoleTile({ state, role, changed }: DialogPart & { role: TeamRole; chang
       <span className="seats-tile-text">
         <span className="seats-tile-name"><b title={name}>{name}</b>
           {role.source === 'custom' && <span className="seats-tile-own">{t('项目')}</span>}
-          {lead && <span className="seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
+          {lead && <LeadLock split={state.draft.split} />}
           {changed && <ChangedMark />}
           <StateMark mark={slotState(state, id)} /></span>
         <span className="seats-gem-words" data-model-drag>
@@ -92,11 +92,35 @@ function TeamHead({ state, count, note }: DialogPart & { count: number; note: st
   </div>;
 }
 
+// The owner, the lead and the conductor switch. Where a project can have two positions the switches stand together and wrap below the leads;
+// the same boxes stay while conductor mode goes off and on, so its switch keeps the focus. A plain function: it holds no state of its own.
+function rosterTop({ state, changed }: DialogPart & { changed: string[] }) {
+  const { config, modeTurnedOn, switchMode, leads, positionable, canSplit, split, switchPositions } = state.draft, english = englishName('owner');
+  const who = <>
+    <div className="seats-owner" data-owner>
+      <span className="seats-role-icon"><User size={16} aria-hidden="true" /></span>
+      <div className="seats-tile-text"><div className="seats-tile-name"><h3>{t('主人')}</h3>{english && <span className="seats-role-english" lang="en">{english}</span>}</div>
+        <p>{t('目标、预算、重大决策、最终授权')}</p></div>
+    </div>
+    {leads.map(role => <Fragment key={role.id}><CaretRight size={16} aria-hidden="true" /><RoleTile state={state} role={role} changed={changed.includes(role.id)} /></Fragment>)}
+  </>;
+  const note = modeTurnedOn && <small className="seats-menu-note" id="seats-mode-turned-on" role="status">{t('加了成员，已自动打开')}</small>;
+  const mode = <button type="button" className="seats-switch" data-conductor aria-pressed={!!config.conductor} aria-describedby={modeTurnedOn ? 'seats-mode-turned-on' : undefined}
+    onClick={switchMode}>
+    {t('指挥家模式')}<i aria-hidden="true" /></button>;
+  if (!positionable) return <div className="seats-top">{who}{note}{mode}</div>;
+  return <div className="seats-top has-switches"><div className="seats-top-who">{who}</div>
+    <div className="seats-top-switches">{note}
+      {canSplit && <button type="button" className="seats-switch" data-positions role="switch" aria-checked={split} onClick={switchPositions}>{t('两个岗位')}<i aria-hidden="true" /></button>}
+      {mode}</div>
+  </div>;
+}
+
 export function TeamRoster({ state }: DialogPart) {
-  const { info } = state.source, { enabled, working, baseline, config, modeTurnedOn, switchMode } = state.draft, { drag, order, onPointerDown, onClickCapture } = state.reorder;
-  const lead = enabled.find(role => role.id === info.lead), team = enabled.filter(role => role.id !== info.lead);
+  const { info } = state.source, { enabled, leads, split, wasSplit, working, baseline, config } = state.draft, { drag, order, onPointerDown, onClickCapture } = state.reorder;
+  const team = enabled.filter(role => role.id !== info.lead);
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
-  const changed = changedSeats(enabled.map(role => role.id), working, baseline), conductor = !!config.conductor, empty = team.length === 0, english = englishName('owner');
+  const changed = changedSeats([...leads, ...team].map(role => role.id), working, baseline), conductor = !!config.conductor, empty = team.length === 0;
   const modeNote = empty ? '指挥家模式已关闭：总指挥自己完成所有任务。' : '指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。';
   // A lifted row leaves its slot: the slot keeps the height it had, or it would shrink under the pointer.
   const pickUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -105,19 +129,9 @@ export function TeamRoster({ state }: DialogPart) {
     onPointerDown(event);
   };
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab" inert={state.covered || undefined}>
-    <div className="seats-top">
-      <div className="seats-owner" data-owner>
-        <span className="seats-role-icon"><User size={16} aria-hidden="true" /></span>
-        <div className="seats-tile-text"><div className="seats-tile-name"><h3>{t('主人')}</h3>{english && <span className="seats-role-english" lang="en">{english}</span>}</div>
-          <p>{t('目标、预算、重大决策、最终授权')}</p></div>
-      </div>
-      <CaretRight size={16} aria-hidden="true" />
-      {lead && <RoleTile state={state} role={lead} changed={changed.includes(lead.id)} />}
-      {modeTurnedOn && <small className="seats-menu-note" id="seats-mode-turned-on" role="status">{t('加了成员，已自动打开')}</small>}
-      <button type="button" className="seats-switch" data-conductor aria-pressed={conductor} aria-describedby={modeTurnedOn ? 'seats-mode-turned-on' : undefined}
-        onClick={switchMode}>
-        {t('指挥家模式')}<i aria-hidden="true" /></button>
-    </div>
+    {rosterTop({ state, changed })}
+    {split !== wasSplit && <p className="seats-position-note" role="status">
+      {t(split ? '现在的对话会成为工程经理，手上的工作照常继续；研究员开一个新的对话。' : '合回一个总指挥：工程经理的对话继续，研究员的对话收进「以前的对话」。')}</p>}
     <section className="seats-team-group" data-team-group aria-labelledby="seats-team-group-title">
       <TeamHead state={state} count={team.length} note={!conductor && modeNote} />
       {empty ? <p className="seats-team-empty" data-team-empty>{t('团队里还没有成员。点「添加角色」从角色库挑选。')}</p>
@@ -147,7 +161,7 @@ export function RoleActions({ state, role, library }: DialogPart & { role: TeamR
     <button {...item} data-edit-role={role.id} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
     <button {...item} data-toggle-role={role.id} aria-disabled={lock || undefined} aria-describedby={lock ? reasonId : undefined}
       onClick={() => { if (!lock) leaves(() => change(role, { enabled: !role.enabled })); }}>{t(role.enabled ? library ? '移出团队' : '停用' : '加入团队')}</button>
-    {lock && <span id={reasonId} className="seats-role-reason" data-role-lock="membership">{t('总指挥必须保留。')}</span>}
+    {lock && <span id={reasonId} className="seats-role-reason" data-role-lock="membership">{leadLocked(role.kind === 'lead' && state.draft.split)}</span>}
     {canCopy(role) && <button {...item} data-spawn-same-role={role.id} onClick={() => run(() => spawn(role))}>{t('派遣同角色')}</button>}
     {role.source === 'custom' && <button {...item} data-remove-role={role.id} onClick={() => leaves(() => remove(role))}>{t('删除角色')}</button>}
     {place >= 0 && <>

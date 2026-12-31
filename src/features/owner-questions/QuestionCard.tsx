@@ -13,6 +13,8 @@ import { wakeAt } from '../../shared/useNow.ts';
 import { NativeRequestCard } from '../native-session/NativeRequestCard';
 import { AgentMark, Markdown, openLinkInPopup, openReplyLink } from '../reading/feed-parts';
 import { leadName } from '../reading/user-speaker.ts';
+import { answerOnce } from './answering.ts';
+import { QuestionOptions, useAnswering } from './QuestionOptions';
 import type { QuestionItem } from './question-list.ts';
 
 export type Place = { agent: AgentProvider | null; model: string | null };
@@ -33,8 +35,8 @@ function Ago({ at, live }: { at: number; live: boolean }) {
   return <time dateTime={new Date(at).toISOString()}>{relativeTime(at, now)}</time>;
 }
 
-function useAsker(projectId: string, agent: string | null, model: string | null, speaker: OwnerQuestion['speaker']) {
-  const team = useTeam(projectId), member = speaker && speaker.role !== 'lead' ? speaker : null;
+function useAsker(projectId: string, terminalId: string, agent: string | null, model: string | null, speaker: OwnerQuestion['speaker']) {
+  const team = useTeam(projectId, terminalId), member = speaker && speaker.role !== 'lead' ? speaker : null;
   const role = member ? roleName(team.names, member.seatId ?? undefined, t) ?? member.seatName ?? t('角色') : leadName(team, t);
   const by = (speaker?.agent ?? (member ? null : agent)) as AgentProvider | null, spoken = speaker?.model ?? (member ? null : model);
   return { ...speakerOf(role, spoken, by ? agentShortLabel(by) : t('总指挥')), mark: by ? <AgentMark agent={by} model={spoken} /> : <Robot size={18} /> };
@@ -56,18 +58,17 @@ function wordsClick(event: MouseEvent, projectId: string, onError: (message: str
   }
 }
 
-const refused = (failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) });
-
+// The options, where the question has some, over the field for an answer of one's own.
 // The field keeps its own words (no key draws the card), and with them a half-typed answer as long as the question is listed.
 export function Answer({ question, who, projectId, showIt }: { question: OwnerQuestion; who: string; projectId: string; showIt: ReactNode }) {
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [filled, setFilled] = useState(false);
+  const busy = useAnswering(question.id), [error, setError] = useState<string | null>(null), [filled, setFilled] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null), errorId = useId();
   // Taken, the card stays shut until main's next state has let the question go; refused, it opens again with the words and the reason.
   const ask = async (call: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
     if (busy) return;
-    setBusy(true); setError(null);
-    const result = await call().catch(refused);
-    if (!result.ok) { setError(result.error); setBusy(false); }
+    setError(null);
+    const reason = await answerOnce(question.id, call);
+    if (reason) setError(reason);
   };
   const send = () => {
     const words = field.current!.value.trim();
@@ -80,7 +81,8 @@ export function Answer({ question, who, projectId, showIt }: { question: OwnerQu
   };
   return <div className="owner-question-answer" aria-busy={busy}>
     <div className="owner-question-text conversation-feed" onClick={event => wordsClick(event, projectId, setError)}><Markdown text={question.text} cards={false} /></div>
-    <textarea ref={field} rows={1} readOnly={busy} aria-label={t('回答{name}', { name: who })} placeholder={t('你的回答，按 Enter 发送')}
+    <QuestionOptions question={question} onError={setError} />
+    <textarea ref={field} rows={1} readOnly={busy} aria-label={t('回答{name}', { name: who })} placeholder={t(question.options.length ? '或者写自己的回答，按 Enter 发送' : '你的回答，按 Enter 发送')}
       aria-describedby={error ? errorId : undefined} onKeyDown={key} onInput={event => setFilled(!!event.currentTarget.value.trim())} />
     {error && <p id={errorId} className="form-error" role="alert">{error}</p>}
     <div className="owner-question-actions">
@@ -93,7 +95,7 @@ export function Answer({ question, who, projectId, showIt }: { question: OwnerQu
 
 export const QuestionCard = memo(function QuestionCard({ item, leaving, under, agent, model, live, onShow }: CardProps) {
   const { question, open, projectId } = item, head = useId();
-  const { name, detail, mark } = useAsker(projectId, open?.agent ?? agent, model, question?.speaker);
+  const { name, detail, mark } = useAsker(projectId, (question ?? open!).terminalId, open?.agent ?? agent, model, question?.speaker);
   const showIt = <button type="button" className="text-button" onClick={() => onShow(item)}>{t('在对话中查看')}</button>;
   return <article className={`owner-question${item.written ? ' is-written' : ''}${leaving ? ' is-leaving' : ''}`} data-question={item.key} tabIndex={-1}
     aria-labelledby={under ? `${under} ${head}` : head} inert={leaving}>

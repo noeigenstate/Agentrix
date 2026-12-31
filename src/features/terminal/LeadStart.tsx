@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react';
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon, Warning } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
@@ -22,6 +22,8 @@ import { aboutUnsent, picturesLost, readsLost, unsentList, waitsFor, whyUnsent, 
 import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { dictateInto } from '../voice/voice-input';
+import { POSITION_NAMES, type Position } from '../../shared/position-panes.ts';
+import { joinButton, relayBar, researcherHints } from '../../shared/position-bar.ts';
 import { VoiceButton } from '../voice/VoiceButton';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { beginLeadStart, boxDrawn, boxStandsFor, dropEndedStart, endLeadStart, forgetLeadStarts, leadKeepsExiting, leadStartOf, leadStartStands, moveLeadStart, noteLeadStarted,
@@ -50,26 +52,28 @@ const failedWords = (reason: string) => knownCause(reason) ?? t('没有启动成
 const withCause = (notice: Notice, error: string | null): Notice => error && notice.text === t('没有启动成功。') ? { ...notice, text: failedWords(error) } : notice;
 
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
-function useSeat(projectId: string) {
+// pane: the Researcher's, whose seat is another one.
+function useSeat(projectId: string, pane: string | null) {
   const [seat, setSeat] = useState<{ projectId: string; agent: Seat } | null>(null);
   useEffect(() => {
     // The same seat stays the same object, so a team that changed elsewhere draws nothing here.
     const settle = (agent: Seat) => setSeat(known => known?.projectId === projectId && known.agent === agent ? known : { projectId, agent });
     if (!window.agentrix?.routingSeats) { settle('unreadable'); return; }
-    return followSeats(projectId, null, info => {
+    return followSeats(projectId, pane, info => {
       const model = info?.effective[info.lead]?.model;
       settle(!info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent);
     });
-  }, [projectId]);
+  }, [projectId, pane]);
   return seat?.projectId === projectId ? seat.agent : undefined;
 }
 
 // What this computer's installation says before a start; undefined while it is not known. Another computer's is its own.
-function blocked(agent: AgentProvider, agents: Installed, remote: boolean): Notice | null | undefined {
+function blocked(agent: AgentProvider, agents: Installed, remote: boolean, lead: string | null): Notice | null | undefined {
   if (remote || agents === 'unreadable') return null;
   if (!agents) return undefined;
   const found = agents[agent], name = labelOf(agent);
-  if (!found?.installed) return { text: t('总指挥用的 {name} 还没有安装，请在智能体设置里安装。', { name }), section: 'agents' };
+  if (!found?.installed) return { text: lead ? t('{lead}用的 {name} 还没有安装，请在智能体设置里安装。', { lead, name })
+    : t('总指挥用的 {name} 还没有安装，请在智能体设置里安装。', { name }), section: 'agents' };
   if ('incomplete' in found && found.incomplete) return { text: t('{name} 的安装不完整，请在智能体设置里查看。', { name }), section: 'agents' };
   if (found.reason === 'too_old') return { text: t('{name} 版本过低，请在智能体设置里升级。', { name }), section: 'agents' };
   return null;
@@ -102,7 +106,7 @@ async function startNative(bridge: NativeBridge, id: string, agent: AgentProvide
 // the owner's message began it. A conversation that a restore brought into the pane takes them by itself, and nothing is left to start: also one that
 // main runs there and the window does not show yet. Main names a conversation that ended too, with the pane exited: that pane is free.
 async function startLead(start: LeadStartRun, projectId: string, agent: AgentProvider, remote: boolean, split: boolean, onAction: OnAction,
-  withWords: boolean): Promise<Notice | null> {
+  withWords: boolean, apart: boolean): Promise<Notice | null> {
   const terminalId = start.state.pane, state = await onAction(window.agentrix.getState());
   if (!leadStartStands(start) || withWords && !hasFirst(terminalId)) return null;
   const terminals = state?.projects.find(project => project.id === projectId)?.terminals ?? [], terminal = terminals.find(item => item.id === terminalId);
@@ -115,12 +119,12 @@ async function startLead(start: LeadStartRun, projectId: string, agent: AgentPro
   // A conversation took the words while the split was being added: it stays empty.
   if (withWords && !hasFirst(terminalId)) return null;
   if (id !== terminalId && !moveLeadStart(start, id)) return null;
-  return startIn(start, agent, remote, terminals, !withWords);
+  return startIn(start, agent, remote, terminals, !withWords, apart);
 }
 
 // Once main started the CLI the start goes on until its conversation shows in the pane: a box drawn anew before that still shows the start, with its
 // words sent. One that never shows ends as a start that failed; it counts as started all the same, or a CLI that exits at once would start forever.
-async function startIn(start: LeadStartRun, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[], own: boolean): Promise<Notice | null> {
+async function startIn(start: LeadStartRun, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[], own: boolean, apart: boolean): Promise<Notice | null> {
   const id = start.state.pane, note = () => { if (leadStartStands(start)) noteLeadStarted(id); };
   // A remote pane's own start opens its terminal: main looks at the server's network there and then opens the conversation in the
   // pane (electron/features/ssh/view.cjs). The owner's first message is the owner asking: the conversation starts at once.
@@ -133,7 +137,8 @@ async function startIn(start: LeadStartRun, agent: AgentProvider, remote: boolea
   // The latest conversation is continued only where no other split of the project already runs this CLI: never one conversation twice.
   // A pane whose restore saved its own conversation continues that one: main resumes its number, not the newest in the history.
   const saved = terminals.find(item => item.id === id)?.savedConversation === true;
-  const fresh = !saved && terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
+  // One of two positions (apart) never takes the newest one either: that may be the other's.
+  const fresh = !saved && (apart || terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId)));
   const bridge = nativeBridge();
   if (!bridge) return failed();
   const started = await startNative(bridge, id, agent, fresh).catch(refusal);
@@ -146,15 +151,17 @@ async function startIn(start: LeadStartRun, agent: AgentProvider, remote: boolea
 }
 
 // Why the seat cannot start yet: routing unreadable, no CLI that can lead, or this computer's installation; undefined while it is not known.
-function seatBlock(seat: Seat | undefined, agents: Installed, remote: boolean): Notice | null | undefined {
-  if (seat === 'unreadable') return { text: t('读不到模型路由里的总指挥，暂时无法启动。'), seats: true };
+// lead: the position's name, null for the one lead.
+function seatBlock(seat: Seat | undefined, agents: Installed, remote: boolean, lead: string | null): Notice | null | undefined {
+  if (seat === 'unreadable') return { text: lead ? t('读不到模型路由里的{lead}，暂时无法启动。', { lead }) : t('读不到模型路由里的总指挥，暂时无法启动。'), seats: true };
+  if (seat === null && lead) return { text: t('还没有可以做{lead}的编码助手：请安装 {agents}，再到「团队与模型」里选{lead}。', { lead, agents: cliNames() }), section: 'agents', seats: true };
   if (seat === null) return { text: t('还没有可以做总指挥的编码助手：请安装 {agents}，再到「团队与模型」里选总指挥。', { agents: cliNames() }), section: 'agents', seats: true };
-  return seat ? blocked(seat, agents, remote) : undefined;
+  return seat ? blocked(seat, agents, remote, lead) : undefined;
 }
 
 // The one line under the conversation: why nothing started with the ways to deal with it (none while a start is on its way), or what is going on.
 // Drawn in place (no component of its own), so its buttons are the pane's.
-function statusLine(notice: Notice | null, line: string | null, starting: boolean, actions: { retry: () => void; seats: () => void; newTerminal: () => void }) {
+function statusLine(notice: Notice | null, line: string | null, starting: boolean, actions: { retry: () => void; seats: () => void; newTerminal: () => void; join: ReactNode }) {
   if (!notice) return line && <p className="lead-start-status lead-start-line" role="status">{starting && <CircleNotch size={14} className="loading-spinner" />}{line}</p>;
   const settings = () => window.dispatchEvent(new CustomEvent('agentrix:open-settings', { detail: { section: notice.section } }));
   return <div className="lead-start-status">
@@ -164,6 +171,7 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
       {notice.seats && <button type="button" className="text-button" onClick={actions.seats}>{t('团队与模型')}</button>}
       {notice.retry && <button type="button" className="text-button" onClick={actions.retry}>{t('重试')}</button>}
       {notice.exits && <button type="button" className="text-button" onClick={actions.newTerminal}><TerminalIcon size={13} />{t('新建终端')}</button>}
+      {actions.join}
     </div>}
   </div>;
 }
@@ -187,7 +195,7 @@ function goesOnIn(pane: string, drawn: number) {
 
 // Dictation goes into the terminal's draft: at the caret of the box while it stands for that terminal, and after its words once the box has left and no
 // conversation takes them yet. A dictation under way goes along with the words, to the conversation that opens or to the pane the box is handed.
-function useDictation(terminalId: string, drawn: number, box: RefObject<HTMLTextAreaElement | null>) {
+function useDictation(terminalId: string, drawn: number, box: RefObject<HTMLTextAreaElement | null>, writable: boolean) {
   const now = useRef(terminalId), caret = useRef<number | null>(null);
   now.current = terminalId;
   useLayoutEffect(() => { if (caret.current !== null) { box.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
@@ -197,7 +205,7 @@ function useDictation(terminalId: string, drawn: number, box: RefObject<HTMLText
     if (node) caret.current = at + words.length;
     keepDraft(id, text.slice(0, at) + words + text.slice(end));
     node?.focus();
-  }, { available: id => !terminalGone(id), goesTo: () => now.current === terminalId ? goesOnIn(terminalId, drawn) : now.current }), [terminalId]);
+  }, { available: id => writable && !terminalGone(id), goesTo: () => now.current === terminalId ? goesOnIn(terminalId, drawn) : now.current }), [terminalId, writable]);
 }
 
 // A pane with no session is already the conversation: the room's earlier conversations above, and the message box. The orchestrator seat's CLI and
@@ -209,13 +217,18 @@ function useDictation(terminalId: string, drawn: number, box: RefObject<HTMLText
 // The default error handler is one function, so the room's history keeps the same props while the owner types.
 const ignoreError = () => {};
 export function LeadStart({
-  terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = ignoreError, onOpenLink, runningCount = 0, onExpand, image,
+  terminalId, projectId, kind = 'local', agents, armed, split = false, error = null, onAction, onNewTerminal, onError = ignoreError, onOpenLink, runningCount = 0, onExpand, image, position = null, opening = false,
 }: {
   terminalId: string; projectId: string; kind?: 'local' | 'ssh'; agents: Installed; armed: boolean; split?: boolean; error?: string | null; onAction: OnAction;
   onNewTerminal: () => void; onError?: (message: string) => void; onOpenLink?: (target: string) => void; runningCount?: number; onExpand?: () => void;
   image?: string | null;
+  // Which of a project's two positions talks here. The manager's pane has no message box: the owner writes to the Researcher.
+  position?: Position | null;
+  // Main opens the conversation here (opensInMain): nothing starts, and a message sent meanwhile waits, as before it is known whether the CLI can start.
+  opening?: boolean;
 }) {
-  const remote = kind === 'ssh', seat = useSeat(projectId);
+  const lead = position && t(POSITION_NAMES[position]), writable = position !== 'manager';
+  const remote = kind === 'ssh', seat = useSeat(projectId, position === 'researcher' ? terminalId : null);
   const [wanted, setWanted] = useState(false);
   // Whether the pane's CLI kept exiting, and main's reason the owner has asked past (a message or 重试); a reason that has not been is told and
   // holds the start. Both are the pane's own: a box handed another pane (a small card's) takes that pane's, not those of the pane it left.
@@ -257,16 +270,16 @@ export function LeadStart({
     if (to !== from) moveBox(from, to);
     leaveTyping(to, box.current);
   }, []);
-  useDictation(terminalId, drawn, box);
-  const { paste, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box: draft, writable: true, input: box, hold: holdPane });
-  const shown = hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
+  useDictation(terminalId, drawn, box, writable);
+  const { paste, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box: draft, writable, input: box, hold: holdPane });
+  const shown = position ? researcherHints(t) : hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
-  const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
+  const block = opening ? undefined : seatBlock(seat, agents, remote, lead), refused = remoteRefusal(agent, remote);
   const begin = (current: AgentProvider, withWords: boolean) => {
     setWanted(false);
     if (withWords) startFirst(terminalId);
     const run = beginLeadStart(terminalId);
-    if (run) void startLead(run, projectId, current, remote, split, onAction, withWords)
+    if (run) void startLead(run, projectId, current, remote, split, onAction, withWords, !!position)
       .catch((error): Notice => ({ text: failedWords(refusal(error).error), retry: true })).then(notice => endLeadStart(run, notice));
   };
   // Known whether the CLI can start: the queued message goes with the start, or comes back to the box, where the reason stands.
@@ -307,20 +320,21 @@ export function LeadStart({
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
   const notice = (start?.notice && withCause(start.notice, error)) ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);
-  const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…')
+  const line = (starting || opening) && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? lead ? t('正在读取{lead}的设置…', { lead }) : t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
-  const name = agent ? labelOf(agent) : t('总指挥');
+  const cli = agent ? labelOf(agent) : t('总指挥'), name = lead ?? cli;
   const notes = draft && [mayHaveArrived(draft) && unsure(), picturesLost(draft, t), readsLost(draft, t)].filter(Boolean);
-  const rows = returnedRows(terminalId, reading ? unsent : unsent.filter(each => each !== first), name, name, id => { takeInPane(terminalId, id, withQuote); box.current?.focus(); });
+  const rows = returnedRows(terminalId, reading ? unsent : unsent.filter(each => each !== first), cli, name, id => { takeInPane(terminalId, id, withQuote); box.current?.focus(); });
   // Only a small card's empty middle takes the mark: a pane of an expanded project starts at once.
   const Mark = agent ? brandIconOf(agent) : null, marked = split && !sent && !notice && !unsent.length && (image || Mark);
-  return <div className={`reading-view lead-start${dropping ? ' is-dropping' : ''}`} data-voice-target={terminalId} {...area}>
+  return <div className={`reading-view lead-start${dropping ? ' is-dropping' : ''}`} data-voice-target={writable ? terminalId : undefined} {...area}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad standalone onError={onError} onOpenLink={onOpenLink} /></Suspense>
         {asked && <TimelineStep at={asked.at} kind="user" who={t('你')} mark={<UserAvatar />} enter="user">
           <div className="reading-user reading-pending is-sending"><UserMessage {...asked} projectId={projectId} onError={onError} /></div></TimelineStep>}
-        {statusLine(notice, line, starting || queued, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal })}
+        {statusLine(notice, line, starting || queued || opening, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal,
+          join: position === 'researcher' && joinButton(t, projectId, onError) })}
       </div>
       {marked && <div className="lead-start-mark" aria-hidden="true">
         {image ? <img className="project-image" src={image} alt="" draggable={false} data-audit-ignore /> : Mark && <Mark size={64} />}</div>}
@@ -331,12 +345,12 @@ export function LeadStart({
     {chips}
     {unsentList(rows, t, Warning)}
     {!!notes?.length && <div className="reading-attachments" role="status">{notes.map(note => <span key={note as string}>{note}</span>)}</div>}
-    <div className="reading-composer">
+    {!writable ? relayBar(t) : <div className="reading-composer">
       <PlacedWords input={box}><textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
         onChange={event => keepDraft(terminalId, event.target.value)} onKeyDown={onKeyDown} onPaste={paste} /></PlacedWords>{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
       {attachButton}
       <VoiceButton terminalId={terminalId} sessionId={null} name={name} size={16} onError={onError} />
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={16} weight="fill" /></button>
-    </div>
+    </div>}
   </div>;
 }

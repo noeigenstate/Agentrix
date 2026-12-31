@@ -1,7 +1,7 @@
 const { apiEnvironment } = require('./credentials.cjs');
 const { billingIdentityError, loginRequired } = require('./identity.cjs');
 const { routeSettings } = require('./routing.cjs');
-const { workerTools, roleMcpNames } = require('./policy.cjs');
+const { workerTools, roleMcpNames, isResearcher, isManager } = require('./policy.cjs');
 const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-runtime/decide.cjs');
 const { OWN_AGENTS_OFF, ownAgentsOff } = require('../agent-projection/own-agents.cjs');
 const { adapterOf } = require('../cli-adapters/registry.mjs');
@@ -126,7 +126,7 @@ function sessionEnvironment(spec, key, remote, signal) {
 // as each turn ends (turnState).
 function queryOptions(spec, { key, executable, version = null, release = false, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool,
   onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {}, onTurnEnd = () => {}, onHook = () => {}, turn = turnState(), permissions = spec.permissions }) {
-  const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, remote = spec.kind === 'ssh';
+  const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, researcher = isResearcher(spec), remote = spec.kind === 'ssh';
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv. A lead's server is always loaded on a Claude Code
   // that takes it (takesAlwaysLoad): the CLI then waits for it (at most its 5 s connect limit) before building the first turn's
@@ -154,11 +154,14 @@ function queryOptions(spec, { key, executable, version = null, release = false, 
     // The owner's sessions run in the mode Settings → Claude Code 权限 names (ownerMode). A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
     abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : worker ? root ? 'default' : 'bypassPermissions' : ownerMode(permissions, root),
-    ...(!readOnly && !root && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
+    ...(!readOnly && !researcher && !root && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
     // Only the repository's own settings and CLAUDE.md: the owner's global settings, hooks, plugins, skills and MCP servers
     // and their personal per-folder settings stay out, so the same project and input start every session alike.
     settingSources: ['project'], strictMcpConfig: true,
     ...(worker && { tools: workerTools(readOnly), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
+    // It runs in the mode that asks (permissionsOf), as READ_ONLY_MODE takes no question; its policy answers every other call.
+    ...(researcher && { tools: [...workerTools(true), 'AskUserQuestion'], disallowedTools: READ_ONLY_DENIED.filter(tool => !['AskUserQuestion', 'mcp__*'].includes(tool)) }),
+    ...(isManager(spec) && { disallowedTools: ['AskUserQuestion'] }),
     ...(resultServer && { allowedTools: roleMcpNames(resultServer) }),
     // The owner's ! commands run on this computer's Bash, so an SSH session does not suggest them.
     systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' && !remote ? NATIVE_CONTEXT : IDENTITY_CONTEXT,

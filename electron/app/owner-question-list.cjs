@@ -3,14 +3,17 @@ const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../atomic-write.cjs');
 const { retryFileOperation } = require('../file-retry.cjs');
+const { noLead } = require('../features/agents/interventions.cjs');
 const { OWNER_LINE, createFenceReader } = require('../features/agents/owner-mention.mjs');
+const { POSITION_NAMES, positionOf } = require('../shared/positions.mjs');
 
-const MOST = 50, MAX_TEXT = 4000, WRITTEN_MS = 24 * 3600 * 1000, MAX_SEEN = 512, MAX_MESSAGE = 262_144;
+const MOST = 50, MAX_TEXT = 4000, WRITTEN_MS = 24 * 3600 * 1000, MAX_SEEN = 512, MAX_MESSAGE = 262_144, MOST_OPTIONS = 6, MAX_OPTION = 300;
 const SPEAKER_FIELDS = ['kind', 'role', 'seatId', 'seatName', 'agent', 'model', 'runId'];
 
-const ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/, CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
-// A ??word?? as the reading view marks it (src/features/reading/markdown-marks.ts): the pair hugs its words, on one line and outside code.
-const OPEN_MARK = /(?<![\w?\\])\?\?(?![\s?]).{1,400}?(?<![\s?])\?\?(?![\w?])/;
+const ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
+// Inline Markdown that shows as words alone: code, a link, bold and the reading view's marks (src/features/reading/markdown-marks.ts).
+const INLINE = /(`+)(?!`)(.+?)(?<!`)\1(?!`)|\[([^\]]+)\]\([^()\s]+\)|(?<![\w*])(\*\*|==|!!|\+\+|\?\?)(?=\S)(.+?)(?<=\S)\4(?!\w)/g;
+const plainOf = text => text.replace(INLINE, (_all, _tick, code, link, _mark, marked) => code ?? plainOf(link ?? marked));
 const indentOf = line => /^\s*/.exec(line)[0].length;
 const cut = (text, most) => text.length > most ? text.slice(0, most).replace(/[\ud800-\udbff]$/, '') : text;
 
@@ -26,44 +29,49 @@ function kindsOf(lines) {
   });
 }
 
-// Where the list that begins at a line ends; with `own`, the indentation of one item, where that item does.
-function listEnd(lines, kinds, from, own = -1) {
+// Where the list that begins at a line ends.
+function listEnd(lines, kinds, from) {
   let end = from + 1;
   for (let at = end; at < lines.length; at++) {
     if (kinds[at] === 'blank') continue;
-    const item = kinds[at] === 'item', runsOn = kinds[at] === 'text' && at === end;
-    if (kinds[at] === 'call' || !item && !runsOn && !/^\s/.test(lines[at]) || item && indentOf(lines[at]) <= own) break;
+    const runsOn = kinds[at] === 'text' && at === end;
+    if (kinds[at] === 'call' || kinds[at] !== 'item' && !runsOn && !/^\s/.test(lines[at])) break;
     end = at + 1;
   }
   return end;
 }
 
-// The questions of a message, in order: each paragraph that calls the owner (calls) or holds an open mark, with the list right under it. An item of a list
-// whose paragraph asks nothing is a paragraph of its own. An @ word alone calls for the paragraph after it.
+// The items of a list, each as its lines: what is indented to the words of an item belongs to it.
+function itemsOf(lines, kinds) {
+  const items = [];
+  let width = 0;
+  lines.forEach((line, at) => {
+    if (kinds[at] !== 'item' || items.length && indentOf(line) >= width) { items.at(-1).push(line); return; }
+    items.push([line]);
+    [{ length: width }] = ITEM.exec(line);
+  });
+  return items;
+}
+const optionOf = lines => cut(plainOf(lines.map(line => line.replace(ITEM, '').trim()).filter(Boolean).join(' ')), MAX_OPTION);
+
+// The questions of a message, in order: each paragraph that calls the owner, and as its options the items of the list right under it. Items past the most
+// options stay in the text, and so does a list under no words at all. An @ word alone calls for the paragraph after it.
 function ownerQuestions(text) {
-  if (typeof text !== 'string' || !/@|\?\?/.test(text)) return [];
+  if (typeof text !== 'string' || !text.includes('@')) return [];
   const lines = text.split(/\r?\n/), kinds = kindsOf(lines), found = [];
-  const isOpen = (from, to) => lines.slice(from, to).some((line, i) => kinds[from + i] !== 'code' && OPEN_MARK.test(line.replace(CODE_SPAN, '·')));
   const paragraphEnd = at => { while (['text', 'deep'].includes(kinds[at])) at++; return at; };
   const afterBlank = at => { while (kinds[at] === 'blank') at++; return at; };
-  const add = (said, calls) => { const words = cut(said.join('\n').trim(), MAX_TEXT); if (words) found.push({ text: words, calls }); };
-  for (let at = 0; at < lines.length;) {
-    const from = at, kind = kinds[at];
-    if (kind === 'item') {
-      at = listEnd(lines, kinds, from, indentOf(lines[from]));
-      const [mark] = ITEM.exec(lines[from]);
-      if (isOpen(from, at)) add([lines[from].slice(mark.length), ...lines.slice(from + 1, at).map(line => line.slice(Math.min(indentOf(line), mark.length)))], false);
-      continue;
-    }
-    at++;
-    if (!['call', 'text', 'heading'].includes(kind)) continue;
-    const calls = kind === 'call', first = calls ? lines[from].replace(OWNER_LINE, '').replace(/^[\s:：,，、]+/, '') : lines[from];
-    if (kind !== 'heading') at = paragraphEnd(at);
-    if (!calls && !isOpen(from, at)) continue;
-    if (!first && at === from + 1) at = paragraphEnd(afterBlank(at));
-    const next = afterBlank(at);
-    if (kinds[next] === 'item') at = listEnd(lines, kinds, next);
-    add([first, ...lines.slice(from + 1, at)], calls);
+  for (let from = 0; from < lines.length; from++) {
+    if (kinds[from] !== 'call') continue;
+    const first = lines[from].replace(OWNER_LINE, '').replace(/^[\s:：,，、]+/, '');
+    let end = paragraphEnd(from + 1);
+    if (!first && end === from + 1) end = paragraphEnd(afterBlank(end));
+    const asked = [first, ...lines.slice(from + 1, end)].join('\n').trim(), list = afterBlank(end);
+    const listed = kinds[list] === 'item' ? listEnd(lines, kinds, list) : list;
+    const items = kinds[list] === 'item' ? itemsOf(lines.slice(list, listed), kinds.slice(list, listed)) : [];
+    const options = asked ? items.splice(0, MOST_OPTIONS).map(optionOf).filter(Boolean) : [];
+    const words = cut([asked, ...items.flat()].join('\n').trim(), MAX_TEXT);
+    if (words) found.push({ text: words, options });
   }
   return found;
 }
@@ -79,6 +87,9 @@ function recordSeen(seen, terminalId, key) {
 
 // Who said it, with nothing a record does not know.
 const speakerOf = speaker => Object.fromEntries(SPEAKER_FIELDS.filter(field => typeof speaker?.[field] === 'string').map(field => [field, speaker[field]]));
+
+// The key of what a member handed back (room-entries.cjs).
+const isHandback = messageId => messageId.startsWith('role:handback:');
 
 // The rows [terminalId, items] of a record; null while the disk does not give it. What is damaged in it is left out alone.
 function readRows(file, report) {
@@ -131,11 +142,14 @@ function keepRecord({ file, closing, report, take, rows, publish, later = retryL
 }
 
 // An entry as the record has it; null for what is none. answerId: the message that answers it, from before that goes out until it is refused.
+// One without options is of an earlier version, which also listed what a ??mark?? held (no calls) and what members handed back to the lead.
 function recorded(entry) {
-  const { id, messageId, at, text, calls, speaker, writtenAt, answerId } = entry ?? {};
+  const { id, messageId, at, text, options, calls, speaker, writtenAt, answerId } = entry ?? {};
   if (![id, messageId, text].every(word => typeof word === 'string' && word) || !Number.isFinite(at)) return null;
-  return { id, messageId, at, text: cut(text, MAX_TEXT), calls: calls === true, ...(speaker && { speaker: speakerOf(speaker) }),
-    ...(Number.isFinite(writtenAt) && { writtenAt }), ...(typeof answerId === 'string' && { answerId }) };
+  if (options === undefined && (calls !== true || isHandback(messageId))) return null;
+  const known = Array.isArray(options) ? options.filter(option => typeof option === 'string' && option) : [];
+  return { id, messageId, at, text: cut(text, MAX_TEXT), options: known.slice(0, MOST_OPTIONS).map(option => cut(option, MAX_OPTION)),
+    ...(speaker && { speaker: speakerOf(speaker) }), ...(Number.isFinite(writtenAt) && { writtenAt }), ...(typeof answerId === 'string' && { answerId }) };
 }
 
 function createOwnerQuestionList(publish, now) {
@@ -197,19 +211,19 @@ function createOwnerQuestionList(publish, now) {
     write: (terminalId, stays) => change(terminalId, item => stays(item) || item.writtenAt !== undefined ? item : { ...item, writtenAt: now() }),
     drop: terminalId => change(terminalId, () => null),
     forget: terminalId => heard.delete(terminalId),
-    // What still calls the owner there, unanswered, of the lead or of its members (ofRole): the first such question of the newest message.
+    // What still waits there, unanswered, of the lead or of its members (ofRole): the first such question of the newest message.
     openCall(terminalId, ofRole) {
-      const open = (panes.get(terminalId) ?? []).filter(item => item.calls && item.writtenAt === undefined && (item.speaker?.role === 'role') === ofRole);
+      const open = (panes.get(terminalId) ?? []).filter(item => item.writtenAt === undefined && (item.speaker?.role === 'role') === ofRole);
       const first = open.find(item => item.messageId === open.at(-1).messageId);
       return first && { ...first, fresh: fresh.has(first.messageId) };
     },
-    // Takes one entry out; its message calls the owner no more once no other entry of it does (lastCall).
+    // Takes one entry out; its message calls the owner no more once it has no other entry (lastCall).
     remove(id) {
       const entry = find(id);
       if (!entry) return null;
       changeOne(entry, () => null);
-      const { terminalId, messageId, calls } = entry;
-      return { terminalId, messageId, lastCall: calls && !panes.get(terminalId)?.some(item => item.calls && item.messageId === messageId) };
+      const { terminalId, messageId } = entry;
+      return { terminalId, messageId, lastCall: !panes.get(terminalId)?.some(item => item.messageId === messageId) };
     },
     // The id its answer goes by, on the disk before the answer goes out: one that may have arrived is sent again under the same id, which is never taken twice.
     beginAnswer(entry) {
@@ -221,10 +235,10 @@ function createOwnerQuestionList(publish, now) {
     refuseAnswer: entry => changeOne(entry, ({ answerId: _refused, ...item }) => item),
     answerOf: messageId => answers.get(messageId),
     wasAnswered: id => [...answers.values()].some(answer => answer.done && answer.id === id),
-    // The entries of these projects as the window gets them, the newest first.
+    // The entries of these projects as the window gets them (Workspace.ownerQuestions), the newest first.
     of: projects => projects.flatMap(({ id: projectId, terminals = [] }) => [projectId, ...terminals.map(({ id }) => id)].flatMap(terminalId =>
-      (panes.get(terminalId) ?? []).filter(stands).map(({ id, at, text, messageId, speaker, writtenAt }) =>
-        ({ id, projectId, terminalId, at, text, messageId, ...(speaker && { speaker }), written: writtenAt !== undefined })))).sort((a, b) => b.at - a.at),
+      (panes.get(terminalId) ?? []).filter(stands).map(({ id, at, text, options, messageId, speaker, writtenAt }) =>
+        ({ id, projectId, terminalId, at, text, options, messageId, ...(speaker && { speaker }), written: writtenAt !== undefined })))).sort((a, b) => b.at - a.at),
   };
 }
 
@@ -237,18 +251,19 @@ function underQuote(question, who, words) {
 }
 
 const TAKEN = new Set(['queued', 'delivered', 'consumed', 'waiting', 'started', 'resumed']);
-const NO_LEAD = '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。', UNSURE = '上次投递中断，无法确认是否送达。', GONE = '这条提问已经不在了。';
+const UNSURE = '上次投递中断，无法确认是否送达。', GONE = '这条提问已经不在了。';
 // The codes a refusal comes with most, in words; another code says nothing to the owner.
-const REASONS = { session_closed: NO_LEAD, switch_in_progress: '会话正在切换，请稍后重试。', interrupted: '本轮已停止，这条消息没有发出。需要的话，请再发一次。' };
-const inWords = reason => REASONS[reason] ?? (reason && !/^[a-z][\w.-]*$/i.test(reason) ? reason : '没有说明原因，请再发一次。');
+const REASONS = { switch_in_progress: '会话正在切换，请稍后重试。', interrupted: '本轮已停止，这条消息没有发出。需要的话，请再发一次。' };
+const inWords = (reason, project, terminalId) => reason === 'session_closed' ? noLead(project, terminalId) : REASONS[reason]
+  ?? (reason && !/^[a-z][\w.-]*$/i.test(reason) ? reason : '没有说明原因，请再发一次。');
 
 // The owner's answers from the list, sent as the message box sends: to the member that asked, or to the lead.
 function createOwnerAnswers(host, decisions) {
   const { questions } = decisions, sending = new Map();
 
-  function toLead(terminalId, clientMessageId, text) {
+  function toLead(project, terminalId, clientMessageId, text) {
     const s = host.sessions.get(terminalId);
-    if (!s?.nativeStructured || s.status === 'exited' || !s.nativeRuntimeSessionId || !host.nativeSessions) throw new Error(NO_LEAD);
+    if (!s?.nativeStructured || s.status === 'exited' || !s.nativeRuntimeSessionId || !host.nativeSessions) throw new Error(noLead(project, terminalId));
     return host.nativeSessions.send(terminalId, s.nativeRuntimeSessionId, { clientMessageId, text }, 'owner');
   }
   async function toMember(projectId, terminalId, target, messageId, text) {
@@ -257,21 +272,22 @@ function createOwnerAnswers(host, decisions) {
     catch (error) { if (error.message === '留言编号重复。') return { status: 'unknown' }; throw error; }
   }
   async function send(entry, words) {
-    const { id, terminalId, speaker } = entry, { id: projectId } = host.findProject(terminalId), isMember = speaker?.role === 'role';
+    const { id, terminalId, speaker } = entry, project = host.findProject(terminalId), { id: projectId } = project, isMember = speaker?.role === 'role';
     const target = isMember ? await host.roomHost.answerTarget(projectId, terminalId, speaker) : null;
-    const text = underQuote(entry.text, host.t(speaker?.seatName || (isMember ? '角色' : '总指挥')), words);
+    const asker = speaker?.seatName || (isMember ? '角色' : POSITION_NAMES[positionOf(project, terminalId)] ?? '总指挥');
+    const text = underQuote(entry.text, host.t(asker), words);
     if (text.length > MAX_MESSAGE || text.includes('\0')) throw new Error('无效的文字。');
     // It may have been settled, or its conversation left, meanwhile.
     const asked = questions.find(id);
     if (!asked) throw new Error(GONE);
     const messageId = questions.beginAnswer(asked);
     let receipt;
-    try { receipt = await (target ? toMember(projectId, terminalId, target, messageId, text) : toLead(terminalId, messageId, text)); }
-    catch (error) { throw new Error(inWords(error.message), { cause: error }); }
+    try { receipt = await (target ? toMember(projectId, terminalId, target, messageId, text) : toLead(project, terminalId, messageId, text)); }
+    catch (error) { throw new Error(inWords(error.message, project, terminalId), { cause: error }); }
     if (TAKEN.has(receipt?.status)) { decisions.answered(messageId); return null; }
     if (receipt?.status === 'unknown') throw new Error(UNSURE);
     questions.refuseAnswer(asked);
-    throw new Error(inWords(receipt?.reason));
+    throw new Error(inWords(receipt?.reason, project, terminalId));
   }
 
   return {
@@ -291,4 +307,4 @@ function createOwnerAnswers(host, decisions) {
   };
 }
 
-module.exports = { ownerQuestions, createOwnerQuestionList, createOwnerAnswers, keepRecord, recordSeen, speakerOf };
+module.exports = { ownerQuestions, createOwnerQuestionList, createOwnerAnswers, isHandback, keepRecord, recordSeen, speakerOf };

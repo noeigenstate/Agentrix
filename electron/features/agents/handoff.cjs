@@ -262,9 +262,11 @@ function hasSkills(folder) {
 // takeover: { fromAgent, fromModel } when the session takes over from a lead on another CLI; its handoff is the switch's.
 // A local folder without a usable skill gets no skills sentence, so a small project is not led to write one; an SSH note
 // (dispatchHelper REMOTE_DISPATCH) cannot see the server's folder and keeps it.
-function startupNote(readingNote, file, skills, launch = null, dispatchHelper = null, takeover = null) {
+// position: of a split lead (shared/positions.mjs), by default the launch's. The owner reads no reply of the manager, so it is told nothing of them.
+function startupNote(readingNote, file, skills, launch = null, dispatchHelper = null, takeover = null, position = launch?.position) {
   // The homework card shows these three parts first (src/features/home/delivery.ts); it reads the labels in either language, and which one to write in is the agent's choice.
-  let note = readingNote + ' When you finish a task, end your reply with a delivery summary: a line 【交付】 or Delivery, '
+  let note = position === 'manager' ? 'Your replies here are working notes: the Researcher tells the owner.'
+    : readingNote + ' When you finish a task, end your reply with a delivery summary: a line 【交付】 or Delivery, '
     + 'then three lines, for a fix 问题：/Problem: 原因：/Cause: 结果：/Result: (and how verified), '
     + 'for an optimization 优化：/Optimization: 解决：/Solves: 对比：/Before and after: (measured numbers). '
     + 'One or two plain sentences each, with these labels exactly, either set.';

@@ -17,7 +17,7 @@ const noop = () => {}, project = { id: 'p', name: 'Work', kind: 'local', path: '
 const MEMBER = { kind: 'agent', role: 'role', seatId: 'qa', seatName: 'QA', runId: 'run' };
 
 // take: what the CLI says to a message; files: where the questions are kept.
-async function startApp(t, { take = () => ({ status: 'consumed' }), files, roomHost = {}, lead = true } = {}) {
+async function startApp(t, { positions, take = () => ({ status: 'consumed' }), files, roomHost = {}, lead = true } = {}) {
   const sessions = new Map(), handlers = {}, sent = [], app = { sent, sessions, quitting: false, handed: Promise.withResolvers() };
   let stream, observer;
   const cli = { facts: () => [], usage: { summary: () => ({}) }, create(spec, emit) {
@@ -26,7 +26,7 @@ async function startApp(t, { take = () => ({ status: 'consumed' }), files, roomH
     return { start: open, resume: open, close: async () => {}, status: () => ({ state: 'idle', reason: null, requests: [] }), snapshot: () => ({ ...stream.snapshot(), state: 'idle', requests: [] }),
       async send(message) { sent.push(message); app.handed.resolve(); return { clientMessageId: message.clientMessageId, ...await take(message, sent.length) }; } };
   } };
-  const decisions = ownerDecisionsOf(sessions), store = { projects: [project], settings: {}, findTerminal: () => ({ project, record: project }), setRestore: noop };
+  const decisions = ownerDecisionsOf(sessions), store = { projects: [project], settings: {}, findTerminal: () => ({ project: { ...project, positions }, record: project }), setRestore: noop };
   if (files) decisions.keepIn({ ...files, has: () => true, closing: () => app.quitting, report: assert.fail });
   const nativeSpec = () => ({ owner: 'gui', projectId: 'p', terminalId: 'p', agent: 'claude', cwd: '/repo', kind: 'local' });
   const options = createNativeHost({ sessions, store, nativeSpec, adapterOf, path, send: noop, scheduleState: noop, broadcast: noop, report: error => { throw error; }, structuredEvent: noop,
@@ -36,7 +36,7 @@ async function startApp(t, { take = () => ({ status: 'consumed' }), files, roomH
     const { runtimeSessionId } = await router.start('p', { agent: 'claude' });
     sessions.set('p', { terminalId: 'p', nativeStructured: true, status: 'agent', nativeRuntimeSessionId: runtimeSessionId });
   }
-  const wiring = { sessions, store, nativeSessions: router, findProject: () => project, t: text => text, report: assert.fail, window: null,
+  const wiring = { sessions, store, nativeSessions: router, findProject: () => ({ ...project, positions }), t: text => text, report: assert.fail, window: null,
     createIpcAdapter: () => ({ listen: noop, handle(name, fn) { handlers[name] = async (...args) => {
       try { return { ok: true, value: await fn(...args) }; } catch (error) { return { ok: false, error: error.message }; }
     }; } }), roomHost: Object.assign(roomHost, { setOwnerDecisionObserver: next => { observer = next; roomHost.observer = next; } }) };
@@ -54,16 +54,23 @@ const TAKEN = { ok: true, value: null };
 
 test('a lead\'s live message is listed; an answer goes to it under the question and settles that question and its mark alone', async t => {
   const app = await startApp(t);
-  app.say('Is ??this?? fine?', 'open'); app.say('@主人 Dropped?', 'gone', { discarded: true });
+  app.say('Is ??this?? fine?', 'mark'); app.say('@主人 Fine?', 'open'); app.say('@主人 Dropped?', 'gone', { discarded: true });
   app.say('@主人 Which colour?\n- red\n- blue', 'lead'); app.member('@Owner Which name?');
-  assert.deepEqual(app.list().sort(), ['Is ??this?? fine?', 'Which colour?\n- red\n- blue', 'Which name?']);
-  assert.deepEqual(await app.answer('Which colour?\n- red\n- blue'), TAKEN);
+  assert.deepEqual(app.list().sort(), ['Fine?', 'Which colour?', 'Which name?']);
+  assert.deepEqual(await app.answer('Which colour?'), TAKEN);
   assert.equal(app.sent.length, 1);
-  assert.equal(app.sent[0].text, '> **总指挥**：\n> Which colour?\n> - red\n> - blue\n\nBlue');
-  assert.deepEqual(app.list().sort(), ['Is ??this?? fine?', 'Which name?']);
+  assert.equal(app.sent[0].text, '> **总指挥**：\n> Which colour?\n\nBlue');
+  assert.deepEqual(app.list().sort(), ['Fine?', 'Which name?']);
   assert.equal(app.decisions.get('p').id, 'role:handback:run', 'the member\'s mark stays');
   await app.write('by hand');
-  assert.deepEqual([app.list().sort(), app.decisions.get('p')], [['(Is ??this?? fine?)', '(Which name?)'], null], 'a message by hand is a word on all of them');
+  assert.deepEqual([app.list().sort(), app.decisions.get('p')], [['(Fine?)', '(Which name?)'], null], 'a message by hand is a word on all of them');
+});
+
+test('with two positions the quote over an answer names the Researcher, who asked', async t => {
+  const app = await startApp(t, { positions: { researcher: 'p', manager: 'm' } });
+  app.say('@主人 Which colour?', 'lead');
+  assert.deepEqual(await app.answer('Which colour?'), TAKEN);
+  assert.equal(app.sent[0].text, '> **研究员**：\n> Which colour?\n\nBlue');
 });
 
 test('a second click never sends twice, while the first is on its way or after it was taken', async t => {
@@ -91,12 +98,12 @@ test('a refused answer keeps the question with the reason in words, and the next
 
 test('empty words, an unknown question and a lead that does not run are refused; settling needs no message', async t => {
   const app = await startApp(t, { lead: false });
-  app.member('@主人 One?'); app.decisions.questions.hear('p', { key: 'l', at: 2, text: '??Two??' });
+  app.member('@主人 One?'); app.decisions.questions.hear('p', { key: 'l', at: 2, text: '@主人 Two?' });
   assert.equal((await app.answer('One?', '  ')).error, '消息是空的。请输入文字或附上图片再发送。');
   assert.equal((await app.answer('nothing')).error, '这条提问已经不在了。');
-  assert.equal((await app.answer('??Two??')).error, '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。');
+  assert.equal((await app.answer('Two?')).error, '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。');
   const [, { id }] = app.decisions.questions.of([project]);
-  assert.deepEqual([await app.settle(id), await app.settle(id), app.list(), app.decisions.get('p')], [TAKEN, TAKEN, ['??Two??'], null]);
+  assert.deepEqual([await app.settle(id), await app.settle(id), app.list(), app.decisions.get('p')], [TAKEN, TAKEN, ['Two?'], null]);
   assert.equal((await app.answer(id)).error, '这条提问已经不在了。', 'a settled one is not answered');
 });
 
@@ -133,17 +140,19 @@ test('an answer on its way as the app crashed settles its question alone once th
   assert.deepEqual([next.list(), await next.answer(id), next.sent.length], [['Two?'], TAKEN, 1]);
 });
 
-test('the room says a member\'s whole handback once, names whom an answer goes to, and by which message the owner wrote', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-room-')), heard = [], cleared = [], calls = new Map(), roles = [['lead', '总指挥'], ['qa', 'QA']].map(([id, name]) => ({ id, name, enabled: true }));
-  const session = { terminalId: 'p', agent: 'claude', calls: { calls } }, team = { conductor: true, lead: 'lead', roles, effective: { qa: { model: 'sonnet' } } }, text = '@主人 A?\n- x\n- y\n\n??B??';
-  const host = createRoomHost({ history: { context: () => ({ project, session, cwd: root, terminalId: 'p', segmentId: 's', segmentIds: ['s'], lead: { kind: 'agent', role: 'lead', agent: 'claude' } }) },
+test('the room says a member\'s whole handback to the owner once and none to the lead, names whom an answer goes to, and by which message the owner wrote', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-owner-room-')), heard = [], marked = [], cleared = [], calls = new Map(), roles = [['lead', '总指挥'], ['qa', 'QA']].map(([id, name]) => ({ id, name, enabled: true }));
+  const session = { terminalId: 'p', agent: 'claude', calls: { calls } }, ssh = { ...project, kind: 'ssh' }, team = { conductor: true, lead: 'lead', roles, effective: { qa: { model: 'sonnet' } } }, text = '@主人 A?\n- x\n- y';
+  const host = createRoomHost({ history: { context: () => ({ project: ssh, session, cwd: root, terminalId: 'p', segmentId: 's', segmentIds: ['s'], lead: { kind: 'agent', role: 'lead', agent: 'claude' } }) },
     memory: { openProjectMemory: async (_project, op) => op === 'write' ? { available: true, accepted: true } : { available: true, entries: [], runs: [], rows: [], ...(op === 'room-handback' && { run: { answer_text: text } }) } },
     routing: () => ({ seatsInfo: () => team }), send: noop, report: assert.ifError, intervene: async () => ({ status: 'delivered' }) });
   t.after(async () => { await host.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
-  host.setOwnerDecisionObserver({ observe: noop, hear: (id, said) => heard.push([id, said.key, said.text, said.speaker.runId]), clear: (...args) => cleared.push(args) });
+  host.setOwnerDecisionObserver({ observe: (_project, id, said) => marked.push([id, said.key]), hear: (id, said) => heard.push([id, said.key, said.text, said.speaker.runId]), clear: (...args) => cleared.push(args) });
   const run = (key, more) => { const call = { key, dispatch: true, seat: 'qa', sourceAgent: 'claude', cwd: root, title: key, startedAt: 1, ...more }; calls.set(key, call); return call; };
-  for (let i = 0; i < 2; i++) await host.observe(project, session, run('done', { done: true, finishedAt: 5 }), { type: 'dispatch-end', id: 'done' });
+  await host.observe(ssh, session, run('lead', { done: true, finishedAt: 4 }), { type: 'dispatch-end', id: 'lead' });
+  for (let i = 0; i < 2; i++) await host.observe(ssh, session, run('done', { done: true, finishedAt: 5, toOwner: true }), { type: 'dispatch-end', id: 'done' });
   assert.deepEqual(heard, [['p', 'role:handback:done', text, 'done']]);
+  assert.deepEqual(marked, [['p', 'role:handback:done']]);
   const target = speaker => host.answerTarget('p', 'p', speaker);
   assert.deepEqual(await target({ seatId: 'qa', runId: 'done' }), { seat: 'qa' });
   assert.deepEqual([await target({ seatId: 'lead' }), await target({ seatId: 'gone' }), await target({})], [null, null, null]);

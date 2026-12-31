@@ -202,7 +202,7 @@ function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem 
 function upsert(draft: NativeModel, event: AgentEvent, payload: Payload) {
   const base = touch(draft, event, text(payload.kind) ?? 'other');
   if (!base) return;
-  const content = object(payload.content), dropped = content.discarded === true, deltas = { ...base.deltas };
+  const content = payload.letter ? { ...object(payload.content), letter: payload.letter } : object(payload.content), dropped = content.discarded === true, deltas = { ...base.deltas };
   // A stream a newer message replaced is dropped whole, with the pieces already heard; a snapshot that gives its own words replaces them.
   for (const channel of CHANNELS) if (dropped || givenWords[channel](content)) deltas[channel] = '';
   // The time the record itself gives (a replayed item's own) is the item's; an item first heard as a delta had only the time it was heard.

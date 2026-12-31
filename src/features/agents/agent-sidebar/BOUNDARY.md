@@ -1,6 +1,7 @@
 # Boundary: Agent sidebar
 
 Composes the Agent tab. In conductor mode it is the team's member directory: the Orchestrator and every enabled member on top, and 团队与模型 at the bottom.
+Where the lead is two positions the tab is 任务, the manager and its tasks (`src/features/manager-work`), counted by the tasks still open; the member window stays this module's.
 A run held until the computer has room for it (`waitingFor`) says so in words where its start was said, in a neutral grey with no clock and with 停止: it is neither at work nor the owner's to settle.
 A single model keeps the detailed Orchestrator block and its sub-agents by model. The composer's @ is asked for through the `agentrix:room-mention` window event `{ projectId, action: 'toggle' | 'add' | 'clear', seat? }`; the reading view listens.
 A member's window (what it is doing now, step by step) is asked for through the `agentrix:member-window` window event `{ projectId, seat, runId?, last?, trigger? }` (`last`: the member's last task, by its call), sent by the directory and the conversation; AgentSidebar listens and mounts it beside the tab, so it opens while the bar is folded or shows the files.
@@ -21,18 +22,19 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `TeamDirectory` (`src/features/agents/TeamDirectory.tsx`) — the conductor-mode directory, which AgentSidebar loads on first use.
 - `directoryMembers` (`src/features/agents/team-directory.ts`) — the members, their state and their order; the file also exports `roomMention`, the @ event.
 - `openMemberWindow` (`src/features/agents/member-window.ts`) — asks for a member's window (`{ projectId, seat, runId?, last?, trigger? }`); the file also exports the phase words (`PHASE_WORDS`) the conversation's live line uses.
+- `useStuckDialog` (`src/features/agents/StuckDialog.tsx`) — the stuck dialog of a list of members, for the directory, and for the right column and the manager's tasks of two positions; it stays with the run it was opened for.
 
 ## May import
 - `src/features/agents/AgentCalls.tsx`
 - `src/features/agents/MainModel.tsx`
 - `src/features/agents/subagent-splits.ts`
-- `src/features/agents/routing-seats.ts` (a call's role and a seat's model family)
-- `src/features/agents/routing-store.ts` (shared project and terminal routing subscription)
+- `src/features/agents/routing-seats.ts` (a call's role and a seat's model family) and `src/features/agents/routing-store.ts` (shared project and terminal routing subscription)
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/action-text.ts`
 - `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)
 - `src/features/reading/feed-parts.ts` (Markdown: a finished run's report is laid out as a reply is)
-- `src/features/terminal/active-terminal.ts`
+- `src/features/terminal/active-terminal.ts` (which conversation shows), `src/features/manager-work/ManagerWork.tsx` and `src/features/manager-work/work-list.ts` (the tab of a lead that is two positions)
+- `electron/shared/positions.mjs` (the two positions and their panes)
 - `src/features/terminal/terminal-visibility.ts`
 - `src/shared/**`
 

@@ -62,7 +62,10 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .titlebar-space { flex: 1; min-width: 24px; anchor-name: --titlebar-space; }
 .titlebar-tools { display: flex; align-items: center; gap: 6px; margin-right: 8px; -webkit-app-region: no-drag; }
 .titlebar-tools input { -webkit-app-region: no-drag; }
-@media (max-width: 1000px) { .titlebar-tools .activity-toggle { display: none; } }
+@media (max-width: 1000px) { .titlebar-tools .activity-toggle:not(.is-team) { display: none; } }
+/* The button of a team column that opens at every width; its dot: a change not saved in the folded column (App.tsx). */
+.activity-toggle.is-team { position: relative; }
+.activity-unsaved { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-1); }
 /* The way to the questions that wait for the owner: quiet without any, with their number in the primary fill otherwise. */
 .questions-toggle { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
   background: none; color: var(--text-2); font: var(--fw-regular) var(--fs-ui) var(--font-ui); white-space: nowrap; }

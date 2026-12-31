@@ -5,11 +5,15 @@
 ## 用法
 
 ```sh
-node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
+node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
   [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]
 ```
 
 - `team`：模板里打开指挥家模式；`solo`：关闭。建项目之前定好，之后不再切换。
+- `two-lead`：指挥家模式打开，发题之前用应用自己的 `window.agentrix.leadPositions.split` 把总指挥分成研究员和工程经理，等两边的对话都开好，再把题目作为主人的消息发给研究员。两个岗位都用总指挥的模型、强度和快速档。
+  - 软件没有两个岗位、拆分被拒绝、某一边 120 秒内没开好，都写明原因报错退出。试运行也会拆分，所以会启动两个 CLI，但不发消息。团队模式的总指挥要到发题时才启动 CLI，所以团队的用时含一次 CLI 启动，两个岗位的不含。
+  - 做完：两边都空闲、没有成员在运行、没有信在等、每个任务的最后一封信是工程经理的报告，并且研究员在那之后对主人说了话；同样要再安静 60 秒。两边都停下 60 秒了却没走到这一步（没交出任务、停在等答复、没有转达），记为 `error` 并写明停在哪里。
+- `--probe`：用于 `team` 和 `two-lead`，工作进行中依次问三个固定的小问题（`package.json` 里的 `name`、`scripts.test`、`version`，任务都不改它们），两个岗位时问研究员，团队时问总指挥。一轮工作进行了 5 秒才问，上一问答完 15 秒后再问下一个，活先做完就不问了。要求以“答一：”这样的字开头，所以认得出哪条是回答。运行名为 `team-probe`、`two-lead-probe`，不和没有提问的数字混在一起。
 - 总指挥：两种方式都用真实配置的团队模板里现在的总指挥模型、强度和快速档（`routing-settings.json` 的 `routing.template.roles.orchestrator`；没写模型时用 `seatDefaultModels.orchestrator`），每次运行开始时读一次，记在 `results.json` 的 `lead`；启动后核对应用算出的与它一致，不一致就报错退出。某个项目自己的 `.agentrix/routing.json` 不影响对比。整批跑完之前别改这份模板，否则前后的运行不是同一个总指挥（汇总会写出“两边不完全相同”）。
 - `--same-model`：只用于 `team`。把团队里除总指挥外的**所有席位**（开发、产品、架构、设计、审查、测试、运维、研究等）改成和总指挥相同的模型、推理档位、快速档和 ultracode，CLI 由模型决定，所以也和总指挥相同。用来把“框架本身的开销”和“各席位选了哪个模型”分开量。
   - 模板里写了的席位全部改（只改这四项，`enabled`、名称等其它字段照旧）；`developer` 即使模板没写也加上，其余没写的不加；应用若启用了模板没写的席位，启动后的核对会把它查出来并报错。
@@ -39,13 +43,14 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--o
 ### 批量运行、汇总和对比
 
 ```sh
-node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|vendors] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|two-lead|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|leads|vendors] [--probe] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
   [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--dry-run]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 ```
 
 - 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。`--mode team-same` 每次运行 `node bench/run.cjs <题号> team --same-model`；`both` 仍是单兵和普通团队。`--mode multi-claude|multi-codex|multi-agy` 每次运行 `node bench/run.cjs <题号> solo --own-agents [--solo-agent codex|agy]`；`vendors` 一次跑这三家，同一题三家背靠背（奇数轮 Claude、Codex、Antigravity，偶数轮倒过来）。
+- `--mode leads` 让同一题的 `team` 和 `two-lead` 背靠背；加 `--probe` 时跑的是 `team-probe` 和 `two-lead-probe`。`summary.md` 里有这两种运行时，多一节“两个岗位和主人的等待”。
 - 汇总和对比把 `multi-claude`、`multi-codex`、`multi-agy` 各当成一种并列的独立模式，各算中位数。
 - 汇总和对比把 `team-same` 当成和单兵、团队并列的第三种模式（表里写“团队（开发席位同总指挥模型）”，排在团队之后），单独算中位数，不和普通团队的数字混在一起。
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
@@ -61,7 +66,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 1. 建两个同名目录：做题目录 `<系统临时目录>/agentrix-bench/<运行编号>/` 和结果目录 `<本仓库>/.test-output/bench/<运行编号>/`（见下文“目录与答案隔离”）。把 `starter/` 复制到做题目录的 `project/`，`git init` 并提交初始状态（这个提交是之后比较改动的基准）。
 2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Kapelo；带 `--app` 时不构建，直接启动那个程序。
 3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是这次运行要的那个。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
-4. 在总指挥的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后不再发任何消息。
+4. 在总指挥（`two-lead` 时是研究员）的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后除了 `--probe` 的三个问题不再发任何消息。
 5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起超过时限仍未完成记为 `timeout`（时限为题目 `grade.json` 的 `runTimeoutSec`，没写时 60 分钟），这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
 6. 像主人那样退出应用（见下文“资源记录”），在主进程消失后约 1、5、30 秒各查一次残留，再按进程号清掉残留；然后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。多任务题（`11`、`12`）的 `npm test` 和评分命令各是一个小脚本，依次进每个子目录跑该部分自己的测试，再打印一行合计，所以 `npmTest` 和 `grade` 的条数是各部分之和；有一个部分读不到条数时不打印合计，条数记为未知。
 7. 把 `project/` 移进结果目录（`<结果目录>/project/`，见下文“目录与答案隔离”），`profile/` 留在做题目录。出错或超时也照样移。
@@ -118,7 +123,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `npm-test-output.txt` | 做题方项目里 `npm test` 的完整输出 |
 | `grade-output.txt` | 评分命令的完整输出 |
 | `driver-lost.json` | 仅当驱动进程被外部结束：应用发现驱动不在的时间和驱动的进程号 |
-| `lead-turns.json` | 记录下来的总指挥每一轮（开始、结束、状态、用量）、写出文字的消息编号、向主人提的问题 |
+| `lead-turns.json` | 记录下来的总指挥每一轮（开始、结束、状态、用量）、写出文字的消息编号、向主人提的问题；另有每条消息的开头和第一个字、最后一个字的时间（`said`）、两个岗位的信（`letters`，不含正文）、中途的提问（`questions`） |
 | `end.png` / `dry-run.png` / `error.png` | 结束时、试运行时、出错时的窗口截图 |
 | `solution-npm-test.txt`、`solution-grade.txt` | 试运行时参考答案的 `npm test` 和评分输出 |
 | `project/` | 评分结束后从做题目录移过来的做题方项目（含 `.git/`，改动可用 `git diff` 查看；试运行时是未改动的 starter） |
@@ -143,8 +148,11 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `lead` | 这次运行要的总指挥：CLI、模型、强度、快速档，默认取自真实配置的团队模板，单兵和团队相同；此字段加入之前的运行没有它，总指挥是 Claude Opus 5.5 |
 | `resources` | `resources.json` 的路径（`file`）、没跟到的进程数（`missed`，正常为 0）、采样进程自己的占用（`sampler`：平均 CPU，单个核心为 100；最高内存 MB）、最后一次检查剩下几个进程（`left`）、清掉和没清掉的（`cleared`）；没采成时只有 `error` |
 | `team` | 应用对这个项目算出的团队：`refreshRouting` 返回的模式、总指挥和各角色的模型、强度、快速档。两种方式配置的角色相同，单兵时总指挥不能调用它们 |
+| `twoLead` | 仅 `two-lead`：两个岗位的窗格（`positions`）、研究员的席位和模型（`researcher`）、从发题到第一封任务信的时间（`handOverMs`）、信件数（`letters`：总数、两个方向、按种类）、每个岗位的轮数（`turns`） |
+| `probes` | 仅 `--probe`：每个问题是否问了（`asked`）、发出时间、到第一个字和最后一个字的时间（`firstWordMs`、`lastWordMs`）、回答、是否答对（`correct`）、`untouched`：提问时正在进行的那一轮正常结束、没有在里面作答、研究员也没有因此给工程经理写信；那一轮没有结束时为 `null` |
 | `runSettings` | 从真实配置复制的四项运行权限设置 |
 | `usage.orchestrator` | 总指挥自己的对话，见下 |
+| `usage.researcher` | 仅 `two-lead`：研究员的对话，字段同上；这时 `usage.orchestrator` 是工程经理 |
 | `usage.seats` | 按座位合计（角色，以及总指挥在自己对话里开的子代理 `orchestrator-subagent`） |
 | `usage.families` | 按模型家族合计：`Claude`、`Gemini`、`GPT`、`其他`，含总指挥 |
 | `usage.runs` | 每一次角色运行和子代理的明细 |

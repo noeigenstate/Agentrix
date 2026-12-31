@@ -7,7 +7,7 @@ import { effortWord, fastTiers, fastWord, isFast } from '../../shared/fast-mode.
 import { aliasTarget, modelLabel, routingModelName } from '../../shared/routing-command.ts';
 import { currentLanguage, t } from '../../shared/i18n';
 import {
-  agentOfModel, allowedEffortsFor, allowsUltracode, defaultEffortFor, getSlot, issuesOf, listReadFailed, modelRow, paletteGroups, refusedEffort, rowFor,
+  agentOfModel, allowedEffortsFor, allowsUltracode, defaultEffortFor, getSlot, issuesOf, listReadFailed, modelRow, paletteGroups, refusedEffort, RESEARCHER, rowFor,
   runningFast, sameSeat, setEffort, setFast, unreadSpeed, withSlot, type SlotId,
 } from './routing-seats';
 import { adapterOf, adapterOfModel, adapters } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -22,6 +22,9 @@ import type { DialogPart, DialogState } from './SeatsDialog';
 // The team dialog's right column: the chosen member with its models and settings, the picked members' shared settings, or the 模型盘. It draws the state
 // SeatsDialog holds and asks for its changes.
 
+// What a member's settings need of that state: the right column of two positions (TeamColumn) holds the same and shows them too.
+type SeatView = Pick<DialogState, 'source' | 'edits'> & { draft: Omit<DialogState['draft'], 'memoryUnsaved'> };
+
 export const roleSeparator = () => currentLanguage() === 'en' ? ', ' : '、';
 const ROLE_NAMES: Record<string, string> = {
   owner: 'Owner', orchestrator: 'Orchestrator', product: 'Product', architect: 'Architect', designer: 'Designer', developer: 'Developer',
@@ -33,6 +36,10 @@ const ROLE_NAMES: Record<string, string> = {
 export const englishName = (id: string) => currentLanguage() === 'zh' ? ROLE_NAMES[id] : undefined;
 // What the role is for: a shipped role's short text, or the first line of the owner's own description, which the role's settings show whole.
 export const roleDuty = (role: TeamRole) => role.source === 'custom' ? role.duty.trim().replace(/\n[^]*/, '') : t(role.detail || role.duty);
+
+// Why the lead cannot leave the team. One of two positions goes with their switch.
+export const leadLocked = (split: boolean) => t(split ? '要合回一个总指挥，关掉「两个岗位」。' : '总指挥必须保留。');
+export const LeadLock = ({ split }: { split: boolean }) => <span className="seats-lead-lock" title={leadLocked(split)}><LockSimple size={14} aria-hidden="true" /></span>;
 
 export function catalogError(code: NonNullable<SeatsInfo['catalogErrors']>[AgentProvider], agent: string) {
   if (code === 'auth_required') return t('请登录 {agent} 以获取模型。', { agent });
@@ -93,7 +100,7 @@ function issueShort(issue: SeatIssue) {
 }
 
 // What a seat says beside its model: why it cannot run right now or what was adjusted.
-export function slotState({ source: { info, catalog, label }, draft: { working, accepted, scope } }: DialogState, slot: SlotId) {
+export function slotState({ source: { info, catalog, label }, draft: { working, accepted, scope } }: Pick<SeatView, 'source' | 'draft'>, slot: SlotId) {
   const seat = getSlot(working, slot);
   if (!seat) return null;
   const judged = sameSeat(seat, getSlot(accepted, slot)) && !!getSlot(info.effective, slot), issues = judged ? issuesOf(info, slot) : [];
@@ -186,17 +193,24 @@ function modelMenuItems(catalog: SeatModel[], selected: string | undefined, pick
   </button>);
 }
 
-export function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
-  selected?: string; pick: (model: string) => void; lead: boolean;
-}) {
-  const { catalog, info, remoteRefusals } = state.source, { modelFolds, setModelFolds } = state.popup;
-  const offered = adapters().filter(({ manifest }) => !lead || canLead(manifest)).map(({ manifest }) => manifest.id);
+// The models offered for a role by provider, and the providers with none to offer, which say why (not signed in, not installed).
+export function offeredModels(source: DialogState['source'], lead: boolean) {
+  const { catalog, info, remoteRefusals } = source, offered = adapters().filter(({ manifest }) => !lead || canLead(manifest)).map(({ manifest }) => manifest.id);
   // A CLI the server cannot run (its check said why) offers no models there; one whose list merely could not be read keeps those known before.
   const groups = paletteGroups(catalog).filter(({ family, lines }) => lines.length > 0 && offered.includes(family)
     && (!remoteRefusals[family] || listReadFailed(info, family)));
-  // A CLI with no model to offer keeps its group, saying why (not signed in, not installed).
-  const unread = offered.filter(family => !groups.some(group => group.family === family) && listNotes(state.source, family).length > 0)
-    .map(family => <div key={family} className="seats-picker-family" role="group" aria-label={agentShortLabel(family)} data-picker-unread={family}>
+  return { groups, unread: offered.filter(family => !groups.some(group => group.family === family)).flatMap(family => {
+    const notes = listNotes(source, family);
+    return notes.length ? [{ family, notes }] : [];
+  }) };
+}
+
+export function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
+  selected?: string; pick: (model: string) => void; lead: boolean;
+}) {
+  const { modelFolds, setModelFolds } = state.popup, { groups, unread: silent } = offeredModels(state.source, lead);
+  // A CLI with no model to offer keeps its group.
+  const unread = silent.map(({ family }) => <div key={family} className="seats-picker-family" role="group" aria-label={agentShortLabel(family)} data-picker-unread={family}>
       <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{agentShortLabel(family)}</span>
       <ListNote state={state} family={family} menu />
     </div>);
@@ -224,7 +238,7 @@ export function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
   }), ...unread];
 }
 
-function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
+export function PickerSettings({ state, role }: { state: SeatView; role: TeamRole }) {
   const { info, catalog, seatName } = state.source, { working } = state.draft;
   const { edit } = state.edits;
   const slot = role.id, seat = getSlot(working, slot);
@@ -235,7 +249,7 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
   const shownEfforts = allowedEffortsFor(seat.model, catalog);
   const unsupportedEffort = refusedEffort(seat, catalog);
   const showFast = support(manifest, 'fast').ok;
-  const showUltracode = allowsUltracode(seat.model, role.kind === 'lead');
+  const showUltracode = allowsUltracode(seat.model, role.kind === 'lead' && slot !== RESEARCHER);
   const ultracodeNote = showUltracode ? t('每个任务都用多代理工作流，消耗更多') : null;
   const notes = model?.fast ? manifest.models.fastNotes : undefined;
   const fastNote = showFast ? !model?.fast ? t(FAST_REASONS[model?.fastReason ?? 'unsupported']) : notes && t(notes.billing) : undefined;
@@ -278,9 +292,9 @@ function FastTiers({ slot, tiers, value, label, note, choose }: {
 
 // The chosen member: who it is, what it may change, every model it could run, then its depth and speed.
 function RoleDetails({ state, role }: DialogPart & { role: TeamRole }) {
-  const { seatName } = state.source, { working, scope, baseline, config } = state.draft, { assign, submitCustom } = state.edits;
+  const { seatName } = state.source, { working, scope, baseline, config, split } = state.draft, { assign, submitCustom } = state.edits;
   const { custom, setCustom, menu, menuKeys, openMenu, detailsBox, detailsKeys, toCurrent } = state.popup;
-  const id = role.id, name = roleName(role), english = englishName(id), mark = slotState(state, id), more = t('{seat}：角色操作', { seat: name });
+  const id = role.id, name = roleName(role), english = split && role.kind === 'lead' ? undefined : englishName(id), mark = slotState(state, id), more = t('{seat}：角色操作', { seat: name });
   // A specialty is a library writer main derives from Developer; Developer itself sits in the library too.
   const specialties = id === 'developer'
     ? state.draft.roles.filter(item => item.source === 'library' && item.inherits === 'developer' && item.kind === 'author').map(roleName) : [];
@@ -291,10 +305,10 @@ function RoleDetails({ state, role }: DialogPart & { role: TeamRole }) {
         {english && <span className="seats-role-english" lang="en">{english}</span>}
         {specialties.length > 0 && <span className="seats-tag" title={names} role="group" tabIndex={0} aria-label={`${count} · ${names}`}>{count}</span>}
         {role.source === 'custom' && <span className="seats-tag">{t('项目角色')}</span>}
-        {role.kind === 'lead' && <span className="seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
+        {role.kind === 'lead' && <LeadLock split={split} />}
         {!sameSeat(working[id], baseline[id]) && <ChangedMark />}</div>
-      <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}
-        onClick={event => openMenu(id, event.currentTarget)}><DotsThree size={20} weight="bold" aria-hidden="true" /></button>
+      {id !== RESEARCHER && <button type="button" className="seats-btn is-icon" data-role-more={id} aria-haspopup="menu" aria-expanded={menu?.slot === id} title={more} aria-label={more}
+        onClick={event => openMenu(id, event.currentTarget)}><DotsThree size={20} weight="bold" aria-hidden="true" /></button>}
     </header>
     {/* Without conductor mode the lead does every task itself: it is not read-only. */}
     <p className="seats-side-duty">{(role.kind !== 'lead' || config.conductor) && <b>{accessSummary(roleDefinition(role))}</b>}{roleDuty(role)}</p>
@@ -361,10 +375,10 @@ export function useRenamed(renamed: Renamed, follow: (now: (id: SeatId) => SeatI
 
 // The picked members' shared settings. What is chosen for them lasts while any is picked.
 function PickedModels({ state, roles: picked }: DialogPart & { roles: TeamRole[] }) {
-  const { selection, source, draft, props } = state, { info, whole, catalog } = source, { enabled, scope, config, roles, working, renamed } = draft;
+  const { selection, source, draft, props } = state, { info, whole, catalog } = source, { leads, split, scope, config, roles, working, renamed } = draft;
   const [choices, setChoices] = useState<ModelChoices>({}), live = !!props.projectId && (scope === 'project' || !whole.config);
   useRenamed(renamed, now => setChoices(({ fits, ...rest }) => ({ ...rest, fits: fits && Object.fromEntries(Object.entries(fits).map(([id, fit]) => [now(id), fit])) })));
-  return <BatchModels roles={picked} lead={enabled.find(role => role.kind === 'lead')} team={{ info, catalog, config, roles, working }} label={model => choiceLabel(catalog, model)}
+  return <BatchModels roles={picked} lead={leads.at(-1)} split={split} team={{ info, catalog, config, roles, working }} label={model => choiceLabel(catalog, model)}
     projectId={live ? props.projectId : undefined} live={live} stopTold={draft.leadMoves}
     picked={choices} setPicked={setChoices} menuKeys={state.popup.menuKeys} refusal={state.edits.refusalText} leave={selection.toBar}
     models={(selected, pick) => <TeamModelOptions state={state} selected={selected} pick={pick} lead={false} />}

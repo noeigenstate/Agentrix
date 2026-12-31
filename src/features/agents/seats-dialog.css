@@ -113,6 +113,14 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-top > .seats-switch { flex: none; }
 /* In a narrow row these words wrap before the lead's name is cut. */
 .seats-dialog .seats-top > .seats-menu-note { min-width: 96px; }
+/* A project that can have two positions: the owner with its leads, and the switches, which take a line of their own once the row is full. */
+.seats-top.has-switches { flex-wrap: wrap; }
+.seats-top-who { display: flex; flex: 1 1 auto; align-items: flex-start; gap: 8px; min-width: 0; max-width: 100%; }
+.seats-top-who > svg { flex: none; margin-top: 20px; color: var(--text-3); }
+.seats-top-who > .seats-owner { max-width: 240px; }
+.seats-top-who > .seats-team-card { flex: 1 1 auto; }
+.seats-top-switches { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 16px; max-width: 100%; margin-inline-start: auto; }
+.seats-position-note { margin: 0; padding: 12px 0 0; color: var(--text-2); font-size: var(--fs-ui); line-height: 20px; }
 .seats-role-english, .seats-tile-own { color: var(--text-3); font-size: var(--fs-meta); font-weight: 400; white-space: nowrap; }
 .seats-role-icon { display: grid; flex: none; place-items: center; width: 20px; height: 20px; color: var(--text-3); pointer-events: none; }
 .seats-lead-lock { display: inline-flex; flex: none; color: var(--text-3); }
@@ -492,6 +500,12 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-top > .seats-team-card { flex-basis: 0; }
   .seats-top > .seats-team-card :is(.seats-tile-name, .seats-gem-words) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
   .seats-top > .seats-team-card :is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary) { white-space: normal; overflow-wrap: anywhere; }
+  .seats-top-who { flex-basis: 100%; flex-wrap: wrap; row-gap: 4px; }
+  .seats-top-who > svg { display: none; }
+  .seats-top-who > .seats-owner { max-width: none; }
+  .seats-top-who > .seats-team-card { flex: 1 1 200px; }
+  .seats-top-who > .seats-team-card :is(.seats-tile-name, .seats-gem-words) { flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
+  .seats-top-who > .seats-team-card :is(.seats-tile-name > b, .seats-gem-name, .seats-gem-summary) { white-space: normal; overflow-wrap: anywhere; }
   .seats-group-head { min-height: 40px; }
   /* No room is left for the duty: the details say it. */
   .seats-team-group { --member-columns: 20px 132px minmax(0, 1fr); }

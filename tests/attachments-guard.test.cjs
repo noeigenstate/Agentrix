@@ -72,7 +72,7 @@ test('before a pane closes, a video and files without words are named, also thos
     let unsent;
     registerAppTerminal({ registerTerminalIpc: options => options.confirmTerminalClose('t1', '关闭'), confirmTerminalClose: (_id, _verb, _all, _deletes, list) => { unsent = list; },
       window: { webContents: { executeJavaScript: async () => [box && JSON.stringify({ box: { id: 'a', text: '', images: [], ...box } })] } }, report: assert.fail, t,
-      typedDrafts: { all: () => ({ kept }) }, sessions: new Map(), fs, store: {} }, { handle() {}, listen() {} });
+      typedDrafts: { all: () => ({ kept }) }, sessions: new Map(), fs, store: { findTerminal: () => null } }, { handle() {}, listen() {} });
     return unsent();
   }
   const clip = { ...facts, images: [own] };

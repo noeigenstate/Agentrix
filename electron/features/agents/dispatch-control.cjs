@@ -104,7 +104,13 @@ function resultError({ error, reason }) {
 
 const optional = (value, test) => value === undefined || test(value);
 const shortText = limit => value => typeof value === 'string' && value.length <= limit;
+// The letters of the two positions. Who writes is the bound pane, so a request that names a sender or a receiver is none of these.
+const LETTER_FIELDS = { 'letters.send': ['kind', 'title', 'text', 'task', 'first', 'result'], 'letters.stop': ['reason'], 'letters.status': [], 'letters.words': ['task'],
+  'letters.task': ['task'] };
+const LETTER_VALUES = { kind: shortText(20), title: shortText(400), text: shortText(24000), task: Number.isSafeInteger, first: value => typeof value === 'boolean',
+  result: shortText(20), reason: shortText(2000) };
 function leadPayload(method, payload) {
+  if (Object.hasOwn(LETTER_FIELDS, method)) return Object.entries(payload).every(([key, value]) => LETTER_FIELDS[method].includes(key) && LETTER_VALUES[key](value));
   if (method === 'team.edit') return Object.values(payload).every(value => typeof value === 'string');
   if (method === 'risk.waive') {
     return Array.isArray(payload.runIds) && payload.runIds.length > 0 && payload.runIds.length <= 100 && payload.runIds.every(roleId)
@@ -116,7 +122,14 @@ function leadPayload(method, payload) {
 }
 
 // A lead control connection makes one request for its own pane. Only the desktop can bind a waiver or a team change to its conversation.
-async function leadRequest(ciWatch, lead, { method, payload = {} }) {
+async function leadRequest(ciWatch, letters, lead, { method, payload = {} }) {
+  if (Object.hasOwn(LETTER_FIELDS, method)) {
+    const desk = typeof letters === 'function' ? letters() : letters;
+    return desk?.[method.slice('letters.'.length)](lead, payload) ?? { available: false, reason: 'letters_unavailable' };
+  }
+  if (lead.position === 'researcher' && method !== 'team.edit') {
+    return { available: false, reason: 'position_refused', refused: 'The Researcher does not do this: hand it to the Engineering Manager with hand_over.' };
+  }
   if (method === 'risk.waive') return lead.waiveCheck?.(payload) ?? { available: false, reason: 'risk_check_unavailable' };
   if (method === 'team.edit') return lead.editTeam?.(payload) ?? { available: false, reason: 'team_edit_unavailable' };
   const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
@@ -126,15 +139,17 @@ async function leadRequest(ciWatch, lead, { method, payload = {} }) {
     timeoutSeconds: payload.timeoutSeconds, limit: payload.limit });
 }
 
-// resolveRun: main's { run } or { refused: code, leadMode? }; injected bindings may return the run directly. It names the run's agent:
+// resolveRun: main's { run } or { refused: code, leadMode? }, each with `readsOnly` where the helper may only read whatever it was told;
+// injected bindings may return the run directly. It names the run's agent:
 // channel does not look it up, and only a run bound to 'claude' may request a Claude SDK run.
 // accountKey: this process's key for naming Codex accounts (accountScopeId). Only a run main's resolver marks local
 // receives it, so a local helper names a worker's account as main does; an SSH host's account keeps its own channel.
 // ciWatch: the CI watch service, or a function returning it, for leadControl registrations; without it they read unavailable.
+// letters: the letter desk (native-session/letters.cjs createLetterDesk), or a function returning it, for the letters.* requests.
 // accept(socket, registration, via): `via`, an SSH pane's channel (ssh/control-tunnel.cjs) the run binds to in place of the pane's
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 // `pushMs`: how long a pushed control waits for the helper's answer before its caller hears `unknown`.
-function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now, pushMs = 3000 }) {
+function createDispatchControl({ resolveRun, ciWatch, letters, accountKey, now = Date.now, pushMs = 3000 }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
   const drains = new Set(), disconnects = new Set(), receiptTimers = new Map();
   let server, address, socketDirectory, closed = false;
@@ -182,10 +197,10 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
   }
   function accept(socket, registration, via) {
     sockets.add(socket);
-    let client, registering = false, send;
+    let client, registering = false, send, narrowed = {};
     const refuse = (runId, code, leadMode) => {
       send({ type: 'refused', runId, code: registrationCodes.has(code) ? code : 'dispatch.control_unbound',
-        ...(leadModes.has(leadMode) ? { leadMode } : {}) }); socket.end();
+        ...(leadModes.has(leadMode) ? { leadMode } : {}), ...narrowed }); socket.end();
     };
     const handle = async value => {
       if (!client) {
@@ -200,6 +215,8 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
         const result = await resolveRun({ runId: value.runId, projectId: value.projectId, sessionKey: value.sessionKey, capability: value.capability,
           cwd: value.cwd, agent: value.agent, allow: value.allow, readOnly: value.readOnly, ...(via && { via }) });
         if (socket.destroyed) return;
+        // Told with either answer: a Codex helper starts its CLI by its own arguments, bound or not.
+        if (result?.readsOnly === true) narrowed = { readOnly: true };
         if (result?.refused) return refuse(value.runId, result.refused, result.leadMode);
         const verified = result?.run || result;
         if (!verified || verified.runId !== value.runId || verified.projectId !== value.projectId || !path.isAbsolute(verified.cwd || '') || !Array.isArray(verified.allow)) return refuse(value.runId, 'dispatch.control_unbound', verified?.leadMode);
@@ -221,7 +238,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
         clearReceiptTimer(run.runId);
         clients.set(run.runId, client); socket.setTimeout(0);
         const key = accountKey === undefined ? codexAccountUsage.accountKey : accountKey;
-        send({ type: 'registered', runId: run.runId, ...(key && verified.local === true ? { accountKey: key } : {}) });
+        send({ type: 'registered', runId: run.runId, ...(key && verified.local === true ? { accountKey: key } : {}), ...narrowed });
         return;
       }
       if (client.lead) {
@@ -230,7 +247,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
         if (!leadPayload(value.method, value.payload ?? {})) {
           return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
         }
-        const result = await leadRequest(ciWatch, client.lead, { method: value.method, payload: value.payload ?? {} })
+        const result = await leadRequest(ciWatch, letters, client.lead, { method: value.method, payload: value.payload ?? {} })
           .catch(() => ({ available: false, reason: { 'risk.waive': 'risk_check_failed', 'team.edit': 'team_edit_failed' }[value.method] ?? 'ci_watch_failed' }));
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
@@ -402,8 +419,9 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey, now = Date.now
   };
 }
 
+// onReadOnly: main says that this run may only read. It is heard before the answer to the registration; an older main never says it.
 function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, leadControl,
-  onControl = async () => 'queued', onEvent = () => {}, onDisconnect = () => {}, timeout = 2000 }) {
+  onControl = async () => 'queued', onEvent = () => {}, onDisconnect = () => {}, onReadOnly = () => {}, timeout = 2000 }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(address), pending = new Map();
     let registered = false, connected = false, failure, counter = 0, serial = Promise.resolve();
@@ -412,6 +430,7 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
     socket.once('error', error => { failure ||= unavailable(['ENOENT', 'ECONNREFUSED', 'EACCES', 'EPERM'].includes(error.code) ? error.code : 'socket_error'); });
     const timer = setTimeout(() => { failure = unavailable('timeout'); socket.destroy(); reject(failure); }, timeout);
     const send = frames(socket, value => {
+      if (!registered && ['registered', 'refused'].includes(value.type) && value.runId === runId && value.readOnly === true) onReadOnly();
       if (!registered && value.type === 'registered' && value.runId === runId) {
         registered = true; clearTimeout(timer);
         if (typeof value.accountKey === 'string' && /^[a-f\d]{64}$/.test(value.accountKey)) client.accountKey = value.accountKey;

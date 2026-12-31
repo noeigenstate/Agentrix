@@ -25,6 +25,7 @@
 .native-limit > svg { flex: none; align-self: flex-start; margin-top: 2px; color: var(--warning); }
 /* A failed round that left no reply: its buttons under the line that says why. */
 .native-tail > .result-actions { margin-top: 0; padding-left: 0; }
+.native-tail > .text-button { align-self: flex-start; min-height: var(--h-control); }
 /* Why an unsent message came back: a line of its own over 取回, after the same mark, quieter than the message itself. */
 .reading-outbox .native-limit { display: flex; gap: 8px; min-width: 0; }
 .reading-outbox .native-limit > .reading-notice-why { min-width: 0; color: var(--text-2); }

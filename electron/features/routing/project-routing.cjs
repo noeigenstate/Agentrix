@@ -302,8 +302,8 @@ function reviewFile(file, reason, team, previous, catalog) {
   const diff = (role, field, from, to) => {
     if (JSON.stringify(from) !== JSON.stringify(to)) changes.push({ role, field, from, to });
   };
-  const oldRoles = new Map(previous.team.map(item => [item.row.id, item]));
-  const nextRoles = new Map(team.team.map(item => [item.row.id, item]));
+  const byId = ({ team: items, researchLead }) => new Map([...items, researchLead].map(item => [item.row.id, item]));
+  const oldRoles = byId(previous), nextRoles = byId(team);
   for (const id of new Set([...oldRoles.keys(), ...nextRoles.keys()])) {
     const before = oldRoles.get(id), after = nextRoles.get(id), role = after?.row, old = before?.row, seat = after?.seat;
     if (!old?.enabled && !role?.enabled && !Object.hasOwn(config.roles, id)) continue;

@@ -32,10 +32,11 @@ type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
 // stopped midway, a change of task with nothing handed back; decision: the question main recorded for the lead with a handback that leaves decisions
-// (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it.
+// (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it; behind: of the others, those that wait for
+// the owner's word.
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; decision: Said<'role-question'> | null; stop: Of<'run-stop'> | null;
-  speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true };
+  speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true; behind?: RunItem[] };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); deliveries: main's receipt for each,
 // by the same seat; images: the previews the record keeps, imageCount: how many pictures the message had, imagesOmitted: no preview of them was kept.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
@@ -189,6 +190,8 @@ function onePerRole(runs: RunItem[]): RunItem[] {
     const owner = awaitsOwner(run) - awaitsOwner(held), prefer = owner ? owner > 0 : (run.at ?? 0) > (held.at ?? 0);
     const [keep, drop] = prefer ? [run, held] : [held, run];
     keep.others = held.others + 1; drop.others = 0;
+    const behind = [...held.behind ?? [], ...(drop.dispatch?.state === 'waiting' ? [drop] : [])];
+    delete drop.behind; if (behind.length) keep.behind = behind;
     kept.set(seat, keep); dropped.add(drop);
   }
   const shown = runs.filter(run => !dropped.has(run)), newest = shown.filter(inProgress).sort(byTime).at(-1);
@@ -296,6 +299,18 @@ export function failureIn({ projects }: Workspace, runId: string): RunFailure | 
 export function liveItems(entries: Iterable<LiveEntry>, mine?: ReadonlySet<string>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
   return [...onePerRole(runItems(sorted, mine)), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime);
+}
+
+// What the Researcher's conversation has of the room, which is the owner's and the Researcher's: the owner's own messages, changes of the team, and of a member only what the owner must see:
+// words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. The rest is in the member's window.
+export function ownerItems(items: readonly LiveItem[]): LiveItem[] {
+  const needed = (run: RunItem) => run.dispatch?.state === 'failed' || run.dispatch?.state === 'waiting' || !!run.handback && (run.handback.mentionsOwner || run.dispatch?.toOwner === true)
+    || !!run.question && (run.question.mentionsOwner || awaitsOwner(run) > 0);
+  const kept = items.flatMap((item): LiveItem[] => item.kind === 'say' ? item.speaker.kind === 'owner' || item.mentionsOwner || item.replyTo ? [item] : []
+    : item.kind === 'run' ? [...item.behind ?? [], item].filter(needed).map(run => ({ ...run, others: 0, current: false })) : item.kind === 'team' ? [item] : []);
+  const newest = kept.filter((item): item is RunItem => item.kind === 'run' && inProgress(item)).at(-1);
+  if (newest) newest.current = true;
+  return kept;
 }
 
 // The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which

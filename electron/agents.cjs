@@ -1,5 +1,6 @@
 const { spawn, execFile } = require('node:child_process');
 const { adapters, adapterOf, onPath } = require('./features/cli-adapters/registry.cjs');
+const { ownPid } = require('./shared/own-child.cjs');
 
 const AGENT_PACKAGES = Object.freeze(Object.fromEntries(adapters().flatMap(({ manifest: { id, install } }) => install.npm ? [[id, install.npm]] : [])));
 
@@ -53,7 +54,8 @@ class AgentsManager {
           timedOut = true;
           const stop = () => { child.kill(); finish(this.t('安装超时，请重试。')); };
           // Killing only cmd.exe leaves npm running, so stop its process tree before releasing the lock.
-          if (this.platform === 'win32' && child.pid) execFile('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, stop);
+          const pid = this.platform === 'win32' && ownPid(child);
+          if (pid) execFile('taskkill.exe', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, stop);
           else stop();
         }, this.timeout);
       } catch (error) { finish(`${this.t('安装失败。')} ${error.message}`); }

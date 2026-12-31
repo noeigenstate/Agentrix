@@ -1,0 +1,59 @@
+/* The team of a project with two positions, set in the right column (TeamColumn.tsx). Its buttons, switches and notices are the team window's (seats-dialog.css). */
+.activity-pane.has-team { overflow: hidden auto; overscroll-behavior: contain; }
+.activity-card.team-pane { flex: 1 0 auto; gap: 0; min-height: 0; margin-top: var(--space-4); outline: 0; --btn-fill: transparent; --btn-over: var(--bg-hover); }
+/* Where the column is tall enough the team scrolls under its heading and over 保存; in a lower one the whole column does. */
+@container activity (min-height: 560px) { .activity-card.team-pane { flex: 0 1 auto; min-height: 280px; } }
+.team-pane-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: var(--h-control); margin-right: calc(-1 * var(--space-2)); }
+.team-pane .seats-btn { min-width: var(--h-control); }
+.team-pane .seats-btn.is-small { color: var(--text-2); font-size: var(--fs-meta); }
+.team-pane .seats-btn.is-small:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
+.team-pane :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* The bar's place is always kept (overflow-y: scroll with a clear track), so no row moves as it comes. */
+.team-pane-list { flex: 0 1 auto; min-height: 0; margin: 0 -24px 0 calc(-1 * var(--space-2)); padding: 0 18px 0 0;
+  overflow: hidden scroll; overscroll-behavior: contain; background: var(--bg-aside); }
+.team-pane-list ul { margin: 0; padding: 0; list-style: none; }
+.team-pane-list h4 { margin: var(--space-3) var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--lh-meta); }
+.team-seat-row { display: flex; align-items: center; min-width: 0; height: var(--h-control); }
+.team-seat-who { display: flex; flex: 1 0 auto; align-items: center; gap: var(--space-2); max-width: calc(100% - 112px); height: 100%; padding: 0 var(--space-2); border: 0;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-1); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
+.team-seat-who b { min-width: 0; overflow: hidden; font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
+.team-seat-who .activity-routing-hammer { display: inline-flex; }
+.team-seat-state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
+.team-seat-state.is-waiting > svg, .team-seat-warn { color: var(--warning); }
+.team-seat-state.is-bad > svg { color: var(--danger); }
+.team-seat-run { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-2); min-width: 0; margin-left: auto; height: 100%; padding: 0 var(--space-2); border: 0;
+  border-radius: var(--radius-control); background: transparent; color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); }
+.team-seat-run > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-seat-run > svg:last-child { flex: none; color: var(--text-3); }
+.team-seat-run[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
+:is(button.team-seat-who, .team-seat-run):hover { background: var(--bg-hover); color: var(--text-1); }
+.team-seat-gone { flex: 0 1 auto; margin-left: auto; padding: 0 var(--space-2); color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
+.team-seat.is-off .team-seat-who b { color: var(--text-3); text-decoration: line-through; }
+/* A member's settings: each a row, its word in a column of its own. */
+.team-edit { display: grid; gap: var(--space-1); margin: var(--space-1) 0 var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); background: var(--soft); }
+.team-edit-row { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; color: var(--text-2); font-size: var(--fs-ui); }
+.team-model { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.team-model > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.team-edit .seats-menu-settings { display: grid; gap: var(--space-1); max-height: none; padding: 0; border: 0; background: none; }
+.team-edit .seats-picker-efforts { gap: 0; padding-left: 56px; }
+.team-edit .seats-picker-efforts > span { flex: none; width: 56px; margin: 0 0 0 -56px; font-size: var(--fs-ui); }
+.team-edit .seats-switch { display: inline-grid; grid-template-columns: minmax(56px, max-content) auto; gap: 0; justify-self: start; text-align: left; }
+.team-edit .seats-switch > i { margin-left: var(--space-2); }
+.team-edit .seats-menu-note { color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.team-edit-note { display: flex; gap: var(--space-2); margin: 0; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.team-edit-note.is-bad, .team-edit .seats-menu-note[data-effort-note], .team-pane-notes > .is-bad:not(.seats-banner) { color: var(--danger-text); }
+.team-edit-note > svg { flex: none; margin-top: 1px; }
+.team-edit-acts { display: flex; flex-wrap: wrap; margin-left: calc(-1 * var(--space-2)); }
+/* 添加角色 is a menu that reads as a quiet button. */
+.select-trigger.team-pane-add { border-color: transparent; padding: 0 var(--space-2); background: none; color: var(--text-2); }
+.select-trigger.team-pane-add:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); color: var(--text-1); }
+.team-pane-add > :is(.select-value, svg:last-child) { display: none; }
+.team-pane-notes { display: grid; flex: none; gap: var(--space-2); margin-top: var(--space-2); }
+.team-pane-notes:empty { display: none; }
+.team-pane-notes > p { margin: 0; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.team-pane-notes .seats-banner { flex-wrap: wrap; padding: var(--space-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.team-pane-notes .seats-banner > span:not(.seats-grow) { flex-basis: calc(100% - 28px); }
+.team-pane-save { display: flex; flex: none; align-items: center; gap: var(--space-1); margin-top: var(--space-2); padding: var(--space-2) 0; border-top: 1px solid var(--divider); }
+.team-pane-save > span { flex: 1; color: var(--text-1); font-size: var(--fs-meta); }
+.team-pane-save i { margin-right: var(--space-1); font-style: normal; }
+.team-pane-saved { display: flex; flex: none; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--text-2); font-size: var(--fs-meta); }

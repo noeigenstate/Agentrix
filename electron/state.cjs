@@ -13,6 +13,7 @@ const { retryFileOperation } = require('./file-retry.cjs');
 const { writeFileAtomic } = require('./atomic-write.cjs');
 const { adapterOf, legacyRestoreAgent } = require('./features/cli-adapters/registry.cjs');
 const { validModel, EFFORT } = require('./features/routing/seat-rules.mjs');
+const { POSITIONS, positionPanes } = require('./shared/positions.mjs');
 
 const hasFocusedQuota = agent => !!adapterOf(agent)?.usage?.focusedLimits;
 
@@ -100,6 +101,13 @@ function openAsConversation(project) {
   if (!terminal || codex || nativeTransport) return false;
   pane.restore = { ...pane.restore, terminal: false, cwd: threadId ? cwd : null };
   return true;
+}
+
+// The panes of a local project's two positions as saved, null when they are not two panes it has: one lead then, and the panes stay.
+function cleanPositions({ kind, id, positions, terminals }) {
+  const ids = POSITIONS.map(position => positions?.[position]), panes = new Set([id, ...terminals.map(item => item.id)]);
+  if (kind === 'ssh' || new Set(ids).size !== ids.length || !ids.every(pane => panes.has(pane))) return null;
+  return Object.fromEntries(POSITIONS.map((position, index) => [position, ids[index]]));
 }
 
 // Where the window opens: the decisions to make (the home page) or the grid of projects. Isolated test profiles
@@ -283,6 +291,7 @@ class WorkspaceStore {
         seenEvents: Array.isArray(p.seenEvents) ? p.seenEvents.filter(x => typeof x === 'string').slice(-128) : [],
         // The order its terminals were dragged into, when they were (ids it no longer has are ignored).
         ...(Array.isArray(p.terminalOrder) ? { terminalOrder: p.terminalOrder.filter(id => typeof id === 'string' && /^[a-f\d-]{36}$/i.test(id)).slice(0, 64) } : {}),
+        ...(p.positions && typeof p.positions === 'object' ? { positions: p.positions, ...(p.owedBefore === true && { owedBefore: true }) } : {}),
       };
     });
     const settings = cleanSettings(value.settings ?? {});
@@ -292,6 +301,7 @@ class WorkspaceStore {
     let healed = false;
     for (const project of projects) {
       project.terminals = project.terminals.filter(item => { if (terminalIds.has(item.id)) return false; terminalIds.add(item.id); return true; });
+      if (project.positions && !(project.positions = cleanPositions(project))) delete project.positions;
       if (this.promoteSoleSshTerminal(project)) healed = true;
       if (openAsConversation(project)) healed = true;
     }
@@ -523,9 +533,36 @@ class WorkspaceStore {
   addTerminal(projectId, { ownerShell } = {}) {
     const project = this.projects.find(item => item.id === projectId);
     if (!project) throw new Error('项目不存在。');
+    if (!ownerShell && positionPanes(project)) throw new Error('这个项目已经有研究员和工程经理两个对话，不能再开一个。');
     const terminal = { id: randomUUID(), restore: { terminal: true, codex: false, cwd: project.path }, ...(ownerShell === true ? { ownerShell: true } : {}) };
     this.#saveChanges(project, { terminals: [...(project.terminals || []), terminal] });
     return terminal.id;
+  }
+
+  // The conversation in managerId becomes the Engineering Manager and a new pane the Researcher, in one write: an app that ends at any moment has one
+  // lead or both positions. The new pane keeps no conversation, so whatever opens it starts one. An alert the lead still owed is not the manager's to
+  // give: owedBefore keeps it until the Researcher relays the end of that work (tellBefore) or the positions are joined.
+  splitPositions(projectId, managerId, agent) {
+    const project = this.projects.find(item => item.id === projectId), researcher = randomUUID();
+    const pane = { id: researcher, restore: cleanRestore({ terminal: true, codex: true, agent, cwd: project.path }, project.kind) };
+    this.#saveChanges(project, { terminals: [...(project.terminals || []), pane], positions: { researcher, manager: managerId }, completionArmed: false,
+      ...(project.completionArmed && { owedBefore: true }),
+      ...(managerId === project.id && { primaryTerminalClosed: false }) });
+    return researcher;
+  }
+
+  // One lead again: the Researcher's pane goes with its position. owed: the lead takes over the alert for work of the owner's that is still open.
+  joinPositions(projectId, { owed = false } = {}) {
+    const project = this.projects.find(item => item.id === projectId), { researcher } = project.positions;
+    this.#saveChanges(project, { terminals: project.terminals.filter(item => item.id !== researcher), positions: undefined, owedBefore: undefined, completionArmed: owed });
+  }
+
+  // The end of the work from before the split is relayed: its alert is due now, once. False when none was owed.
+  tellBefore(projectId) {
+    const project = this.projects.find(item => item.id === projectId);
+    if (!project?.owedBefore) return false;
+    this.#saveChanges(project, { owedBefore: undefined, completionArmed: true });
+    return true;
   }
 
   // The original pane lives on the project itself. Until it closes, one extra record means two panes.

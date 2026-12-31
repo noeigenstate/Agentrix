@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { readJson, writeJson } = require('./storage.cjs');
 const { sameDirectory } = require('../../session-files.cjs');
-const { roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof, forgetRemoteScope } = require('./host-inputs.cjs');
+const { retryFileOperation } = require('../../file-retry.cjs');
+const { positionSeat, leadMemorySeat, roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof, forgetRemoteScope } = require('./host-inputs.cjs');
 const { registerIpc } = require('./ipc.cjs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { launchNote } = require('../routing/mode-notes.cjs');
@@ -19,6 +20,9 @@ const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 const { createEventBatcher } = require('./event-batcher.cjs');
 const { namesInputs } = require('./arrivals.cjs');
+const { POSITIONS, positionPanes, positionOf } = require('../../shared/positions.mjs');
+const { createLetterDesk, noticeImages, oneNotice } = require('./letters.cjs');
+const { createCutOffs } = require('./cut-off.cjs');
 
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
 const SLOW_CHECK_LIMIT = 64;
@@ -154,6 +158,9 @@ function noticeName(notice) {
   const { id, kind } = noticeKeyOf(notice);
   return `${kind}:${id}`;
 }
+// A notice of letters is known by theirs, so that one written before is found again.
+const LETTERS = 'letters:';
+const lettersOf = name => name.startsWith(`system:${LETTERS}`) ? name.slice(`system:${LETTERS}`.length).split(',') : [];
 const heldKey = notice => notice.members ? `batch:${notice.batch}` : notice.event.id;
 function heldFor(held, runId, project) {
   if (held.has(runId) || project.kind === 'ssh') return held.get(runId);
@@ -405,7 +412,8 @@ function leadRunState(bootstrap, terminalId, session) {
   } catch { return { hasRuns: true, hasLock: true }; }
 }
 
-function createRoleDelivery(deps) {
+// staysStopped: whether nothing may wake the pane now (createPositions). cutOffs: the members a stop of their lead ended (cut-off.cjs).
+function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCutOffs(deps)) {
   const risks = createRiskChecks(deps, id => roleRunning(deps, id));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
   const absentWatch = new Map();
@@ -648,8 +656,13 @@ function createRoleDelivery(deps) {
     if (!sameConversation(binding, s)) { discardPrevious(id, notice); return false; }
     return true;
   }
+  // The end of a member that was stopped with its lead is told in no notice of its own.
+  function dropCutOff(id, end) {
+    try { if (deps.markRoleNotice?.(id, noticeKeyOf(end)) !== false) cutOffs.ended(id, end.event.id); } catch (error) { deps.report(error); }
+    end.release?.(false);
+  }
   function holdOwnerStopped(id, s, notice) {
-    if (deps.nativeSessions?.isOwnerStopped?.(id, s.nativeRuntimeSessionId) !== true) return false;
+    if (!staysStopped(id) && deps.nativeSessions?.isOwnerStopped?.(id, s.nativeRuntimeSessionId) !== true) return false;
     notice.release?.(false);
     hold(id, { ...notice, release: undefined });
     return true;
@@ -706,15 +719,18 @@ function createRoleDelivery(deps) {
       if (remote) notice.receivedAt ??= Date.now();
     }
     if (!remote && (!system || notice.binding) && !acceptsLocalEnd(id, s, notice)) return;
+    if (!system && !members && cutOffs.isEnd(id, notice.event)) return dropCutOff(id, notice);
     if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) {
       forgetSaved(notice);
       if (system) forgetGiven(id, notice);
       return release?.(true);
     }
-    if (holdOwnerStopped(id, s, notice)) return;
-    if (remote && s.status === 'exited' || switching(id) || deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(id, notice);
+    // Letters are the owner's word to a conversation nobody types in (createPositions), so they wait for none.
+    if (!system?.letters && holdOwnerStopped(id, s, notice)) return;
+    if (remote && s.status === 'exited' || switching(id)
+      || !system?.letters && deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(id, notice);
     if (remote && (!system || notice.scope) && !acceptsRemoteEnd(s, notice)) return;
-    if ((!remote || system) && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) {
+    if ((!remote || system) && !system?.letters && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) {
       // An acknowledged end has no next inbox event. Rejoin it with earlier batch members
       // when conductor mode returns, without releasing unrelated batches early.
       if (system) forgetGiven(id, notice);
@@ -754,6 +770,7 @@ function createRoleDelivery(deps) {
     let read = false, waiting = false;
     for (const end of system ? [] : members ?? [notice]) {
       const key = noticeKeyOf(end), runId = end.event.id;
+      if (cutOffs.isEnd(id, end.event)) { dropCutOff(id, end); continue; }
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
       const result = end.result ?? (!remote && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
       if (changed()) return forward();
@@ -786,7 +803,7 @@ function createRoleDelivery(deps) {
     }
     if (!system && !members && !notice.alone && !remote && s.bootstrapFile && await batches.hold(s, told[0])) return;
     if (changed() || !deps.sessions.has(id)) return forward();
-    if (holdOwnerStopped(id, s, notice)) return;
+    if (system?.letters ? system.expired() : holdOwnerStopped(id, s, notice)) return;
     if (switching(id)) return hold(id, notice);
     if (!waiting) return submit(s, notice, told, systemText, pending);
     // Only the others of the batch go now, under an id of their own.
@@ -880,7 +897,7 @@ function createRoleDelivery(deps) {
       } catch (error) { deps.report(error); }
     }, release, system && !provable ? undefined : pending.queued, answered, given, provable);
     try {
-      const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
+      const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text, ...(system?.letters && { onlyIdle: true }), ...(system?.images?.length && { images: system.images }) }, 'system');
       // A refusal before admission names no input and has no cached receipt.
       settle(receipt?.status, receipt?.clientMessageId === clientMessageId);
       noted?.(receipt?.status);
@@ -1000,7 +1017,7 @@ function createRoleDelivery(deps) {
     stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts. `sent` runs as it is handed over
     // and may return what follows its receipt; `taken` runs once the lead has it. `lasts`: its sender does not tell it again after an app restart.
-    // It belongs to the conversation it is accepted in.
+    // It belongs to the conversation it is accepted in. `letters`: it begins a turn of its own or waits, and comes with `expired` (createPositions).
     // While held notices go out it only joins them, for their next pass. It never returns that flush: the end being sent can be what
     // brings the notice (risks.resume in deliver), and the flush would then wait for itself.
     deliverSystemNotice(s, project, system = {}) {
@@ -1108,6 +1125,13 @@ function createRoleDelivery(deps) {
       deps.tellTeam?.(s.terminalId);
       if (held && deps.sessions.get(s.terminalId) === s) await flushRoleEnds(s.terminalId, { batches: false });
     },
+    // The letters of a notice that is on its way to the pane (`sending`), or was written before and is not known as read, while `waits(id)` for one.
+    lettersUnderWay(id, waits) {
+      const { sending, given } = pendingFor(id), find = names => names.map(lettersOf).find(ids => ids.some(waits)), going = find([...sending]);
+      return { ids: going ?? find([...given.values()].flatMap(row => row.names)), sending: !!going };
+    },
+    // A letter is to the pane what the owner's own message is to one lead: an occasion for all that waited for that.
+    nextRound(id) { const pane = pendingFor(id); pane.round++; pane.tookBack.clear(); },
     pendingRoleEnds: id => ends.get(id)?.held.size ? ends.get(id).held : undefined,
     flushRoleEnds: id => flushRoleEnds(id),
     discardRoleEnds(id) {
@@ -1122,11 +1146,12 @@ function createRoleDelivery(deps) {
       const directory = pending?.directory ?? roleInputDirectory(deps, id);
       if (directory && !deps.quitting) {
         try {
-          for (const name of [...savedEnds(directory), 'answered.json', 'given.json', 'lead-scope', 'pending-scope', 'lowered', 'told-team']) {
+          for (const name of [...savedEnds(directory), 'answered.json', 'given.json', 'lead-scope', 'pending-scope', 'lowered', 'told-team', 'stopped']) {
             try { fs.rmSync(path.join(directory, name), { force: true }); } catch (error) { deps.report(error); }
           }
         } catch (error) { deps.report(error); }
       }
+      if (!deps.quitting) cutOffs.forget(id);
       ends.delete(id); systems.delete(id);
       batches.discard(id);
     },
@@ -1168,7 +1193,7 @@ async function switchMode(deps, trackInput, s, project, leaving, remote) {
   pending.applying = false;
   const change = deps.nativeSessions?.switchState?.(s.terminalId);
   if (leaving || stopped === null || deps.sessions && deps.sessions.get(s.terminalId) !== s || change?.fromAgent && change.phase !== 'stable') return;
-  const info = remote === undefined ? deps.routing.seatsInfo?.(project.id) : s.remoteConnection?.appliedRouting;
+  const info = remote === undefined ? positionSeat(deps, s.terminalId, project).seats() : s.remoteConnection?.appliedRouting;
   // Returning to the previous mode still needs a turn to continue the work we stopped.
   if (remote !== undefined && (remote !== info?.conductor || !pending.stopped && remote === history?.expected?.conductor)) return;
   const state = deps.routing.noticeState?.(project.id, s.nativeSpec, info);
@@ -1213,8 +1238,10 @@ async function openControl(deps, state) {
   const { createDispatchControl } = await deps.loadDispatchControl();
   const { locateTeam } = deps.loadTeamLocator();
   const { resolveRegistration } = deps.loadDispatchRegistration();
+  const letters = deps.letters && createLetterDesk({ letters: deps.letters, report: deps.report,
+    deliverLetters: projectId => deps.deliverLetters(projectId, { handedOver: true }), stopPosition: (...args) => deps.stopPosition(...args) });
   // Bind each lead request to the admitted session, even if the pane changes before the request arrives.
-  const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
+  const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch, letters,
     async resolveRun(registration) {
       const s = deps.sessions.get(registration.projectId);
       const result = await resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
@@ -1333,8 +1360,8 @@ function createCodexProvider(deps, createCodexRuntime) {
         current: () => evidence.current() && deps.nativeSessions?.getSettings().codexAutoReset === true }) });
 }
 
-function wireNativeSessions(deps, directory, codex, codexFactory, providers, state = deps) {
-  const options = nativeRouterOptions(deps, directory, codex, codexFactory, providers);
+function wireNativeSessions(deps, positions, directory, codex, codexFactory, providers, state = deps) {
+  const options = nativeRouterOptions(deps, directory, codex, codexFactory, providers, undefined, undefined, positions);
   options.claude = state.claudeRuntime;
   state.diagnosticLog = options.diagnosticLog;
   state.nativeSessions = deps.createNativeSessions(options);
@@ -1358,7 +1385,7 @@ const providerMessage = (deps, id) => deps.adapterOf(id).nativePolicy?.restoreWi
 
 // The router and the role broker keep the provider object they were given. Fill a missing provider
 // in place so a later start cannot replace any other pane's runtime or its account watches.
-function nativeProviders(deps, directory, state) {
+function nativeProviders(deps, positions, directory, state) {
   const missing = new Map(), loaded = [];
   const claude = {
     facts: () => [{ name: 'billing', reason: { code: 'native_unavailable' }, message: unavailableMessage }],
@@ -1409,11 +1436,11 @@ function nativeProviders(deps, directory, state) {
     await retry();
   }
   state.claudeRuntime = claude;
-  wireNativeSessions(deps, directory, trackedCodex(deps, codex), codex, providers, state);
+  wireNativeSessions(deps, positions, directory, trackedCodex(deps, codex), codex, providers, state);
   return { missing, loaded, load: () => Promise.all(Object.entries({ claude, codex, ...providers }).map(load)) };
 }
 
-function createNativeStartup(deps) {
+function createNativeStartup(deps, positions) {
   let pending, service, providers, closed = false;
   // Until the router owns a start, closing its pane cancels only that pane's outstanding requests.
   const loading = new Set(), blocked = new Set(), drafts = new Set();
@@ -1428,6 +1455,8 @@ function createNativeStartup(deps) {
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
     snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
+    rest: id => [...loading].some(request => request.id === id) ? 'busy' : null, renew: async () => false, showLetter: no,
+    async stopNow(id) { const starts = [...loading].some(request => request.id === id); cancelLoading(id); return starts; },
     has: no, isParked: no, isUnused: no, isOwnerStopped: no, stopTookBack: no, savedInputs: async () => null, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
     takesKept: no, keptFor: no, standsUnsent: no, leaveWaiting: none, waitingCount: () => 0,
     applyMode: async () => false, atWork: id => [...loading].some(request => request.id === id), draftPanes: () => [...drafts], pendingStarts: () => [], pauseTurns: () => nothing,
@@ -1447,7 +1476,7 @@ function createNativeStartup(deps) {
       await openControl(deps, state);
       if (closed || deps.quitting) unavailable();
       const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
-      providers = nativeProviders(deps, directory, state);
+      providers = nativeProviders(deps, positions, directory, state);
       await providers.load();
       if (closed || deps.quitting) unavailable();
       const { dispatchControl, controlTunnels, controlAddress, diagnosticLog } = state;
@@ -1708,7 +1737,7 @@ function createToldTeam(deps) {
     const directory = roleInputDirectory(deps, id);
     return directory && path.join(directory, 'told-team');
   };
-  const rulesOf = spec => scopeId(launchNote({ conductor: true, remote: spec?.kind === 'ssh', ownerWords: spec?.kind !== 'ssh' }));
+  const rulesOf = spec => scopeId(launchNote({ conductor: true, remote: spec?.kind === 'ssh', ownerWords: spec?.kind !== 'ssh', ...positionSeat(deps, spec?.terminalId).option }));
   return {
     read(spec, key) {
       const file = fileOf(spec.terminalId);
@@ -1882,7 +1911,7 @@ function savedElsewhere({ store, legacyRestoreAgent }, terminalId, agent, thread
     && !(pane === project && project.primaryTerminalClosed) && pane.restore?.threadId === threadId && (pane.restore.agent || legacyRestoreAgent) === agent));
 }
 
-function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush, fallbackClose) {
+function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}, fallbackFlush, fallbackClose, positions = null) {
   const flush = id => (deps.flushRoleEnds ?? fallbackFlush)?.(id);
   const { identify, bindRouting, claimRoomNote, forgetProject, clear: clearRoutingHistory } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
@@ -1992,7 +2021,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     onOwnerReply(id, info) {
       const decisions = ownerDecisionsOf(deps.sessions);
       if (!decisions?.answered(info?.clientMessageId)) decisions?.clear(id, { forget: info?.forget === true });
+      positions?.ownerSpoke(id);
     },
+    onOwnerStop: (id, options) => positions?.ownerStopped(id, options),
+    staysStopped: id => positions?.isStopped(id) === true,
+    keptLetters: spec => positions?.keptLetters(spec) ?? [],
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
     // A lead's notice journal is keyed by its provider session; typed notice batches read as Agentrix's own words.
     roomNoticeSender: deps.roleNoticeSender
@@ -2032,18 +2065,19 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     prepareConversation: (spec, transition = {}) => {
       const project = deps.findProject(spec.terminalId), previous = spec.skillSessionId || spec.sessionId, skillSessionId = deps.randomUUID();
       const { nativePolicy } = deps.adapterOf(spec.agent);
-      const lead = deps.routing.leadOptions(project.id, spec.agent, { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions });
+      const pane = positionSeat(deps, spec.terminalId, project);
+      const lead = deps.routing.leadOptions(project.id, spec.agent, { remote: project.kind === 'ssh' && !!nativePolicy.rememberModelOptions, ...pane.option });
       // A move to another CLI already names the seat it goes to: model, depth and speed are taken from it together.
       const chosen = transition.crossProvider && (spec.model ?? spec.effort) != null ? spec : lead;
       const runOptions = { model: chosen?.model ?? null, effort: chosen?.effort ?? null, fast: chosen ? chosen.fast ?? false : null,
         ultracode: lead?.ultracode === true };
-      const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true, spec: runOptions });
+      const launch = deps.routing.launch(project, project.kind === 'ssh', skillSessionId, { agent: spec.agent, started: true, spec: runOptions, ...pane.option });
       const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
       if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);
-      Object.assign(spec, { skillSessionId, ...runOptions,
+      Object.assign(spec, { skillSessionId, ...runOptions, ...(pane.spec ?? (spec.position && { position: null, readOnly: false })),
         ...(nativePolicy.rememberModelOptions && { launchModelOptions: { model: runOptions.model, effort: runOptions.effort } }),
         seatsMap: launch?.agentSeats,
-        memorySeat: launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null,
+        memorySeat: leadMemorySeat(launch),
         env: { ...spec.env, AGENTRIX_SEATS: project.kind === 'ssh' ? JSON.stringify(launch?.agentSeats ?? null) : deps.writeSeatMap(launch?.agentSeats) } });
       nativePolicy.observeSubagents?.(spec, nativeSubagent.bind(null, deps));
       if (project.kind !== 'ssh') spec.context = deps.startupNote(deps.READING_NOTE,
@@ -2187,6 +2221,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
             text: event.payload.content.text,
             speaker: { kind: 'agent', role: 'lead', agent: event.provider, model: session?.nativeObservedModel ?? session?.agentSettings?.model ?? null },
           };
+          // The manager of a split lead speaks to nobody: it asks and reports by letter, and the Researcher tells the owner.
+          if (positionOf(deps.store?.findTerminal?.(id)?.project, id) === 'manager') return;
           decisions.questions.hear(id, said);
           if (event.payload.content.mentionsOwner === true) decisions.observe(deps.store?.findTerminal?.(id)?.project, id, said);
         }
@@ -2236,22 +2272,376 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     } };
 }
 
+// The positions the owner stopped, kept over an app restart with the letters that waited then: those wake it no more. `opening`: the stop
+// ended its start, so it has no conversation to wake. `manager`: it was the Engineering Manager's, whose members stop with it. owed: the panes that go on and have not been given what was held for them yet.
+function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMembers, tellCutOff }) {
+  const stops = new Map(), owed = new Set();
+  const stopFile = id => { const directory = roleInputDirectory(deps, id); return directory && path.join(directory, 'stopped'); };
+  function savedStop(id) {
+    if (!stops.has(id)) {
+      let saved = null;
+      try { saved = stopFile(id) && readJson(stopFile(id), null); } catch (error) { deps.report(error); }
+      stops.set(id, Array.isArray(saved?.letters) ? saved : null);
+    }
+    return stops.get(id);
+  }
+  // One lead is woken as ever, whatever the pane was before.
+  const stopOf = id => positionOf(projectAt(id), id) ? savedStop(id) : null;
+  // Letters alone wait for a stopped Researcher. Nothing at all wakes a stopped manager: nobody types to it, so nobody could stop it again there.
+  const isStopped = id => positionOf(projectAt(id), id) === 'manager' && !!savedStop(id);
+  // False where the disk did not take it: it holds in this run of the app alone.
+  function keepStop(id, stop) {
+    stops.set(id, stop);
+    const file = stopFile(id);
+    try { if (file && stop) retryFileOperation(() => writeJson(file, stop)); else if (file) fs.rmSync(file, { force: true }); return true; } catch (error) { deps.report(error); return false; }
+  }
+  function keepOwnerStop(id, { opening = false } = {}) {
+    const project = projectAt(id), position = positionOf(project, id);
+    return !position || keepStop(id, { letters: waiting(project, position).map(letter => letter.id), opening: opening || stopOf(id)?.opening === true,
+      manager: position === 'manager' });
+  }
+  // The manager's members stop with it, whichever way the owner stopped it.
+  function ownerStopped(id, options) {
+    keepOwnerStop(id, options);
+    if (isStopped(id)) void stopMembers(id, { again: true });
+  }
+  function letGo(project, id) {
+    const { opening, manager } = savedStop(id);
+    // One more look at what the stopped manager had started: from here on its starts are wanted. After a join only the stop tells whose it was.
+    if (manager) void stopMembers(id);
+    keepStop(id, null);
+    delivery.nextRound(id);
+    owed.add(id);
+    if (!opening || rest(id) !== null) return;
+    const { agent, threadId } = deps.store.findTerminal(id)?.record?.restore ?? {};
+    const start = { agent: agent ?? positionSeat(deps, id, project).seats()?.leadAgent, resume: !!threadId };
+    Promise.resolve(deps.nativeSessions.start(id, start)).catch(deps.report);
+  }
+  // Whether letters may wake the pane: a stopped one only for work the owner asked for since.
+  function wakeable(project, id, letters) {
+    const stop = stopOf(id);
+    if (!stop) return true;
+    if (!letters.some(({ id: letter, kind, owner }) => ['task', 'change'].includes(kind) && owner?.length && !stop.letters.includes(letter))) return false;
+    letGo(project, id);
+    return true;
+  }
+  // What was held goes out: into the turn of what woke the pane, or where nothing did, by itself. The members that were cut off come first.
+  function handBack(id) {
+    owed.delete(id);
+    void Promise.resolve(tellCutOff(id)).then(() => delivery.flush(id)).catch(deps.report);
+  }
+  return { owed, savedStop, stopOf, isStopped, keepStop, keepOwnerStop, ownerStopped, letGo, wakeable, handBack };
+}
+
+// The members of a stopped manager. cutOffs: who they were, on the disk (cut-off.cjs).
+function createMemberStops(deps, delivery, cutOffs, projectAt) {
+  // unstopped: by pane, the members that could not be stopped. Only the owner's next stop asks them again. told: by pane, the notice last handed over.
+  const unstopped = new Map(), told = new Map();
+  const names = titles => titles.map(title => `“${title}”`).join('、');
+  const failure = titles => deps.t('这些成员没能停下来，可能还在运行：{names}。', { names: names(titles) });
+  // Asks every member at work, or those of `only`, to stop. Resolves with how many were asked, with `joins` those another stop is ending now too.
+  // `failed`: hears the title of one that runs on, and whether another stop heard it already; else the owner reads it.
+  function stopMembers(id, { again = false, joins = false, only, failed = title => deps.report(new Error(failure([title]))) } = {}) {
+    if (again) unstopped.delete(id);
+    const left = unstopped.get(id);
+    return Promise.resolve(deps.closeRoles?.stop?.(id, { joins, wanted: run => !left?.has(run.id) && (!only || only.includes(run.id)), asking: run => cutOffs.add(id, run),
+      failed(run) {
+        const heard = unstopped.get(id)?.has(run.id) === true;
+        cutOffs.drop(id, run.id);
+        unstopped.set(id, new Set([...unstopped.get(id) ?? [], run.id]));
+        failed(run.title || run.seat || run.id, heard);
+      } }) ?? 0).catch(error => { deps.report(error); return 0; });
+  }
+  const keyOf = id => { const rows = cutOffs.untold(id); return rows.length ? `cut-off:${rows.at(-1).id}` : null; };
+  return {
+    stopMembers, failure,
+    owesNotice: id => { const key = keyOf(id); return !!key && told.get(id) !== key; },
+    tellCutOff(id) {
+      const s = deps.sessions.get(id), key = keyOf(id), rows = cutOffs.untold(id);
+      if (!key || told.get(id) === key || !s?.nativeRuntimeSessionId) return;
+      told.set(id, key);
+      return delivery.deliver(s, projectAt(id), { key, text: cutOffs.noticeText(rows), expired: () => told.get(id) !== key, taken: () => cutOffs.told(id, rows.map(row => row.id)) });
+    },
+    // The outbox gave back what it holds: a member the stop had not reached as the app ended is asked again.
+    back(id, stopped) {
+      const only = stopped ? undefined : cutOffs.running(id);
+      if (stopped || only.length) void stopMembers(id, { only });
+    },
+  };
+}
+
+// The manager's pane with no session, opened for a letter that may wake it: once for each time something is handed over or the owner speaks in this
+// run of the app. wanted: by pane, the reason its card gave then for having no conversation. Another one since is a start that failed: none follows it.
+function createManagerOpening(deps, projectOf) {
+  const wanted = new Map(), reasonOf = id => deps.startupErrors?.get(id);
+  return {
+    want(project) {
+      const id = positionPanes(project)?.manager;
+      if (id) wanted.set(id, reasonOf(id));
+    },
+    settled: id => wanted.delete(id),
+    // True: look again, as the app that is about to close may stay.
+    open(projectId, id) {
+      const s = deps.sessions.get(id);
+      // Asked only of a pane with nothing at work: a conversation in it has ended, a plain shell stays.
+      if (!wanted.has(id) || s && !s.nativeStructured && s.status !== 'exited' || positionPanes(projectOf(projectId))?.manager !== id) return false;
+      if (deps.quitting || deps.updating) return true;
+      // A pane the app's start opens is left to that until it has a session, or failed.
+      if (!s && !reasonOf(id) && deps.startsWithApp?.(id)) return true;
+      const isTried = reasonOf(id) !== wanted.get(id);
+      wanted.delete(id);
+      if (isTried) return false;
+      void deps.openConversation(id);
+      return true;
+    },
+  };
+}
+
+const feedLetter = ({ id, no, from, to, kind, title, text, task, state, result, at }) =>
+  ({ id, no, from, to, kind, title, text, task, status: (typeof result === 'string' ? result : result?.status) ?? state, at });
+// Each letter as an item in the feeds of both conversations, sent again when its state changes or another session shows the feed.
+function createLetterFeed(deps, receivers) {
+  const shown = new Map();
+  return function show(project, letters) {
+    for (const [, id] of receivers(project)) {
+      const session = deps.sessions.get(id)?.nativeRuntimeSessionId;
+      if (!session) continue;
+      if (shown.get(id)?.session !== session) shown.set(id, { session, states: new Map() });
+      const { states } = shown.get(id);
+      for (const letter of letters.map(feedLetter)) {
+        if (states.get(letter.id) !== letter.status && deps.nativeSessions.showLetter(id, letter)) states.set(letter.id, letter.status);
+      }
+    }
+  };
+}
+
+// The two conversations of a split lead (shared/positions.mjs): the letters between them (letters.cjs), and their stop, renewal and start.
+// Nothing here runs for one lead, but what a join left to deliver.
+const LOOK_AGAIN_MS = 1000;
+const LOOK_ON = new Set(['session.state', 'turn.completed', 'request.resolved', 'input.receipt']);
+function createPositions(deps, delivery, cutOffs) {
+  // carried: by pane, the letters of the notice last handed over. due: the projects something waits in. blocked: those of them to look at again.
+  // answering: by pane, the last stop that has not answered yet.
+  const renewals = new Set(), carried = new Map(), due = new Set(), blocked = new Set(), looks = new Map(), leads = new Map(), answering = new Map();
+  let timer = null, closed = false;
+  const projectOf = id => deps.store?.projects?.find(project => project.id === id);
+  const projectAt = id => deps.store?.findTerminal?.(id)?.project;
+  const rest = id => deps.nativeSessions?.rest?.(id) ?? null;
+  const waiting = (project, position) => deps.letters?.waiting(project.id, position) ?? [];
+
+  // The panes and what they are to the letters. After a join the one lead has the manager's.
+  function receivers(project) {
+    const panes = positionPanes(project);
+    if (panes) { leads.set(project.id, panes.manager); return POSITIONS.map(position => [position, panes[position]]); }
+    const open = [leads.get(project.id), project.id, ...(project.terminals ?? []).map(pane => pane.id)];
+    const lead = open.find(id => deps.sessions.get(id)?.nativeStructured && projectAt(id) === project);
+    return lead ? [['manager', lead]] : [];
+  }
+
+  const { stopMembers, failure, owesNotice, tellCutOff, back } = createMemberStops(deps, delivery, cutOffs, projectAt);
+  const { owed, savedStop, stopOf, isStopped, keepStop, keepOwnerStop, ownerStopped, letGo, wakeable, handBack } = createOwnerStops(deps, delivery,
+    { waiting, projectAt, rest, stopMembers, tellCutOff });
+  const isOwed = id => owed.has(id) || !savedStop(id) && owesNotice(id);
+  const show = createLetterFeed(deps, receivers), opening = createManagerOpening(deps, projectOf);
+
+  // The turn that carries these letters has begun, or the saved conversation holds it.
+  function begun(project, id, letters) {
+    carried.delete(id);
+    deps.letters.started(project.id, letters.map(letter => letter.id));
+    show(project, letters.map(letter => ({ ...letter, state: 'delivered' })));
+  }
+
+  // The new instructions and tools of a pane, taken by opening its conversation again, and told as a mode switch is. False while it cannot.
+  async function renewed(project, id) {
+    if (!renewals.has(id)) return true;
+    const now = rest(id);
+    if (now && now !== 'idle') return false;
+    renewals.delete(id);
+    // With no conversation there, the next start brings them.
+    if (!now) return true;
+    if (!await deps.nativeSessions.renew(id)) { renewals.add(id); return false; }
+    const s = deps.sessions.get(id), info = positionSeat(deps, id, project).seats();
+    if (stopOf(id) || !info?.conductor || !s?.nativeRuntimeSessionId) return true;
+    const text = deps.routing.modeNote(project, s.nativeSpec?.skillSessionId || s.sessionId, s.agent, false, s.nativeSpec, info);
+    const note = deps.adapterOf(s.agent)?.notes.message(text), clientMessageId = deps.randomUUID();
+    if (!note) return true;
+    delivery.trackSystemInput(s, clientMessageId);
+    // A turn of this note alone is the end of no work (terminal-events/turn-activity.cjs).
+    s.quiet = { input: clientMessageId, turnId: null, over: false };
+    await deps.nativeSessions.send(id, s.nativeRuntimeSessionId, { clientMessageId, text: note.send, onlyIdle: true }, 'system');
+    return true;
+  }
+
+  // One look at a pane. True: something waits that no event of the session would bring up again.
+  async function attend(project, position, id) {
+    let letters = waiting(project, position);
+    show(project, letters);
+    // What its turn began to start as the stop came.
+    if (isStopped(id)) void stopMembers(id);
+    if (!await renewed(project, id)) return rest(id) !== 'turn';
+    letters = waiting(project, position);
+    if (!letters.length && isOwed(id) && ['idle', 'turn'].includes(rest(id))) handBack(id);
+    if (!letters.length) opening.settled(id);
+    if (!letters.length || !wakeable(project, id, letters)) return false;
+    const s = deps.sessions.get(id), now = rest(id);
+    if (now === null) return opening.open(project.id, id);
+    if (now !== 'idle' || !s?.nativeRuntimeSessionId) return now === 'busy';
+    const isWaiting = letter => letters.some(({ id: other }) => other === letter);
+    const { ids, sending } = delivery.lettersUnderWay(id, isWaiting);
+    if (sending) return false;
+    // Letters written before go in the same notice again, so that the saved conversation can tell whether it was read.
+    const going = ids ? letters.filter(letter => ids.includes(letter.id)) : oneNotice(letters);
+    await delivery.deliver(s, project, { key: LETTERS + (ids ?? going.map(letter => letter.id)).join(','), letters: true, text: deps.letters.noticeText(going), images: noticeImages(going),
+      expired: () => !!stopOf(id) || !going.every(({ id: letter }) => waiting(project, position).some(({ id: other }) => other === letter)),
+      sent(_s, clientMessageId) {
+        carried.set(id, { clientMessageId, project, letters: going });
+        // The session is idle and stays so: nothing else would bring them up again.
+        return status => { if (status === 'rejected') lookAgain(project.id); };
+      },
+      taken: () => begun(project, id, going) });
+    return false;
+  }
+  function lookAgain(projectId) {
+    if (closed) return;
+    blocked.add(projectId);
+    timer ??= setTimeout(() => {
+      timer = null;
+      const ids = [...blocked];
+      blocked.clear();
+      for (const id of ids) void look(id);
+    }, LOOK_AGAIN_MS);
+    timer.unref();
+  }
+  // One look at a project at a time; what comes meanwhile is looked at after it.
+  function look(projectId) {
+    const running = looks.get(projectId);
+    if (running) { running.again = true; return running.task; }
+    const entry = { again: false };
+    looks.set(projectId, entry);
+    return entry.task = (async () => {
+      let left = false;
+      do {
+        entry.again = false;
+        const project = !closed && projectOf(projectId);
+        if (!project) break;
+        const panes = receivers(project), found = await Promise.all(panes.map(([position, id]) =>
+          attend(project, position, id).catch(error => { deps.report(error); return false; })));
+        left = found.includes(true);
+        if (positionPanes(project) || POSITIONS.some(position => waiting(project, position).length)) due.add(projectId); else due.delete(projectId);
+      } while (entry.again);
+      if (left) lookAgain(projectId);
+    })().catch(deps.report).finally(() => looks.delete(projectId));
+  }
+
+  const NOTHING = { stopped: false, members: 0, failed: [], kept: true, turnFailed: false };
+  // As the stop button, at once, also while the position starts, and the manager's members with it. stopped: whether a turn or a start was; members: how many were
+  // asked to stop; failed: the titles of those that run on; kept: whether the stop is on the disk; turnFailed: its turn could not be stopped.
+  async function stopPane(id, position) {
+    const failed = [], kept = keepOwnerStop(id);
+    let answered = false;
+    const hear = (title, heard) => { if (!answered) failed.push(title); else if (!heard) deps.report(new Error(failure([title]))); };
+    const members = position === 'manager' ? stopMembers(id, { again: true, joins: true, failed: hear }) : 0;
+    let stopped = false, turnFailed = false;
+    try { stopped = await deps.nativeSessions?.stopNow(id) === true; } catch (error) { deps.report(error); turnFailed = true; }
+    const asked = await members;
+    answered = true;
+    return { stopped, members: asked, failed, kept, turnFailed };
+  }
+  // A stop that comes before the one before it has answered finds less at work, as that one ended it: it tells what both stopped.
+  async function stopPosition(projectId, position) {
+    const id = positionPanes(projectOf(projectId))?.[position];
+    if (!id) return NOTHING;
+    const before = answering.get(id), own = stopPane(id, position);
+    const answer = Promise.all([own, before]).then(([now, first]) => first ? { ...now, stopped: now.stopped || first.stopped, members: Math.max(now.members, first.members) } : now);
+    answering.set(id, answer);
+    try { return await answer; } finally { if (answering.get(id) === answer) answering.delete(id); }
+  }
+  return {
+    ownerStopped, isStopped, stopPosition,
+    // For the page: { ok: true }, or what did not stop in the owner's words.
+    async stopManager(projectId) {
+      const { t } = deps, project = projectOf(projectId);
+      if (!positionPanes(project)) return { ok: false, error: t(project ? '这个项目没有分成两个岗位。' : '项目不存在。') };
+      const { failed, kept, turnFailed } = await stopPosition(projectId, 'manager');
+      const problems = [turnFailed && t('工程经理没有停下来，请再试一次。'), failed.length && failure(failed),
+        !kept && t('“停止”没能保存到磁盘，重启 Kapelo 后工程经理可能会接着做。')].filter(Boolean);
+      return problems.length ? { ok: false, error: problems.join('') } : { ok: true };
+    },
+    // A run of the pane was declared or has begun: the stop may have come in the same moment.
+    memberStarted(id) { if (isStopped(id)) void stopMembers(id); },
+    membersBack: id => back(id, isStopped(id)),
+    // Every letter a position's conversation may show again when it is read from its history (kept-letters.cjs).
+    keptLetters({ terminalId: id }) {
+      const project = projectAt(id);
+      if (!positionOf(project, id)) return [];
+      try { return (deps.letters?.all?.(project.id) ?? []).map(letter => ({ ...feedLetter(letter), notice: deps.letters.noticeText([letter]) })); }
+      catch (error) { deps.report(error); return []; }
+    },
+    ownerSpoke(id) {
+      const project = projectAt(id);
+      if (!positionOf(project, id)) return;
+      if (stopOf(id)) letGo(project, id);
+      opening.want(project);
+      setImmediate(() => look(project.id));
+    },
+    event(s, event) {
+      if (event.replay) return;
+      const { terminalId: id } = s, going = carried.get(id);
+      if (event.type === 'turn.started' && going && going.clientMessageId === event.payload.clientMessageId) {
+        try { begun(going.project, id, going.letters); } catch (error) { deps.report(error); }
+        handBack(id);
+      }
+      if (!LOOK_ON.has(event.type)) return;
+      const project = projectAt(id);
+      // The router and the pane take the event in first.
+      if (project && (positionOf(project, id) || due.has(project.id) || renewals.has(id) || isOwed(id))) setImmediate(() => look(project.id));
+    },
+    // Tries now, or at the receiver's next idle point; the letters stay with their file until then. handedOver: a position has just written one.
+    deliverLetters(projectId, { handedOver = false } = {}) {
+      if (handedOver) opening.want(projectOf(projectId));
+      return look(projectId);
+    },
+    renewPosition(id) {
+      const project = projectAt(id);
+      if (!project) return;
+      if (!positionOf(project, id) && savedStop(id)) letGo(project, id);
+      renewals.add(id);
+      due.add(project.id);
+      return look(project.id);
+    },
+    startPosition(projectId, id) {
+      const agent = positionSeat(deps, id, projectOf(projectId)).seats()?.leadAgent ?? deps.defaultNativeAgent;
+      keepStop(id, null);
+      return deps.nativeSessions.start(id, { agent, resume: false });
+    },
+    close() { closed = true; clearTimeout(timer); timer = null; },
+  };
+}
+
 function createNativeHost(deps) {
-  const { trackSystemInput, ...roles } = createRoleDelivery(deps);
+  const cutOffs = createCutOffs(deps);
+  const { trackSystemInput, lettersUnderWay, nextRound, ...roles } = createRoleDelivery(deps, id => positions.isStopped(id), cutOffs);
+  const positions = createPositions(deps, { lettersUnderWay, nextRound, trackSystemInput, deliver: roles.deliverSystemNotice, flush: roles.flushRoleEnds }, cutOffs);
   // Main shares this provider's live catalog sources with the one-shot probe before the router loads.
   if (deps.seatModelRuntimes?.codex) {
     deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
   }
   const routerOptions = (directory, codex, codexFactory, providers) =>
-    nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds, roles.closeRoleDelivery);
+    nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds, roles.closeRoleDelivery, positions);
   return {
-    initializeNativeSessions: createNativeStartup(deps),
+    initializeNativeSessions: createNativeStartup(deps, positions),
     createClaudeProvider: createClaudeProvider.bind(null, deps),
     createCodexProvider: createCodexProvider.bind(null, deps),
-    wireNativeSessions: wireNativeSessions.bind(null, deps),
+    wireNativeSessions: wireNativeSessions.bind(null, deps, positions),
     nativeRouterOptions: routerOptions,
     registerUnavailableNative: registerUnavailableNative.bind(null, deps),
     ...roles,
+    roleInputEvent(s, event) { roles.roleInputEvent(s, event); positions.event(s, event); },
+    closeRoleDelivery() { positions.close(); roles.closeRoleDelivery(); },
+    resumeRoleBatches(s, project) { if (s) positions.membersBack(s.terminalId); return roles.resumeRoleBatches(s, project); },
+    cutOffEnd: cutOffs.endOf, memberStarted: positions.memberStarted, stopManager: positions.stopManager,
+    deliverLetters: positions.deliverLetters, stopPosition: positions.stopPosition, positionStopped: positions.isStopped,
+    renewPosition: positions.renewPosition, startPosition: positions.startPosition,
     tellMode: tellMode.bind(null, deps, trackSystemInput),
     tellRemoteRouting: tellRemoteRouting.bind(null, deps, trackSystemInput),
     nativeSubagent: nativeSubagent.bind(null, deps),

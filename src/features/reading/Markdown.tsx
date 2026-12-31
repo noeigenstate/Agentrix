@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import createDOMPurify, { type Config } from 'dompurify';
 import { linkPictures, readingMarked } from './markdown-escape';
@@ -7,7 +7,8 @@ import { DOCUMENTS, QUICK, parsedDocument, parsedMarkdown, useLongMarkdown } fro
 import { currentLanguage, t } from '../../shared/i18n';
 import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
-import { ownerAskParts } from '../../shared/owner-mention.ts';
+import { ownerAskParts, type OwnerAskPart } from '../../shared/owner-mention.ts';
+import { cutAtSlots } from './option-place.ts';
 import { motionReduced } from '../../shared/motion.ts';
 import { SHOWN } from './diagram-guard.ts';
 import { drawDiagrams, hasDiagrams, keepFont, leaveDiagrams } from './markdown-diagram.ts';
@@ -492,15 +493,18 @@ export function usePaced(text: string, growing: boolean, box?: RefObject<HTMLEle
 // cards: false in a view that draws no file cards, where every picture is a link by its words.
 // names: the team's, for the marks of members its paragraphs and items open with (its text has been through them already). to: whom
 // a written message goes to, its "@" mark opening the first line; above a paragraph that calls the owner it has a line of its own.
-export function Markdown({ text: latest, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead, names, to, quiet = false, whole: said, cards = true }: {
-  text: string; whole?: string; cards?: boolean; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode; names?: PlainNames; to?: string; quiet?: boolean;
+// slots: what stands in the text's slots, by their number (option-place.ts): the buttons of an open question.
+export function Markdown({ text: latest, softBreaks = false, ownerAsk = false, growing = false, paths = 'full', lead, names, to, quiet = false, whole: said, cards = true, slots }: {
+  text: string; whole?: string; cards?: boolean; softBreaks?: boolean; ownerAsk?: boolean; growing?: boolean; paths?: PathNames; lead?: ReactNode; names?: PlainNames; to?: string; quiet?: boolean; slots?: readonly ReactNode[];
 }) {
   const box = useRef<HTMLDivElement>(null), text = usePaced(latest, growing, box);
-  const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
-  if (!parts?.some(part => part.token)) return <MarkdownText text={text} said={said} cards={cards} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing}
+  const slotted = !!slots, parts = useMemo((): (OwnerAskPart & { slot?: number })[] | null => !ownerAsk ? null : !slotted ? ownerAskParts(text)
+    : ownerAskParts(text).flatMap(part => part.token ? [part] : cutAtSlots(part.text).map(cut => ({ ...cut, token: null }))), [text, ownerAsk, slotted]);
+  if (!parts?.some(part => part.token || part.slot !== undefined)) return <MarkdownText text={text} said={said} cards={cards} softBreaks={softBreaks} paths={paths} growing={growing} writing={growing}
     lead={lead} names={names} to={to} quiet={quiet} box={box} />;
-  const written = parts.filter(part => part.token || part.text.trim()), last = written.length - 1;
+  const written = parts.filter(part => part.token || part.slot !== undefined || part.text.trim()), last = written.length - 1;
   return <div className="reading-owner-parts" ref={box}>{to && written[0].token && <p className="reading-plain"><ToMark name={to} /></p>}{written.map((part, index) => {
+    if (part.slot !== undefined) return <Fragment key={index}>{slots?.[part.slot]}</Fragment>;
     const words = <MarkdownText key={index} text={part.text} said={said ?? text} cards={cards} softBreaks={softBreaks} paths={paths} growing={growing && index === last} writing={growing} names={names}
       to={index || part.token ? undefined : to} quiet={quiet} />;
     return part.token ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span>{words}</div> : words;

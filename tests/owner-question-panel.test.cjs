@@ -8,8 +8,9 @@ const { assertRule, readCss } = require('./helpers/css-rules.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const list = require('../src/features/owner-questions/question-list.ts');
+const { answering: isAnswering } = require('../src/features/owner-questions/answering.ts');
 
-const question = (id, at, rest = {}) => ({ id, projectId: 'p1', terminalId: 't1', at, text: `Question ${id}`, messageId: `native:s:${id}`, written: false, ...rest });
+const question = (id, at, rest = {}) => ({ id, projectId: 'p1', terminalId: 't1', at, text: `Question ${id}`, options: [], messageId: `native:s:${id}`, written: false, ...rest });
 const request = (id, at) => ({ id, kind: 'command', blocking: true, title: '', preview: 'npm test', questions: [], at });
 const entry = requests => ({ dismissed: null, handoff: null, model: { identity: { runtimeSessionId: 's9', provider: 'codex' }, requests } });
 const row = (key, { written = false, leaving = false } = {}) => ({ item: { key, at: 1, written, projectId: 'p1' }, leaving });
@@ -67,16 +68,19 @@ test('only a card the owner answered here takes them into the next field; one th
   assert.deepEqual([focusAfter(false), focusAfter(true)], ['next card', 'next field']);
 });
 
+// Each card asks a question of its own: what is on its way is kept by the question's id.
+let asked = 0;
 function answering(t, ownerQuestions) {
   stubGlobals(t, { window: { agentrix: { ownerQuestions } } });
   const view = hookHarness('src/features/owner-questions/QuestionCard.tsx', { '@phosphor-icons/react': icons, './i18n': words, './useSeatNames.ts': {}, './agent-label.ts': {}, './role-steps.ts': {},
-    './speaker.ts': {}, './time.ts': {}, './useNow.ts': {}, './user-speaker.ts': {}, './NativeRequestCard': {}, './feed-parts': { Markdown: () => null } });
+    './speaker.ts': {}, './time.ts': {}, './useNow.ts': {}, './user-speaker.ts': {}, './NativeRequestCard': {}, './feed-parts': { Markdown: () => null },
+    './QuestionOptions': { QuestionOptions: () => null, useAnswering: isAnswering } });
   t.after(() => view.dispose());
-  const box = { value: '' }, draw = () => elements(view.render('Answer', { question: question('q', 1), who: 'Lead', projectId: 'p1', showIt: null }).result);
+  const id = `q${++asked}`, box = { value: '' }, draw = () => elements(view.render('Answer', { question: question(id, 1), who: 'Lead', projectId: 'p1', showIt: null }).result);
   const field = () => { const node = draw().find(({ type }) => type === 'textarea'); node.props.ref.current = box; return node.props; };
   const press = (rest = {}) => field().onKeyDown({ key: 'Enter', shiftKey: false, repeat: false, nativeEvent: { isComposing: false }, preventDefault() {}, ...rest });
   const button = label => draw().find(({ type, props }) => type === 'button' && props.children === label)?.props;
-  return { box, draw, field, press, button, type: value => { box.value = value; field().onInput({ currentTarget: box }); } };
+  return { id, box, draw, field, press, button, type: value => { box.value = value; field().onInput({ currentTarget: box }); } };
 }
 
 test('Enter sends the words once; Shift+Enter, an input method, a held key and an empty field send nothing', async t => {
@@ -87,7 +91,7 @@ test('Enter sends the words once; Shift+Enter, an input method, a held key and a
   card.press({ shiftKey: true }); card.press({ nativeEvent: { isComposing: true } }); card.press({ repeat: true });
   assert.deepEqual(sent, []);
   card.press(); card.press();
-  assert.deepEqual(sent, [['q', '30 seconds']]);
+  assert.deepEqual(sent, [[card.id, '30 seconds']]);
   assert.equal(card.field().readOnly, true);
   assert.equal(card.button('不用回答').disabled, true);
 });
@@ -107,7 +111,7 @@ test('a refused answer keeps its words, says why and can go again; so does a cal
 test('a question that needs no answer is settled by its id', async t => {
   const settled = [], card = answering(t, { settle: async id => { settled.push(id); return { ok: true, value: null }; } });
   card.button('不用回答').onClick(); await settle();
-  assert.deepEqual(settled, ['q']);
+  assert.deepEqual(settled, [card.id]);
 });
 
 test('the panel draws a card for each, whole and named, the written ones under their heading, a request in its own session; closed it is hidden', t => {

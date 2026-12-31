@@ -8,7 +8,8 @@ import { programText } from '../bench/lib/program.cjs';
 export const UNREAD = '未取到';
 const UNKNOWN = '未知';
 // team-same: a team whose builder seats ran on the orchestrator's model (bench/run.cjs --same-model), kept apart from team.
-export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-same': '团队（开发席位同总指挥模型）', 'team-wide': '团队（4 个开发席位）',
+export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-probe': '团队（中途提问）',
+  'two-lead': '研究员和工程经理', 'two-lead-probe': '研究员和工程经理（中途提问）', 'team-same': '团队（开发席位同总指挥模型）', 'team-wide': '团队（4 个开发席位）',
   'multi-claude': 'Claude 自带多代理', 'multi-codex': 'Codex 自带多代理', 'multi-agy': 'Antigravity 自带多代理' };
 const SUBAGENT = 'orchestrator-subagent';
 // The computer counts as busy when programs outside the run took this share of its whole processor on average while the task was
@@ -49,7 +50,7 @@ const strictRow = strict => strict === null ? null : { missed: strict?.missed?.l
 // One run as the tables use it, from bench/run.cjs's results.json; a field the run never reached stays null.
 export function runRow(results, dir = null) {
   const usage = results.usage, runs = usage?.runs ?? [];
-  const parts = usage ? [usage.orchestrator ?? {}, ...runs] : [];
+  const parts = usage ? [usage.orchestrator ?? {}, ...usage.researcher ? [usage.researcher] : [], ...runs] : [];
   const tests = value => ({ passed: known(value?.passed) ? value.passed : null, failed: known(value?.failed) ? value.failed : null });
   return { task: String(results.task), mode: results.mode, status: results.status ?? 'error', error: results.error ?? null, dir, app: results.app ?? null, side: results.side ?? null,
     startedAt: known(results.startedAt) ? results.startedAt : null, elapsedMs: known(results.elapsedMs) ? results.elapsedMs : null,
@@ -58,6 +59,7 @@ export function runRow(results, dir = null) {
     roleRuns: usage ? runs.filter(run => run.seat !== SUBAGENT).map(run => ({ seat: run.seat, model: run.model ?? null })) : null,
     subagents: runs.filter(run => run.seat === SUBAGENT).map(run => ({ seat: run.seat, model: run.model ?? null })),
     input: total(parts.map(part => part.inputTokens)), output: total(parts.map(part => part.outputTokens)), team: results.team ?? null,
+    twoLead: results.twoLead ?? null, researcher: usage?.researcher ?? null, probes: results.probes ?? null,
     resources: resourceRow(readResources(dir)) };
 }
 
@@ -99,7 +101,7 @@ export function readGroups(targets, options = {}) {
   return { label: options.label ?? groups.map(group => group.label).join(' + '), sides, runs: sides ? runs : runs.map(run => ({ ...run, side: null })) };
 }
 
-const MODE_ORDER = ['solo', 'team', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
+const MODE_ORDER = ['solo', 'team', 'team-probe', 'two-lead', 'two-lead-probe', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
 
 const started = run => run.startedAt ?? Infinity;
 const inOrder = runs => [...runs].sort((a, b) => started(a) - started(b));
@@ -167,6 +169,40 @@ function medianCells({ task, mode, side, runs }) {
 const SUMMARY_HEAD = ['题号', '模式', '第几次', '状态', '用时（秒）', '可见测试 过/失败', '隐藏测试 过/失败', '总指挥轮数',
   '角色运行（次数：席位 模型 ×次）', '输入 token', '输出 token', ...RESOURCES.map(([head]) => head), '更严验收 漏/总', '电脑忙不忙'];
 
+const LEADS_HEAD = ['题号', '模式', '第几次', '交出任务（秒）', '信件 研究员写的 / 工程经理写的', '轮数 研究员 / 工程经理', '研究员 输入 / 输出 token',
+  '问一 第一个字 / 最后一个字（秒）', '问二', '问三', '答对', '工作没被打断'];
+const LEADS_NOTES = ['- “总指挥轮数”在两个岗位时是工程经理的；输入和输出 token 的合计含研究员。交出任务：从主人发出题目到研究员写下第一封任务信。',
+  '- 问一到问三：工作进行中问主人那边的对话（两个岗位时是研究员，团队时是总指挥）三个固定的小问题，从发出到回答的第一个字和最后一个字。“没问”是活先做完了。',
+  '- 工作没被打断：提问时正在进行的那一轮正常结束，没有在里面回答问题，工程经理也没有因此收到信。中位数把一组里的回答合在一起算。'];
+const askedOf = run => (run.probes ?? []).filter(probe => probe.asked);
+const waitCell = (first, last) => number(known(first) ? first / 1000 : null) + ' / ' + number(known(last) ? last / 1000 : null);
+const probeCell = probe => !probe?.asked ? '没问' : known(probe.firstWordMs) ? waitCell(probe.firstWordMs, probe.lastWordMs) : probe.refused ? '没收下' : '没回答';
+const share = (run, field) => run.probes ? askedOf(run).filter(probe => probe[field] === true).length + '/' + askedOf(run).length : '—';
+const pair = (run, a, b) => run.twoLead ? number(a) + ' / ' + number(b) : '—';
+
+function leadsCells(run, index) {
+  const { twoLead, researcher } = run;
+  return [run.task, modeName(run), String(index + 1), seconds(twoLead?.handOverMs), pair(run, twoLead?.letters?.toManager, twoLead?.letters?.toResearcher),
+    pair(run, twoLead?.turns?.researcher, twoLead?.turns?.manager), twoLead ? tokens(researcher?.inputTokens) + ' / ' + tokens(researcher?.outputTokens) : '—',
+    ...[0, 1, 2].map(at => run.probes ? probeCell(run.probes[at]) : '—'), share(run, 'correct'), share(run, 'untouched')];
+}
+function leadsMedian({ task, mode, side, runs }) {
+  const of = read => median(runs.map(read)), waits = runs.flatMap(askedOf);
+  const cell = (a, b, text = number) => runs.some(run => run.twoLead) ? text(of(a)) + ' / ' + text(of(b)) : '—';
+  return [task, modeName({ mode, side }), '中位数', seconds(of(run => run.twoLead?.handOverMs)),
+    cell(run => run.twoLead?.letters?.toManager, run => run.twoLead?.letters?.toResearcher), cell(run => run.twoLead?.turns?.researcher, run => run.twoLead?.turns?.manager),
+    cell(run => run.researcher?.inputTokens, run => run.researcher?.outputTokens, tokens),
+    waits.length ? '三问合计 ' + waitCell(median(waits.map(probe => probe.firstWordMs)), median(waits.map(probe => probe.lastWordMs))) : '—', '', '',
+    ...['correct', 'untouched'].map(field => waits.length ? waits.filter(probe => probe[field] === true).length + '/' + waits.length : '—')];
+}
+// Two positions and the owner's wait, only where a run has either.
+function leadsSection(runs) {
+  const groups = byTaskAndMode(runs.filter(run => run.twoLead || run.probes));
+  if (!groups.length) return [];
+  const lines = groups.flatMap(group => [...group.runs.map((run, index) => row(leadsCells(run, index))), ...group.runs.length > 1 ? [row(leadsMedian(group))] : []]);
+  return ['## 两个岗位和主人的等待', '', ...table(LEADS_HEAD, lines), '', ...LEADS_NOTES, ''];
+}
+
 const seatText = item => item.seat + ' ' + (item.model ?? '默认模型') + '（' + [item.effort ?? '默认强度', item.fast ? '快速' : null].filter(Boolean).join('，') + '）';
 
 // Each distinct team the runs used, by mode, with the tasks that used it: the orchestrator and every seat with model and effort.
@@ -213,6 +249,7 @@ export function summaryMarkdown({ label, runs, sides = null }) {
     ...sides ? ['## 两个软件的对比', '', ...rangeTable(a, b), '', ...RANGE_NOTES, ''] : [],
     '## 团队（来自结果里的 team）', '', ...leadLine(runs), ...sides ? [a, b].flatMap(teamsOf) : teamsText(runs), '',
     ...table(SUMMARY_HEAD, lines), '',
+    ...leadsSection(runs),
     ...errors.length ? ['## 出错原因', '', ...errors, ''] : [],
     '## 说明', '',
     '- 用时：从发出题目到总指挥空闲、没有角色在运行且之后 60 秒内没有新的一轮；超时和出错没有用时。中位数的用时只算完成的运行。',

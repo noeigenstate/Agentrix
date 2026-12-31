@@ -1,0 +1,23 @@
+/* What the two positions of a lead say to each other: one quiet line on the content edge, which unfolds to the letter. */
+.position-line { display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); min-width: 0; --edge: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
+.position-line-mark { display: grid; place-items: center; height: var(--h-control); color: var(--text-3); }
+.position-line-head { display: flex; align-items: center; justify-self: start; gap: var(--space-2); min-width: 0; max-width: calc(100% - var(--edge) + 8px); min-height: var(--h-control);
+  margin-left: calc(var(--edge) - 8px); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
+  font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
+.position-line-head:hover { background: var(--bg-hover); color: var(--text-1); }
+.position-line-who { flex: none; color: var(--text-3); }
+.position-line-what { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.position-line-head time { flex: none; color: var(--text-3); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; }
+.position-line-head > svg { flex: none; color: var(--text-3); }
+.position-line-head[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.position-line-text { grid-column: 2; max-width: calc(52 * var(--fs-ui)); margin: 0 0 var(--space-3) var(--edge); color: var(--text-2); font-size: var(--fs-ui); line-height: var(--lh-body);
+  white-space: pre-line; overflow-wrap: anywhere; }
+/* A small card shows the newest line only, its names over its words. */
+.project-panel:not(.is-focused) .position-line:not(.is-newest) { display: none; }
+@container reading-scroll (max-width: 480px) {
+  .position-line { grid-template-columns: minmax(0, 1fr); }
+  .position-line-mark { display: none; }
+  .position-line-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 var(--space-2); padding-block: var(--space-1); }
+  .position-line-what { grid-area: 2 / 1; }
+  .position-line-text { grid-column: 1; }
+}

@@ -9,7 +9,8 @@ seat's CLI natively; in an SSH project its own start asks main for the pane's te
 
 ## Interface
 - `ProjectTerminals` (`src/features/terminal/ProjectTerminals.tsx`) — the terminal splits of one project card, each with the owner's terminal, the native session view or the lead start (`LeadStart.tsx`: a split with no session is the room's earlier conversations and the message box; the owner's first message starts the orchestrator seat's CLI and waits in `src/shared/first-message.ts` for the conversation view that takes the split over, or, with a picture, a video or a file attached, whole among the split's unsent drafts (`sendFirst` in `src/features/native-session/draft-handoff.ts`); sent before it is known which CLIs are installed, it shows as sent at once and goes by itself when they are, and comes back to the box with the reason if the CLI cannot start; the start on its way in a pane is kept in `lead-starts.ts`, outside the box)
-- `useActiveTerminal` (`src/features/terminal/active-terminal.ts`) — the split a project's reader last picked, and `setActiveTerminal` to pick one
+- `useActiveTerminal` (`src/features/terminal/active-terminal.ts`) — the split a project's reader last picked, `setActiveTerminal` to pick one, and `showPosition` to show one of the two positions of a split lead
+- `positionShown` (`src/features/terminal/position-shown.ts`) — which of a project's two positions has its conversation shown (the Researcher's first), null with one lead; `watchPicks` tells of a change
 - `visibleTerminals` (`src/features/terminal/terminal-visibility.ts`) — the splits a small card or an expanded project shows, and `terminalInUse` (the picked split, else the first)
 - `findPathCandidates` (`src/features/terminal/terminal-links.ts`) — the paths and links in a line of text, shared with the conversation view
 - `terminalFontFamily` (`src/features/terminal/terminal-font.ts`) — the CSS font list for the chosen terminal fonts
@@ -20,6 +21,7 @@ seat's CLI natively; in an SSH project its own start asks main for the pane's te
 ## May import
 - `src/shared/**`
 - `electron/features/cli-adapters/*.mjs` (CLI labels and supported launch channels)
+- `src/features/manager-work/work-list.ts` (what the small card's line says of the manager's tasks)
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/reading/feed-parts.ts` (the parts the lead start draws the owner's words with)
 - `src/features/room/RoomHistory.tsx` (the room's earlier conversations above the lead start)

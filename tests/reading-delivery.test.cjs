@@ -16,6 +16,7 @@ const stubs = {
   './file-popup': { showPopup() {} }, './i18n': { currentLanguage: () => 'en', t: text => text },
   './UserAvatar': { UserAvatar: () => null }, './PendingPromptEntries': { UserMessage: () => null },
   './MessageMenu': { MessageCard: props => React.createElement('div', { 'data-text': props.text, 'data-has-menu': String(Boolean(props.quote)) }, props.children) },
+  './MessageOptions': { MessageOptions: ({ text, children }) => children(text) },
   './Timeline': { AgentMark: () => null, AgentTurnItem: ({ children }) => React.createElement('section', null, children), stepTime: () => '', TimelineStep: ({ children }) => React.createElement('section', null, children) },
   './ResultCard': { groupSummary: () => '', ImageProgress: () => null, StepState: () => null }, './ReplyQuote': {},
   './useVisibleTail': require('../src/features/reading/useVisibleTail.ts'),

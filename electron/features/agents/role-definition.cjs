@@ -10,7 +10,7 @@ const OWNER_FORMATS = [
   REPLY_OPENING,
   'Coworker prose; no **label**: lists/slogans/extras.',
   'Picture if clearer: table to compare, ```mermaid (no block/packet/venn) for flows/schemes/numbers, ```3d (flowchart, subgraph=layer) for layers. Callout: real risk only.',
-  '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+  '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++',
 ].join('\n');
 const OWNER_CHAT_RULE = [
   'Owner chat, not code/commits/briefs/fixed formats:',
@@ -22,12 +22,12 @@ const OWNER_CHAT_RULE = [
 const REPORT_RULE = Object.freeze({
   zh: [
     '用大白话先说结论或主人要做的事，只写影响决定的内容，不逐条复述过程，不写路径、命令或代码名，可附本机预览路径。',
-    `需要主人决定的事单独成段，以 ${OWNER_MENTIONS.zh} 开头，写明选项、建议和理由。不需要主人决定时不要 @。`,
+    `需要主人决定的事单独成段，以 ${OWNER_MENTIONS.zh} 开头，一段只问一个问题并写明理由；选项紧接在下面列成列表，建议的放第一个。不需要主人决定时不要 @。`,
     OWNER_CHAT_RULE,
   ].join('\n'),
   en: [
     'No paths/commands/code; local previews OK.',
-    `Start a paragraph with ${OWNER_MENTIONS.en} only for decisions (options, recommendation, why).`,
+    `Start an ${OWNER_MENTIONS.en} paragraph only to ask: one question, why, options as a list right below, recommended first.`,
     OWNER_CHAT_RULE,
   ].join('\n'),
 });

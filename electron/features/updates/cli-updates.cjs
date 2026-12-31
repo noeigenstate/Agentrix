@@ -2,6 +2,7 @@ const { spawn, execFile } = require('node:child_process');
 const { adapters, adapterOf } = require('../cli-adapters/registry.cjs');
 const { releaseVersion, updatePlan } = require('../cli-adapters/capabilities.mjs');
 const { listProcesses, endProcesses, holdersOf, describe } = require('./program-holders.cjs');
+const { ownPid } = require('../../shared/own-child.cjs');
 
 // The first check waits until the window and restored sessions are up; nothing on the startup path waits for it.
 const CHECK_DELAY_MS = 20_000, CHECK_TIMEOUT_MS = 8000, UPDATE_TIMEOUT_MS = 5 * 60_000, STOP_TIMEOUT_MS = 30_000;
@@ -38,7 +39,8 @@ function runCommand({ launch, kill, platform, env }, [file, args], timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true;
         // Killing only cmd.exe leaves npm running, so its whole tree is stopped.
-        if (platform === 'win32' && child.pid) kill('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => child.kill());
+        const pid = platform === 'win32' && ownPid(child);
+        if (pid) kill('taskkill.exe', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }, () => child.kill());
         else child.kill();
       }, timeoutMs);
     } catch (error) { finish({ error: error.message }); }

@@ -41,10 +41,11 @@ export function stuckWords(stuck: MemberStuck, now: number, t: Translate) {
 
 const clock = (at: number) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; };
 
-// "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线.
-export function offlineWords(presence: MemberPresence, t: Translate) {
+// "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线. split: the lead is two positions, and the team's is the manager.
+export function offlineWords(presence: MemberPresence, t: Translate, split = false) {
   const reason = presence.reason && Object.hasOwn(OFFLINE_WORDS, presence.reason) ? presence.reason : null;
   if (!reason) return t('离线');
-  const why = reason === 'quota_exhausted' && presence.resetsAt ? t('额度用完了，{time} 恢复', { time: clock(presence.resetsAt) }) : t(OFFLINE_WORDS[reason]);
+  const why = reason === 'quota_exhausted' && presence.resetsAt ? t('额度用完了，{time} 恢复', { time: clock(presence.resetsAt) })
+    : split && reason === 'no_lead' ? t('工程经理没在运行') : t(OFFLINE_WORDS[reason]);
   return t('离线 · {reason}', { reason: why });
 }

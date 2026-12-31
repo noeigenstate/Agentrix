@@ -4,6 +4,8 @@ const { createHash } = require('node:crypto');
 const { isDispatchAgent, validSeat } = require('./dispatch-events.cjs');
 const { workerOf, agentOfModel } = require('../cli-adapters/workers.cjs');
 const { canonicalSeat, launchCandidates, replicaOfSeat, MAX_SEAT_REPLICAS } = require('./call-seat.cjs');
+const { leadRunSnapshot, readLeadTurn } = require('./lead-runs.cjs');
+const { positionOf, positionPanes } = require('../../shared/positions.mjs');
 
 const samePath = (left, right) => typeof left === 'string' && typeof right === 'string' && path.isAbsolute(left) && path.isAbsolute(right)
   && (process.platform === 'win32' ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right));
@@ -20,8 +22,18 @@ const inside = (root, folder) => {
   return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 };
 
+// The members the Engineering Manager has at work, from its own signed list. The call history knows an end the manager has not read yet.
+async function managerMembers({ sessions, callsOf }, project) {
+  const id = positionPanes(project)?.manager, session = sessions.get(id);
+  if (!session?.bootstrapFile) return [];
+  const calls = callsOf?.(session, project);
+  const rows = await leadRunSnapshot(session.bootstrapFile, { terminalId: id, sessionKey: session.sessionKey, projectPath: project.path,
+    calls: calls && { get: run => calls.byId(`dispatch:${run}`) } });
+  return rows.filter(row => row.status === 'running').map(({ run_id: run, seat, title }) => ({ id: run, seat, title }));
+}
+
 // A lead control connection binds the pane's own conductor conversation to a local folder of its project, and nothing else.
-async function resolveLeadRegistration({ sessions, store, locateTeam, routing }, registration, refusal, leadMode) {
+async function resolveLeadRegistration({ sessions, store, locateTeam, routing, callsOf }, registration, refusal, leadMode) {
   const project = store.findTerminal(registration.projectId)?.project;
   if (project.kind !== 'local') return { refused: 'dispatch.remote_project' };
   if (routing?.seatsInfo?.(project.id)?.conductor !== true) return { refused: 'dispatch.conductor_off', leadMode: leadMode() };
@@ -36,7 +48,9 @@ async function resolveLeadRegistration({ sessions, store, locateTeam, routing },
   if (!bound) return { refused: 'dispatch.project_mismatch', leadMode: leadMode() };
   const mode = leadMode();
   if (!mode || !sessions.get(registration.projectId).cliActive) return { refused: 'dispatch.session_mismatch' };
-  return { lead: { projectId: registration.projectId, project, cwd: registration.cwd, leadMode: mode, local: true } };
+  const position = positionOf(project, registration.projectId), { bootstrapFile } = sessions.get(registration.projectId);
+  return { lead: { projectId: registration.projectId, project, cwd: registration.cwd, leadMode: mode, local: true,
+    ...(position && { position, turn: () => readLeadTurn(bootstrapFile), members: () => managerMembers({ sessions, callsOf }, project) }) } };
 }
 
 const teamMembers = team => (team.roles ?? []).filter(role => role && typeof role === 'object' && role.enabled && role.kind !== 'lead');
@@ -123,12 +137,15 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   let refused = refusal();
   if (refused) return { refused };
   const leadMode = () => workerOf(session.agent)?.leadMode?.(session.nativeStructured) ?? (session.agent ? null : 'codex');
+  // Whatever its helper declared, a member of the Researcher only reads. The helper is told so with every answer (`readsOnly`), as Codex
+  // runs by the helper's own arguments.
+  const reads = positionOf(project, registration.projectId) === 'researcher', rights = reads && { readsOnly: true };
   const refuse = code => {
     const auth = refusal();
-    return auth ? { refused: auth } : { refused: code, leadMode: leadMode() };
+    return auth ? { refused: auth } : { refused: code, leadMode: leadMode(), ...rights };
   };
   if (!leadMode()) return { refused: 'dispatch.control_unbound' };
-  if (registration.leadControl === true) return resolveLeadRegistration({ sessions, store, locateTeam, routing }, registration, refusal, leadMode);
+  if (registration.leadControl === true) return resolveLeadRegistration({ sessions, store, locateTeam, routing, callsOf }, registration, refusal, leadMode);
   if (typeof registration.cwd !== 'string' || !path.isAbsolute(registration.cwd) || !isDispatchAgent(registration.agent)
     || !validScope(registration.allow) || typeof registration.readOnly !== 'boolean') return refuse('dispatch.control_unbound');
   const [location, parent] = await Promise.all([locateTeam(registration.cwd, { details: true }), locateTeam(project.path, { details: true })]);
@@ -159,8 +176,8 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   if (!mode) return { refused: 'dispatch.control_unbound' };
   const local = project.kind !== 'ssh';
   const enabled = (routing?.seatsInfo?.(project.id)?.roles ?? []).filter(role => role?.enabled).map(role => role.id);
-  return { run: { runId: worker.id, projectId: registration.projectId, agent: worker.agent, cwd: worker.cwd, worktree: worker.cwd,
-    allow: [...worker.allow], readOnly: worker.readOnly === true || ['调查', '审查'].includes(worker.role) || registration.readOnly,
+  return { ...rights, run: { runId: worker.id, projectId: registration.projectId, agent: worker.agent, cwd: worker.cwd, worktree: worker.cwd,
+    allow: reads ? [] : [...worker.allow], readOnly: reads || worker.readOnly === true || ['调查', '审查'].includes(worker.role) || registration.readOnly,
     local, leadMode: mode, ...registeredSeat(worker.seat, enabled) } };
 }
 

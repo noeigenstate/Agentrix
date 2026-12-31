@@ -2,6 +2,8 @@ const { projectSvgInk } = require('../project-svg.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { paneWorking, paneWaiting } = require('../features/terminal-events/turn-activity.cjs');
+const { positionPanes } = require('../shared/positions.mjs');
+const { createManagerWork } = require('./manager-work.cjs');
 
 const SVG_CACHE_LIMIT = 64;
 const svgCache = new Map();
@@ -373,6 +375,9 @@ function createPublicState(host) {
           kind: p.kind || 'local', ssh: p.ssh || null,
           ...(p.image ? { image: themedProjectImage(p.image) } : {}),
           ...(p.imageMode ? { imageMode: p.imageMode } : {}),
+          ...(positionPanes(p) && { positions: p.positions }),
+          // The Engineering Manager's tasks and the member runs started for each; null with one lead.
+          work: host.managerWork?.of(p) ?? null,
           branch: getBranch(p.id) || '',
           terminals, sessionId: first.sessionId, status,
           cliActive: activeCodex.length > 0, codexActivity: activity, agent: activeCodex[0]?.agent || null,
@@ -427,4 +432,4 @@ function createPublicState(host) {
   return { findProject, folderOf, publicState, terminalIds, shownTerminalIds, reorderTerminals, disposeProjectTerminals };
 }
 
-module.exports = { briefAction, createPublicState, createStateBroadcaster, projectTerminalIds, terminalUsage, themedProjectImage };
+module.exports = { briefAction, createManagerWork, createPublicState, createStateBroadcaster, projectTerminalIds, terminalUsage, themedProjectImage };

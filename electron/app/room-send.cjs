@@ -6,6 +6,7 @@ const { createRoomPending, hasSegment, messageIdPattern, OFFLINE_TTL, pendingDel
 const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
 const { replicaOfSeat, formatSeatReplica } = require('../features/routing/seat-rules.mjs');
 const { seatOf, roomSeatName, ownerText, fitMessage, inboxRoom, SERVER_ROOM, RESUME_GONE } = require('./room-launch.cjs');
+const { noLead } = require('../features/agents/interventions.cjs');
 
 const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
 const switched = '这里已经换成新的对话，消息没有发出。';
@@ -19,7 +20,8 @@ const ENDED_ONLY = '这次任务已经结束，但没有接着做：{reason}';
 const OUTCOME_LIMIT = 64;
 const RUN_ENDED = '接收这条消息的任务已经结束，消息没有送到，请再发一次。';
 const RUN_LOST = '找不到接收这条消息的任务，它可能已经结束。请重新 @ 角色再发。';
-const NO_LEAD = '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。';
+// Of an SSH project, whose lead is never split.
+const NO_LEAD = noLead();
 const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 // The roster seat a run holds: the lead may have named it by an alias such as developer/frontend.
 const seatIn = (room, seat) => seatOf(seat, room.roles.map(role => role.id));

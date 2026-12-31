@@ -35,7 +35,9 @@ export type NativePendingInput = { clientMessageId: string; text: string; images
 export type NativeDraft = { version: number; text: string; images: string[]; undelivered: NativePendingInput[] };
 export type NativeHandoff = { changeId: number; draft: NativeDraft };
 export type NativeHandoffReceipt = { changeId: number; version: number; accepted: boolean };
-export type AgentItemKind = 'user-message' | 'agent-message' | 'reasoning-summary' | 'command' | 'file-change' | 'tool' | 'plan' | 'web' | 'other';
+export type AgentItemKind = 'user-message' | 'agent-message' | 'reasoning-summary' | 'command' | 'file-change' | 'tool' | 'plan' | 'web' | 'other'
+  // A letter between a project's two positions: content.letter (types.ts, Letter).
+  | 'letter';
 export type AgentItemStatus = 'in-progress' | 'running' | 'pending' | 'completed' | 'failed' | 'interrupted' | 'unknown';
 export type RoutingValues = { model: string | null; effort: string | null; fast: FastMode | null };
 export type TokenCounts = { input: number | null; cachedInput: number | null; cacheWrite: number | null; output: number | null; reasoning: number | null };

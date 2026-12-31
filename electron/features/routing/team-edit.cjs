@@ -12,6 +12,8 @@ const { readLeadRolesSync, roleAnswerRead } = require('../agents/lead-runs.cjs')
 const { canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { defaultEffortFor } = require('./model-seats.cjs');
 const { ROLE_ACCESS } = require('./role-definition.mjs');
+const { positionPanes } = require('../../shared/positions.mjs');
+const { RESEARCH_LEAD, positionSeats } = require('./position-seats.cjs');
 const { nextRoleId, normalizeRoleText, validCustomRoleId } = require('./role-rules.mjs');
 const { adapterOfModel, effortRuledOut, resolveSeatFast, validModel } = require('./seat-rules.mjs');
 const { resolveTeam } = require('./team-roles.cjs');
@@ -21,8 +23,10 @@ const FORMAT = 'agentrix.team-changes';
 const KEPT = 100, OPEN = 5;
 const FIELDS = {
   create: ['name', 'description', 'access', 'model', 'effort', 'from'], change: ['role', 'name', 'description', 'access', 'model', 'effort'],
-  enable: ['role'], disable: ['role'], remove: ['role'],
+  enable: ['role'], disable: ['role'], remove: ['role'], split_lead: [], join_leads: [],
 };
+// The two that split the lead into two positions or join them: they switch the Researcher's seat, and main matches the panes to it.
+const POSITION_ACTIONS = ['split_lead', 'join_leads'];
 // The state an answer of the owner leaves, and the one it starts from.
 const ANSWERS = { allow: ['asking', 'done'], decline: ['asking', 'declined'], undo: ['done', 'undone'] };
 const RETRY = '团队设置暂时保存不了，请重试。', MOVED = '团队设置已经变了。';
@@ -42,8 +46,8 @@ const rank = access => ROLE_ACCESS.indexOf(access);
 // `lead` is what the tool answers the lead with, `owner` what the window shows the owner.
 const stop = (lead, owner = MOVED) => { throw Object.assign(new Error(owner), { refusal: lead }); };
 
-const roleIn = (team, id) => {
-  const { row, seat } = team.find(item => item.row.id === id);
+const roleIn = ({ team, researchLead }, id) => {
+  const { row, seat } = [...team, researchLead].find(item => item.row.id === id);
   return { seat: id, name: row.name, model: seat?.model ?? '', effort: seat?.effort ?? '', access: row.definition.access, enabled: row.enabled };
 };
 
@@ -77,14 +81,21 @@ function newRole({ config, team, entry, catalog }, input, { wanted, taken = [] }
 }
 
 function memberOf(team, id, entry) {
-  if (id === entry.seats[0]) stop('The lead\'s own seat is the owner\'s to set: edit_team never touches it.');
+  if (id === entry.seats[0] || id === RESEARCH_LEAD) stop('The lead\'s own seat is the owner\'s to set: edit_team never touches it.');
   return team.find(item => item.row.id === id) ?? stop(`There is no role "${id}" in this project. Its roles: `
     + `${team.filter(item => item.row.kind !== 'lead').map(({ row }) => `${row.id}${row.enabled ? '' : ' (off)'}`).join(', ')}.`);
+}
+
+function positionPlan({ config, researchLead }, enabled) {
+  if (enabled && !config.conductor) stop('Two leads need conductor mode, which is off in this project.');
+  if (researchLead.row.enabled === enabled) stop(enabled ? 'This project has two leads already.' : 'This project has one lead already.');
+  return { seat: RESEARCH_LEAD, access: 'read', asks: false, role: { ...config.roles[RESEARCH_LEAD], enabled } };
 }
 
 // What an action makes of one role: its settings (null: removed), its id, its access and whether the owner has to allow it first.
 // mayLeave(id) refuses while something keeps the role on the team.
 function planned(now, action, input, { mayLeave, ...made } = {}) {
+  if (POSITION_ACTIONS.includes(action)) return positionPlan(now, action === 'split_lead');
   if (action === 'create') return newRole(now, input, made);
   const { config, team, entry, catalog } = now, { row, seat } = memberOf(team, input.role, entry), { id } = row;
   const role = { ...config.roles[id], enabled: row.enabled }, { access } = row.definition;
@@ -154,7 +165,7 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
     }
     // holds: whether a change is in these settings and nobody but the lead has edited its role since.
     const active = config ?? context.template, holds = id => !!saved.digest && made.some(item => item.id === id && !item.edited);
-    return { project, holds, digest: saved.digest ?? null, config: active, entry, catalog, defaults, team: resolveTeam(entry, active, defaults).team };
+    return { project, holds, digest: saved.digest ?? null, config: active, entry, catalog, defaults, ...resolveTeam(entry, active, defaults) };
   }
   const withRole = ({ config }, id, role, order = config.order) => {
     const { [id]: _old, ...others } = config.roles, { order: _order, ...rest } = config;
@@ -209,7 +220,9 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
   function finish(change) {
     const { state, mark } = change.saving;
     delete change.saving;
-    turn(change, state, state === 'undone' ? {} : mark && { team: [mark, teamMark(change.projectId)] });
+    // The leads learn of a split or a join by their new instructions, not from here.
+    const news = change.role.seat !== RESEARCH_LEAD;
+    turn(change, state, state === 'undone' ? news && {} : mark && { team: [mark, teamMark(change.projectId)] });
   }
   // A change that has no state yet was never made.
   function giveUp(change) {
@@ -250,15 +263,27 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
   // Saves a planned change and keeps what an undo needs: the role before and after, and the order of the cards.
   function apply(change, now, plan, mark) {
     const id = plan.seat, wanted = withRole(now, id, plan.role), config = check(now, wanted);
-    const role = plan.role ? roleIn(resolveTeam(now.entry, config, now.defaults).team, id) : { ...roleIn(now.team, id), enabled: false };
+    const role = plan.role ? roleIn(resolveTeam(now.entry, config, now.defaults), id) : { ...roleIn(now, id), enabled: false };
     Object.assign(change, { role, before: now.config.roles[id] ?? null, after: config.roles[id] ?? null, order: [now.config.order ?? null, config.order ?? null] });
     commit(change, now, wanted, 'done', mark);
+  }
+  // What would keep main from opening the Researcher's conversation, found before the choice is saved.
+  function maySplit(project) {
+    const talks = [project, ...project.terminals ?? []].map(({ id }) => sessionOf(id)).filter(session => session?.nativeStructured && session.status !== 'exited');
+    if (talks.length > 1) {
+      stop('Another conversation of this project is open. Ask the owner to close it, then split again.', '这个项目开着另一个对话。先关掉它，再分成两个岗位。');
+    }
+    if (!positionSeats(routing().seatsInfo(project.id), 'researcher')?.leadAgent) {
+      stop('The CLI of the Researcher\'s model cannot run here. Tell the owner: another model can be chosen in the team settings.',
+        '研究员的模型现在用不了。先在团队设置里给它换一个，再分成两个岗位。');
+    }
   }
   function restore(project, change) {
     const now = teamNow(project), id = change.role.seat, [before, after] = change.order, role = now.config.roles[id] ?? null, holds = now.holds(change.id);
     // No edit of the owner since: whoever has a removed role's seat id came with a later change of the lead.
     if (holds && role && change.action === 'remove') throw new Error(`请先撤销新建的角色“${role.name}”，它占着这个角色原来的位置。`);
     if (!holds || !isDeepStrictEqual(role, change.after)) throw new Error('这个角色后来又改过，不能撤销这次改动了。');
+    if (change.action === 'join_leads') maySplit(project);
     if (['create', 'enable'].includes(change.action) && atWork(now, id)) throw new Error('这个角色正在干活，等它做完再撤销。');
     commit(change, now, withRole(now, id, change.before, isDeepStrictEqual(now.config.order ?? null, after) ? before : now.config.order), 'undone');
   }
@@ -362,28 +387,31 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
     } catch (error) { report(error); }
   }
 
-  function originOf(session, project) {
-    try { return rooms.teamOrigin(project.id, session.terminalId); } catch { return null; }
+  function originOf(terminalId, project) {
+    try { return rooms.teamOrigin(project.id, terminalId); } catch { return null; }
   }
   async function make(session, project, { action, ...input }) {
     if (!Object.hasOwn(FIELDS, action)) stop(`edit_team has no action "${action}". It has: ${Object.keys(FIELDS).join(', ')}.`);
     const foreign = Object.keys(input).find(key => !FIELDS[action].includes(key));
-    if (foreign) stop(`${action} takes no ${foreign}. It takes: ${FIELDS[action].join(', ')}.`);
-    if (action !== 'create' && !input.role) stop(`${action} needs role: the role's seat id.`);
+    if (foreign) stop(`${action} takes no ${foreign}. It takes: ${FIELDS[action].join(', ') || 'nothing else'}.`);
+    if (FIELDS[action].includes('role') && !input.role) stop(`${action} needs role: the role's seat id.`);
     if (project.kind === 'ssh') stop('The team of an SSH project is changed only by the owner, in its settings.');
-    const origin = originOf(session, project);
+    // A split or a join is told in the conversation that goes on, the manager's: the Researcher's closes with a join.
+    const splits = POSITION_ACTIONS.includes(action), terminalId = splits && positionPanes(project)?.manager || session.terminalId;
+    const origin = originOf(terminalId, project);
     if (!origin) stop('This conversation is closed or has not started, so the owner could not see the change. Nothing was changed.');
     const now = teamNow(project);
     const taken = records().filter(change => change.state === 'asking' && change.projectId === project.id).map(change => change.role.seat);
     const plan = planned(now, action, input, { taken, mayLeave: mayLeave(now) });
-    const change = { id: randomUUID(), projectId: project.id, terminalId: session.terminalId, action, origin, at: clock() };
+    if (action === 'split_lead') maySplit(project);
+    const change = { id: randomUUID(), projectId: project.id, terminalId, action, origin, at: clock() };
     if (plan.asks) {
       const open = openIn(session.terminalId);
       if (open.length >= OPEN) {
         stop(`The owner has ${open.length} questions of yours to answer already: ${open.map(item => `${item.action} ${item.role.seat} (${item.role.name})`).join(', ')}. `
           + 'Nothing was asked. Tell them what waits, and ask this once they have answered one.');
       }
-      const role = roleIn(resolveTeam(now.entry, check(now, withRole(now, plan.seat, plan.role)), now.defaults).team, plan.seat);
+      const role = roleIn(resolveTeam(now.entry, check(now, withRole(now, plan.seat, plan.role)), now.defaults), plan.seat);
       turn(Object.assign(change, { input, before: now.config.roles[plan.seat] ?? null, role }), 'asking');
       records().push(change);
     }

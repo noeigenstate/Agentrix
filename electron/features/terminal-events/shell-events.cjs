@@ -3,6 +3,7 @@ const { inputFields, inputLookup, inputReceiptId, internalFields, internalKind, 
 const { PICTURE_ONLY } = require('../../prompt-queue.cjs');
 const { deliveryTitle } = require('../../delivery-summary.mjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { positionOf } = require('../../shared/positions.mjs');
 
 // A terminal is the owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
 function onEvent(deps, event, remote) {
@@ -514,15 +515,19 @@ function structuredEvent(deps, id, event, autoContinue) {
   const completion = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
+    if (s.quiet && s.quiet.input === event.payload.clientMessageId) s.quiet.turnId = event.turnId;
     if (completion) {
       s.completionWork.begin(event.receivedAtMs);
-      deps.store.expectCompletion(project.id, true, completion);
-      deps.ownerRound?.(project, id);
+      if (positionOf(project, id) !== 'manager') {
+        deps.store.expectCompletion(project.id, true, completion);
+        deps.ownerRound?.(project, id);
+      }
     }
     confirmActivityInput(s, event.receivedAtMs);
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }
   if (event.type === 'turn.completed') {
+    if (s.quiet && s.quiet.turnId === event.turnId) s.quiet.over = true;
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId,
       state: event.payload.status === 'completed' ? 'complete' : event.payload.status === 'unknown' ? 'unknown' : 'interrupted', ended: true, updatedAt: event.receivedAtMs });
   }
@@ -560,20 +565,22 @@ function createShellEvents(deps) {
     takeTurnStart(id) {
       const event = starting;
       starting = null;
-      if (event?.terminalId !== id || !deps.nativeSpecs.get(id)) return;
+      if (event?.terminalId !== id || !deps.nativeSpecs.get(id) || positionOf(deps.store.findTerminal(id)?.project, id) === 'manager') return;
       const s = deps.sessions.get(id);
       if (s?.nativeStructured && s.nativeRuntimeSessionId === event.runtimeSessionId) return turnCompletion(id, event, autoContinue);
     },
     rememberNativeInput(spec, message, source) {
       nativeMemory.rememberNativeInput(spec, message, source);
       if (spec.owner !== 'gui' || typeof message?.text !== 'string' || !message.text && !message.images?.length) return;
+      const s = deps.sessions?.get(spec.terminalId);
+      // Whatever else joins the turn of a note makes it one that works.
+      if (s?.quiet && !s.quiet.over && s.quiet.input !== message.clientMessageId) s.quiet = null;
       if (source === 'system' && message.text.trim() === '继续' && typeof message.clientMessageId === 'string') {
         autoContinue.add(continueKey(spec.terminalId, spec.runtimeSessionId, message.clientMessageId));
         if (autoContinue.size > MAX_NATIVE_MESSAGES) autoContinue.delete(autoContinue.values().next().value);
         return;
       }
       if (source !== 'owner') return;
-      const s = deps.sessions?.get(spec.terminalId);
       // Codex can acknowledge a send before its user item arrives.
       if (s?.nativeMessages && s.nativeRuntimeSessionId === spec.runtimeSessionId && !s.nativeMessages.has(message.clientMessageId)) {
         rememberNativeMessage(s, message.clientMessageId, message.text || PICTURE_ONLY, (deps.now ?? Date.now)());

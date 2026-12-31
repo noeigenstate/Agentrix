@@ -79,7 +79,7 @@ export function useBusyRoles(projectId: string | undefined, ids: SeatId[]) {
     if (!projectId || !api?.getState) return;
     let alive = true, pushed = false;
     const take = (workspace: Workspace) => {
-      const next = busyRoles(workspace.projects.find(project => project.id === projectId)?.terminals ?? [], ids);
+      const project = workspace.projects.find(item => item.id === projectId), next = busyRoles(project?.terminals ?? [], ids, project?.positions);
       if (alive) setBusy(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
     };
     const off = api.onState?.(workspace => { pushed = true; take(workspace); });

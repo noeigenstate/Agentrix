@@ -310,7 +310,7 @@ class AgySession {
     const physicalProfile = remote ? `ssh:${this.connection.child.remoteScope || spec.projectId}` : this.profile ? await fs.realpath(this.profile) : 'agy-data-folder';
     this.checkOpen();
     if (resumed) await this.reserve(physicalProfile, spec.providerSessionId);
-    const { agentCapabilities, agentInfo } = await initialize(this.connection, this.clientVersion, { forms: spec.owner === 'gui' });
+    const { agentCapabilities, agentInfo } = await initialize(this.connection, this.clientVersion, { forms: spec.owner === 'gui' && spec.position !== 'manager' });
     this.imagePrompts = agentCapabilities?.promptCapabilities?.image === true;
     this.loadable = agentCapabilities?.loadSession === true;
     this.version = versionOf(String(agentInfo?.version ?? ''));

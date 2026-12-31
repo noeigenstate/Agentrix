@@ -440,6 +440,11 @@ contextBridge.exposeInMainWorld('agentrix', {
       .then(r => r.ok ? r.value : Promise.reject(new Error(r.error))),
   answerTeamChange: (projectId, terminalId, changeId, answer) => ipcRenderer.invoke('routing:team-change', projectId, terminalId, changeId, answer),
   onRouting: callback => listen('routing:changed', () => callback()),
+  // Split the project's lead into Researcher and Engineering Manager, or join them again: { ok: true } or { ok: false, reason } in the owner's words.
+  leadPositions: Object.fromEntries(['split', 'join'].map(action => [action, projectId => ipcRenderer.invoke(`positions:${action}`, projectId)
+    .then(r => r.ok ? r.value : { ok: false, reason: r.error })])),
+  // Stop the Engineering Manager with every member it started, whether or not its own turn runs: { ok: true } or { ok: false, error }.
+  stopManager: projectId => ipcRenderer.invoke('project:stop-manager', projectId).then(r => r.ok ? r.value : { ok: false, error: r.error }),
   close: () => ipcRenderer.send('window:close'),
   quit: () => ipcRenderer.invoke('app:quit'),
 });

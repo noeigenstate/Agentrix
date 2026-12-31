@@ -15,6 +15,8 @@ export { useReadingPaths } from './useReadingPaths';
 export { openLinkInPopup } from '../files/file-popup.ts';
 export { withoutDelivery } from '../home/delivery.ts';
 export { Markdown } from './Markdown';
+export { MessageOptions } from './MessageOptions';
+export { asksLast } from './message-questions.ts';
 export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from './PendingPromptEntries';
 export { localFilePath, pastedPicture } from './image-input';

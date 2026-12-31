@@ -1,0 +1,41 @@
+/* What stands over the two positions of a lead (ProjectTerminals.tsx): one row above the conversations, inside the splits' grid so that no conversation is drawn anew when it comes or goes. */
+.terminal-grid.has-positions { grid-template-rows: auto repeat(var(--terminal-rows), minmax(0, 1fr)); }
+.terminal-grid.has-positions.has-splits { grid-template-rows: auto repeat(var(--terminal-rows), minmax(170px, 1fr)); }
+/* Over the manager's conversation. The way back stands on the avatars' line of the first column: the sum of --reading-edge-left (reading.css), less 8px. */
+.work-back { grid-column: 1 / -1; display: flex; align-items: center; min-width: 0; height: var(--h-control); margin: var(--space-3) 0 var(--space-1);
+  padding-inline: calc(max(38px, (100% / var(--terminal-columns) - 12px - clamp(800px, 84% / var(--terminal-columns), 1200px)) / 2) + 6px - var(--space-2)); }
+.work-back button { display: flex; flex: none; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control);
+  background: var(--bg-input); color: var(--text-1); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); white-space: nowrap; }
+.work-back button:hover { background: var(--bg-hover); }
+.work-back button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.work-back .soft-tag.is-decide { --tone: var(--warning); }
+.work-back .soft-tag.is-unread { --tone: var(--success); }
+.work-back h2 { flex: 1; min-width: 0; margin: 0 0 0 var(--space-2); overflow: hidden; font-size: var(--fs-ui); font-weight: var(--fw-strong); text-overflow: ellipsis; white-space: nowrap; }
+.work-back small { margin-left: var(--space-2); color: var(--text-2); font-size: var(--fs-meta); font-weight: var(--fw-regular); }
+/* In a small card: the manager's one line. Its count is its numbers alone where the words have no room; a screen reader has them always. */
+.work-line { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: var(--h-control); margin: 0; padding: 0 var(--space-3); overflow: hidden;
+  border-bottom: 1px solid var(--divider); color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); white-space: nowrap; }
+.work-line > * { flex: none; }
+.work-line b { font-weight: var(--fw-regular); color: var(--text-1); }
+.work-line > .work-line-title { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; }
+.work-line-count { position: relative; font-variant-numeric: tabular-nums; }
+.work-line-count > span { display: none; }
+.work-line-count i { font-style: normal; }
+@container project-slot (max-width: 400px) { .work-line-count > span { display: inline; } .work-line-count i { position: absolute; inset: 0; opacity: 0; overflow: hidden; } }
+:lang(en) .work-line-count > span { display: inline; }
+:lang(en) .work-line-count i { position: absolute; inset: 0; opacity: 0; overflow: hidden; }
+/* Each state has a shape of its own. */
+.position-mark { display: grid; flex: none; place-items: center; width: 12px; height: 12px; color: var(--text-3); }
+.position-mark i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.position-mark.is-working { color: var(--running); }
+.position-mark.is-unread { color: var(--success); }
+.position-mark.is-unread i { background: none; box-shadow: inset 0 0 0 2px currentColor; }
+.position-mark.is-decide { color: var(--warning); }
+.position-mark:is(.is-stuck, .is-error) { color: var(--danger); }
+.position-mark.is-idle i { width: 4px; height: 4px; }
+/* What stands in place of the message box in the manager's conversation. */
+.position-relay { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: calc(var(--h-control) + 10px);
+  margin: 4px var(--reading-edge-right) 16px var(--reading-edge-left); padding: 0 var(--space-1) 0 var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-control);
+  color: var(--text-2); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); }
+.position-relay p { min-width: 0; margin: 0; padding: 5px 0; }
+.position-relay .button { flex: none; }

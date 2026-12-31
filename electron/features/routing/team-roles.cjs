@@ -9,8 +9,10 @@ const { writeSeatMap, SEAT_BYTES } = require('../agents/call-seat.cjs');
 const { adapterOfModel, agentOfModel, validModel } = require('./seat-rules.mjs');
 const { agentIds } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
+const { RESEARCH_LEAD, researchLead } = require('./position-seats.cjs');
 
 const seatKeys = ['model', 'effort', 'fast', 'ultracode'];
+const positionKeys = ['model', 'effort', 'fast', 'enabled'];
 const roleKeys = [...seatKeys, 'enabled', 'fresh', 'from', 'name', 'duty', 'outputs', 'definition'];
 const textKeys = ['name', 'duty', 'outputs'];
 const movedToLibrary = new Set(['devops', 'security']);
@@ -99,7 +101,9 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, reasons, names, re
   if (stored && !validRoleId(id)) fail('bad-format');
   if (!object(raw)) fail('invalid-role', id);
   if (unknownKey(raw, roleKeys)) fail('unknown-key', id);
-  const shipped = entry.seats.includes(id) || entry.library?.includes(id) || retiredRole(id);
+  const position = id === RESEARCH_LEAD;
+  if (position && unknownKey(raw, positionKeys)) fail('invalid-role', id);
+  const shipped = position || entry.seats.includes(id) || entry.library?.includes(id) || retiredRole(id);
   const custom = id.startsWith('x-');
   if (!shipped && !custom) {
     if (!ignored) fail('invalid-role', id);
@@ -122,9 +126,9 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, reasons, names, re
       if (parsed.legacyDefault) fields[LEGACY_DEFAULT] = true;
     }
   }
-  const isLead = id === entry.seats[0];
+  const isLead = position || id === entry.seats[0];
   // A role that is off runs nothing: its choice is kept as it is and judged when the role joins the team.
-  const off = !isLead && raw.enabled === false;
+  const off = (position || !isLead) && raw.enabled === false;
   if (Object.hasOwn(raw, 'ultracode') && typeof raw.ultracode !== 'boolean') fail('ultracode-not-allowed', id);
   if (seatKeys.some(key => Object.hasOwn(raw, key) && (key !== 'ultracode' || isLead))) {
     try {
@@ -267,6 +271,7 @@ function resolveTeam(entry, config, defaults) {
     authors: enabled.filter(row => row.kind === 'author').map(row => row.id),
     reviewers: enabled.filter(row => row.kind === 'reviewer').map(row => row.id),
     fresh: enabled.filter(row => row.fresh).map(row => row.id),
+    researchLead: researchLead(config, chosen(entry.seats[0]).seat),
     effective: Object.fromEntries(team.filter(({ row, seat }) => row.enabled && seat).map(({ row, seat }) => [row.id, { ...seat }])) };
 }
 
@@ -325,6 +330,8 @@ function compactConfig(entry, config, activeDefaults) {
     if (!row.enabled && Object.keys(fields).length && (override.enabled === false && fields.model || row.deprecated || movedToLibrary.has(row.id))) fields.enabled = false;
     return Object.keys(fields).length ? [[row.id, fields]] : [];
   }));
+  const position = config.roles[RESEARCH_LEAD];
+  if (position?.enabled || position?.model !== undefined) roles[RESEARCH_LEAD] = { enabled: position.enabled === true, ...seatFrom(position) };
   const order = Object.values(config.roles).some(value => retiredRole(value.from))
     ? compactOrder(resolveTeam(entry, { roles }, defaults).team.map(item => item.row), team.seats)
     : team.order;

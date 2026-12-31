@@ -14,7 +14,8 @@ import { historyIds, roomParts, seamWords, withLive, type RoomGroup } from './ro
 import { ROOM_PAGE, useRoomHistory } from './useRoomHistory';
 import { showInHistory } from './room-shown';
 import { RoomLiveItem } from './RoomLive';
-import type { LiveEntry } from './room-live';
+import { ownerItems, type LiveEntry } from './room-live.ts';
+import { isResearcher } from '../../shared/position-panes.ts';
 import { subscribeLanguage, usePaneEntries } from './useRoomLive';
 import './room.css';
 
@@ -51,18 +52,19 @@ export const RoomGroups = memo(function RoomGroups({ groups, projectId, terminal
   groups: readonly RoomGroup[]; projectId: string; terminalId: string; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
   const language = useSyncExternalStore(subscribeLanguage, currentLanguage, currentLanguage);
-  const team = useTeam(projectId), lead = roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
+  const team = useTeam(projectId, terminalId), lead = roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
   // A member by its seat's name; a run named without its seat is a role, never a guessed one. A new language makes the records anew, so the feed draws them again.
   const parts = useMemo(() => roomParts(groups, targets => targets.map(target =>
     'seat' in target ? roleName(team.names, target.seat, t) ?? target.seat : t('角色'))), [groups, team.names, language]);
   return <ConversationDecorations.Provider value={READ_ONLY}>
-    {parts.map(part => part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
+    {parts.map(part => part.kind === 'room' && isResearcher(projectId, terminalId) && !ownerItems([part.item]).length ? null
+      : part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
       : part.kind === 'room' ? <RoomLiveItem key={part.key} item={part.item} projectId={projectId} terminalId={terminalId} onError={onError} />
       : part.kind === 'unconfirmed' ? <TimelineStep key={part.key} at={part.entry.at} kind="user" who={t('来源未核实的消息')} mark={<Question size={18} />} latest={false}>
         <div className="reading-user room-unconfirmed"><UserMessage text={part.entry.text ?? ''} images={part.entry.images} imagesOmitted={part.entry.imagesOmitted}
           projectId={projectId} onError={onError} /></div>
       </TimelineStep>
-      : <ConversationFeed key={part.key} entries={part.entries} agent={part.agent} projectId={projectId} live={false} model={part.model}
+      : <ConversationFeed key={part.key} entries={part.entries} agent={part.agent} projectId={projectId} terminalId={terminalId} live={false} model={part.model}
         role={part.role === 'lead' ? undefined : roleName(team.names, part.seatId ?? undefined, t) ?? part.seatName ?? t('角色')} onError={onError} onOpenLink={onOpenLink} />)}
   </ConversationDecorations.Provider>;
 });

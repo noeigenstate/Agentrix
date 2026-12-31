@@ -542,6 +542,8 @@ function createDispatchIntake(deps) {
   async function applyCall(s, project, event, admissionKey, calls, origin) {
     const { broadcast, rememberClaudeSource } = deps;
     const call = calls?.byId(`dispatch:${event.id}`);
+    // However a member ended that the owner's stop of its lead ended: the owner stopped it.
+    if (event.type === 'dispatch-end') event = deps.cutOffEnd?.(s.terminalId, event) ?? event;
     const ownerRun = call?.roomOwner ?? (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)
       && deps.roomHost?.isOwnerRun(event.id, s));
     // A run the lead passed through answers the owner: the lead is told of its end only when it leaves a decision, changed files
@@ -575,6 +577,7 @@ function createDispatchIntake(deps) {
     const updated = calls.byId(`dispatch:${event.id}`);
     if ((declared || starting) && updated && !owners.has(updated)) owners.set(updated, origin);
     if (declared && !stale) followChannel(s, project, calls, event.id);
+    if (declared || starting) deps.memberStarted?.(s.terminalId);
     if (ending) {
       carried.get(s.remoteConnection)?.delete(event.id);
       brokerImages.clear(s.terminalId, event.id);
@@ -621,7 +624,8 @@ function createDispatchIntake(deps) {
       try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished', refused }); }
       catch (error) { deps.report?.(error); }
     }
-    if (!refused && event.mentionsOwner === true) {
+    // Only a run that answers the owner asks the owner. What a member hands back to the lead is the lead's to decide or to ask.
+    if (!refused && event.mentionsOwner === true && (ownerRun || passThrough)) {
       const decisions = ownerDecisionsOf(deps.sessions), asked = {
         key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
         speaker: { kind: 'agent', role: 'role', seatId: updated?.seat ?? null, seatName: updated?.seatName ?? null,

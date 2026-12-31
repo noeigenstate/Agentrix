@@ -7,6 +7,7 @@ import type { MemberPresence, MemberStuck } from './member-state.ts';
 import type { RoomCopy, RoomHistoryApi, TeamChangeAnswer } from './room-types';
 import type { MemoryReceipt, TeamMemoryApi } from './team-memory-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
+import type { Position, PositionPanes } from '../../electron/shared/positions.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, ShownTarget, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 // A delivery the owner passed or sent back (the review card). submission counts from 1; note is the sent-back text.
@@ -27,6 +28,10 @@ export type Project = {
   terminals: ProjectTerminal[];
   // The newest message of its terminals that waits on the owner (see OwnerDecision).
   awaitingDecision?: OwnerDecision | null;
+  // Its lead is two conversations, each in a pane of its own (electron/shared/positions.mjs); absent with the one lead of every other project.
+  positions?: PositionPanes | null;
+  // What the manager of two positions works on (electron/app/manager-work.cjs); null or absent with one lead.
+  work?: ManagerWork | null;
 };
 // A message an agent opened with the owner's @ (@主人 / @Owner) that the owner has not answered yet (electron/app/owner-decisions.cjs): its id
 // (terminal:<pty>:<entry>, native:<session>:<item>, role:handback:<run> or role:message:<id>), when it came, its paragraph and who said it. Main
@@ -34,9 +39,15 @@ export type Project = {
 export type OwnerDecision = { id: string; at: number; excerpt: string;
   speaker?: { kind: 'agent'; role: string; seatId?: string | null; seatName?: string | null; agent?: string | null; model?: string | null; runId?: string | null } };
 // One question that waits for the owner, for the list of all projects (electron/app/owner-question-list.cjs): a paragraph of an agent's message that calls the
-// owner or holds a ??word??, with the list under it, as Markdown without the @ word. messageId: as OwnerDecision.id. written: the owner has written in that
+// owner, as Markdown without the @ word. options: the list under it, as plain texts, the recommended first; empty where it offers none. messageId: as OwnerDecision.id. written: the owner has written in that
 // conversation since; it stays a day and does not count.
-export type OwnerQuestion = { id: string; projectId: string; terminalId: string; at: number; text: string; messageId: string; speaker?: OwnerDecision['speaker']; written: boolean };
+export type OwnerQuestion = { id: string; projectId: string; terminalId: string; at: number; text: string; options: string[]; messageId: string; speaker?: OwnerDecision['speaker']; written: boolean };
+// The tasks handed to the manager, the oldest first, each with the member runs started for it; a run continued or tried again is one part. no: null for the
+// work begun before the lead was split and runs that name no task. since: when its state last changed.
+export type WorkPart = { runId: string; seat: string; title: string; state: 'waiting' | 'working' | 'done' | 'failed' | 'stopped'; startedAt: number; endedAt: number | null };
+export type WorkTask = { no: number | null; title: string; state: 'waiting' | 'working' | 'question' | 'objection' | 'done' | 'failed'; at: number | null; since: number | null;
+  last: { status: string; text: string; at: number } | null; parts: WorkPart[] };
+export type ManagerWork = { tasks: WorkTask[] };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };
 // The model, effort, fast mode and Ultracode an agent's records show (electron/features/agents/agent-settings.cjs); null: not shown yet.
@@ -304,7 +315,14 @@ export type ConversationEntry = {
   // A line Agentrix tells about the session (a compaction, a dropped result, a global rules file, a change of sign-in): no one's words, so the feed
   // draws it as a quiet line of its own between the turns, with no speaker, mark or model.
   notice?: true;
+  // What the two positions said to each other: a notice too, drawn as a line that unfolds to the letter.
+  letter?: Letter;
 };
+// A letter between the two positions, as both conversations show it (electron/features/native-session/letters.cjs). no: its own number; task: that of the task it is about.
+export type Letter = { no: number | null; from: Position; to: Position; kind: 'task' | 'change' | 'word' | 'report' | 'question' | 'objection'; title: string; text: string;
+  task: number | null; status: string | null; at: number | null };
+// main's answer to splitting the lead or joining the two again; reason is a sentence for the owner.
+export type PositionsAnswer = { ok: true } | { ok: false; reason: string };
 type GitDiffLine = { type: ' ' | '+' | '-' | '\\'; text: string };
 export type GitHunk = { header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; lines: GitDiffLine[]; patch: string };
 export type GitDiff = { repository: boolean; binary: boolean; text: boolean; added: number; removed: number; hunks: GitHunk[]; patch: string };
@@ -406,6 +424,8 @@ export type RoutingSource = {
   review?: RoutingReview;
 };
 export type SeatsInfo = {
+  // The seats of the two positions; null or absent with one lead.
+  positions?: Record<Position, SeatId> | null;
   conductor: boolean;
   seats: SeatId[];
   // roles follow the active order; shippedOrder lists the built-in and library roles in their shipped order.
@@ -537,6 +557,11 @@ type ConnectedUsage = Omit<NativeUsage, 'agents'> & { apiRecords: boolean; agent
   connection: BillingConnection; next: { path: 'api' | 'native' | null; reason: string | null };
 }> };
 type Bridge = {
+  // The lead as two conversations, or as one again. Absent in a build without positions.
+  leadPositions?: { split(projectId: string): Promise<PositionsAnswer>; join(projectId: string): Promise<PositionsAnswer> };
+  // Stops the Engineering Manager and every member it started, also while its own turn is over. Answers once the stop is kept and each was asked, not once
+  // each has ended; an error names in the owner's words what did not stop.
+  stopManager(projectId: string): Promise<{ ok: true } | { ok: false; error: string }>;
   // The pane's earlier conversations, before the segment that runs now (src/features/room).
   room: RoomHistoryApi;
   nativeSession: {

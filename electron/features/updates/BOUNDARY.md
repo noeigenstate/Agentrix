@@ -16,6 +16,7 @@ The owner's update controls in main: the IPC handlers of Agentrix's own update c
 ## May import
 - `electron/updates.cjs` (the app's update manager and channel rules)
 - `electron/atomic-write.cjs` (the record of the version the automatic install tried and of the owner's delay)
+- `electron/shared/own-child.cjs` (ownPid: only a child Node started here is stopped by its number)
 - `electron/features/cli-adapters/registry.cjs` (the CLIs and their install facts)
 - `electron/features/cli-adapters/capabilities.mjs` (release versions and the update plan)
 

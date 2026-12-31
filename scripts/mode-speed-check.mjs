@@ -16,15 +16,19 @@ const { writeFileAtomic } = atomicWrite;
 export const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 export const RUNNER = path.join(ROOT, 'bench', 'run.cjs');
 const TASKS_DIR = path.join(ROOT, 'bench', 'tasks');
-const MODES = ['solo', 'team', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
-// The --mode names that run several modes: both is solo and team, vendors each CLI with its own sub-agents.
-const GROUPS = { both: ['solo', 'team'], vendors: ['multi-claude', 'multi-codex', 'multi-agy'] };
+const MODES = ['solo', 'team', 'team-probe', 'two-lead', 'two-lead-probe', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
+// The modes --probe puts questions in, each then the mode <name>-probe.
+const PROBED = ['team', 'two-lead'];
+// The --mode names that run several modes: both is solo and team, leads one lead and two positions, vendors each CLI with its own sub-agents.
+const GROUPS = { both: ['solo', 'team'], leads: ['team', 'two-lead'], vendors: ['multi-claude', 'multi-codex', 'multi-agy'] };
 // The bench/run.cjs arguments of a mode: team-same is the team with its builder seats on the orchestrator's model,
+// two-lead the team with its lead split into Researcher and Engineering Manager, <mode>-probe with the owner's questions in between,
 // team-wide the team with four developer seats, multi-<CLI> a solo lead on that CLI working with its own sub-agents.
-const RUN_ARGS = { solo: ['solo'], team: ['team'], 'team-same': ['team', '--same-model'],
+const RUN_ARGS = { solo: ['solo'], team: ['team'], 'team-probe': ['team', '--probe'],
+  'two-lead': ['two-lead'], 'two-lead-probe': ['two-lead', '--probe'], 'team-same': ['team', '--same-model'],
   'team-wide': ['team', '--developers', '4'], 'multi-claude': ['solo', '--own-agents'],
   'multi-codex': ['solo', '--own-agents', '--solo-agent', 'codex'], 'multi-agy': ['solo', '--own-agents', '--solo-agent', 'agy'] };
-const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|vendors]'
+const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|two-lead|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|leads|vendors] [--probe]'
   + ' [--repeat N] [--label <名字>] [--tasks <题目目录>]'
   + ' [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--compare-app <Agentrix.exe>] [--dry-run]\n'
   + 'node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]\n'
@@ -47,7 +51,7 @@ export function options(args) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     mode: { type: 'string', default: 'both' }, repeat: { type: 'string' }, label: { type: 'string' }, tasks: { type: 'string' },
     'source-profile': { type: 'string' }, out: { type: 'string' }, resume: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, summarize: { type: 'boolean' },
-    compare: { type: 'boolean' }, app: { type: 'string' }, 'compare-app': { type: 'string' }, help: { type: 'boolean' } } });
+    compare: { type: 'boolean' }, app: { type: 'string' }, probe: { type: 'boolean' }, 'compare-app': { type: 'string' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const label = values.label ?? null, out = values.out ? path.resolve(values.out) : null;
   if (values.summarize && values.compare) throw new Error('--summarize 和 --compare 只能选一个\n' + help);
@@ -63,9 +67,11 @@ export function options(args) {
   const tasksDir = path.resolve(values.tasks ?? TASKS_DIR), known = taskIds(tasksDir);
   for (const id of positionals) if (!known.includes(id)) throw new Error('题目目录里没有题号 ' + id + '（有：' + known.join('、') + '）\n' + help);
   if (![...MODES, ...Object.keys(GROUPS)].includes(values.mode)) throw new Error('--mode 只能是 ' + [...MODES, ...Object.keys(GROUPS)].join('、') + '\n' + help);
+  const modes = GROUPS[values.mode] ?? [values.mode];
+  if (values.probe && !modes.every(mode => PROBED.includes(mode))) throw new Error('--probe 只用于 --mode ' + PROBED.join('、') + '、leads\n' + help);
   // Two builds take turns: a round of A B and one of B A, unless --repeat says otherwise.
   const repeat = repeatCount(values.repeat ?? (values['compare-app'] ? '2' : '1'));
-  return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: GROUPS[values.mode] ?? [values.mode],
+  return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: values.probe ? modes.map(mode => mode + '-probe') : modes,
     repeat, label, tasksDir, sourceProfile: values['source-profile'] ? path.resolve(values['source-profile']) : null,
     out, dryRun: !!values['dry-run'], ...(values.resume && { resume: true }), ...(values.app && { app: path.resolve(values.app) }),
     ...(values['compare-app'] && { compareApp: path.resolve(values['compare-app']) }) };

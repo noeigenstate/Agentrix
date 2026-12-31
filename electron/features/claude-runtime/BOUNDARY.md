@@ -27,7 +27,7 @@ from restoration and conversation history. It also remembers role sessions obser
 
 ## Interface
 - `transcript` (`electron/features/claude-runtime/adapter.cjs`) — the transcript facet: `useWorkerSessions` for main's project record lookup, `listClaudeSessions` for restore candidates, and the native completion rules.
-- `createInstall` (`electron/features/claude-runtime/adapter.cjs`) — maps the locator's results to the install facet and supplies the settings snapshot projection.
+- `createInstall` (`electron/features/claude-runtime/adapter.cjs`) — maps the locator's results to the install facet and supplies the settings snapshot projection. Beside it `modelProbe` gives the model list a Claude Code found by the locator gives, and the saved key's. With none found nothing is started: given no path, the SDK runs the Claude Code inside its own package — test: `tests/claude-missing.test.cjs` › "the model list starts no Claude Code when none can run, and the state says the install is incomplete".
 - `workerPolicy` (`electron/features/claude-runtime/decide.cjs`) — the Claude worker facet's tool policy and permission mode.
 - `workerToolArgs` (`electron/features/claude-runtime/decide.cjs`) — both CLI access levels allow Bash and Windows PowerShell. Read-only roles in dontAsk expose only reading and shell tools.
 - `workerToolEnvironment` (`electron/features/claude-runtime/decide.cjs`) — opts Windows CLI roles into PowerShell when their environment has no explicit choice.

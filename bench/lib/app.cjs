@@ -91,22 +91,25 @@ async function checkTeam(page, ids, { conductor, projectDir, sameModel = false, 
   return { conductor: seats.conductor, lead: { seat: seats.lead, ...lead }, roles };
 }
 
-// The project's small card shows the orchestrator's conversation with its message box; nothing is started by showing it.
-async function openConversation(page, projectId) {
-  const box = page.locator('[data-project-id="' + projectId + '"] .lead-start textarea').first();
+// Where the owner writes: the small card's box of the orchestrator's conversation that has not started, or that of the Researcher's pane.
+const composer = (projectId, researcher) => researcher ? '[data-terminal-id="' + researcher + '"] .reading-composer' : '[data-project-id="' + projectId + '"] .lead-start';
+
+// The project's small card shows the conversation with its message box; nothing is started by showing it.
+async function openConversation(page, projectId, researcher = null) {
+  const box = page.locator(composer(projectId, researcher) + ' textarea').first();
   await box.waitFor({ state: 'visible', timeout: 60000 });
   return box;
 }
 
 // Types the prompt as it is and presses send; the time is taken just before the press.
-async function sendPrompt(page, projectId, text) {
-  const box = await openConversation(page, projectId);
+async function sendPrompt(page, projectId, text, researcher = null) {
+  const where = composer(projectId, researcher), box = await openConversation(page, projectId, researcher);
   await box.fill(text);
-  const send = page.locator('[data-project-id="' + projectId + '"] .lead-start .reading-send').first();
+  const send = page.locator(where + ' .reading-send').first();
   await send.waitFor({ state: 'visible' });
   const at = Date.now();
   await send.click();
-  await page.waitForFunction(id => !document.querySelector('[data-project-id="' + id + '"] .lead-start textarea')?.value, projectId, { timeout: 30000 })
+  await page.waitForFunction(box => !document.querySelector(box)?.value, where + ' textarea', { timeout: 30000 })
     .catch(() => {});
   return at;
 }

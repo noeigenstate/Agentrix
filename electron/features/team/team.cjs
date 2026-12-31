@@ -90,7 +90,11 @@ function standaloneTeam(root, cwd, create = false, options = {}) {
   } catch { return null; }
   const relative = path.relative(realRoot, realCwd);
   if (relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) return null;
-  const directory = standaloneTeamDirectory(realRoot, { ...options, create });
+  return openTeam(standaloneTeamDirectory(realRoot, { ...options, create }), realCwd, create, { files, platform, uid });
+}
+
+// The team in a private directory outside Git; null until its board exists.
+function openTeam(directory, cwd, create, { files = fs, platform = process.platform, uid = process.getuid?.() } = {}) {
   const board = path.join(directory, 'board');
   if (create) {
     try { files.mkdirSync(board, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
@@ -102,12 +106,65 @@ function standaloneTeam(root, cwd, create = false, options = {}) {
     try { files.chmodSync(board, 0o700); stat = files.lstatSync(board); } catch { /* Refused below. */ }
   }
   if (!isOwnedDirectory(stat, owner, forbidden)) throw new Error(`Unsafe standalone team directory: ${board}`);
-  return new Team(directory, realCwd);
+  return new Team(directory, cwd);
+}
+
+const within = (root, cwd) => {
+  try {
+    const relative = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(cwd));
+    return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  } catch { return false; }
+};
+
+// Outside Git the members of a local project have their team in the private folder main made for the project (createTeamFolders). Their
+// receipts stay in the temporary folder, where main finds them by the run's own folder (`apart`).
+function privateTeam(folder, cwd, create = false) {
+  const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
+  if (!stat && !create) return null;
+  if (!stat || !isOwnedDirectory(stat, process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error('Unsafe private team directory');
+  const team = openTeam(folder, fs.realpathSync(cwd), create);
+  // A sandboxed shell can see the folder and still not write in it.
+  if (create) fs.rmdirSync(fs.mkdtempSync(path.join(folder, 'open-')));
+  return team && Object.assign(team, { apart: true });
+}
+
+// The pane's bootstrap names that folder and the project's real one, wherever the pane itself started. It counts only from the data folder
+// it lies in itself, where no sandboxed member writes. `closed`: why the folder cannot be used from here.
+function paneTeam({ teamFolder, teamRoot }, bootstrap, cwd, create) {
+  if (typeof teamFolder !== 'string' || typeof teamRoot !== 'string' || !within(teamRoot, cwd)) return { team: null };
+  const dataOf = file => fs.realpathSync.native(path.dirname(path.dirname(file)));
+  try { return { team: path.relative(dataOf(bootstrap), dataOf(teamFolder)) ? null : privateTeam(teamFolder, cwd, create) }; }
+  catch (error) { return { team: null, closed: error.code || 'unsafe' }; }
+}
+
+function paneBootstrap(env) {
+  try { return JSON.parse(read(env.AGENTRIX_BOOTSTRAP).replace(/^\uFEFF/, '')); } catch { return null; }
+}
+
+// Main's way to the inbox of a local run, in Git or in `folder`, the project's private one. A folder can come into Git while a run of before
+// is at work. Without a team `refused` says why: the run works where the project's inbox never reaches ('elsewhere'), a folder cannot be
+// read now ('unreadable'), or the run opened no inbox ('no_inbox').
+function runTeam(cwd, projectPath, id, folder) {
+  const own = projectTeam(cwd), parent = own && projectTeam(projectPath);
+  const shared = parent && fs.realpathSync.native(own.directory) === fs.realpathSync.native(parent.directory) ? own : null;
+  const opened = team => !!team && fs.existsSync(path.join(team.directory, 'inbox', id + '.jsonl'));
+  if (!runId(id)) return { team: null, refused: 'no_inbox' };
+  if (opened(shared)) return { team: shared };
+  if (!within(projectPath, cwd)) {
+    return shared ? { team: shared } : { team: null, refused: [cwd, projectPath].every(place => fs.existsSync(place)) ? 'elsewhere' : 'unreadable' };
+  }
+  let apart = null;
+  try { apart = folder ? privateTeam(folder, cwd) : null; } catch { /* A directory others can open is no team. */ }
+  if (opened(apart)) return { team: apart };
+  return shared ? { team: shared } : { team: null, refused: own ? 'elsewhere' : 'no_inbox' };
 }
 
 function coordinationTeam(cwd, { create = false, env = process.env, ...options } = {}) {
   const common = gitCommonDir(cwd);
   if (common) return { team: teamAt(common, cwd, create), git: true };
+  // Main's bootstrap always says which folder, or null for none, and then nothing else in the environment names one. A server's says neither.
+  const pane = paneBootstrap(env);
+  if (pane?.teamFolder !== undefined) return { ...paneTeam(pane, env.AGENTRIX_BOOTSTRAP, cwd, create), git: false };
   const root = env?.AGENTRIX_STANDALONE_TEAM_ROOT;
   const team = root ? standaloneTeam(root, cwd, create, options) : null;
   return { team, git: false };
@@ -367,6 +424,6 @@ async function callRoomRole(binding, name, args) {
 }
 
 module.exports = {
-  projectTeam, standaloneTeam, coordinationTeam, teamAt, recordFindings, FINDINGS, roleChanges,
+  projectTeam, standaloneTeam, coordinationTeam, runTeam, teamAt, recordFindings, FINDINGS, roleChanges,
   createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole,
 };

@@ -994,7 +994,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     blockers ??= [...new Set(dependsOn)].filter(openRun).map(id => ({ id }));
     if (blockers.length) throw dependencyRefusal(blockers.map(row => row.title ? row : { ...row, title: openRun(row.id)?.title, running: true }));
   }
-  function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
+  function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections, letter }) {
     requireType('boolean', { ownerMessage, wakeAlone });
     requireType('string', { shared });
     if (ownerMessage) requireType('string', { brief });
@@ -1004,7 +1004,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     if (toOwner === true && ownerMessage && turn?.state === 'automatic') throw new Error('toOwner: Agentrix, not the owner, started this turn.' + WRITE_BRIEF);
     const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
     if (!ownerMessage) return { brief, ownerWords: null, images: [], turn, batch };
-    const task = ownerTask(turn, brief, ownerSections);
+    const task = ownerTask(letter ?? turn, brief, ownerSections);
     if (task.images.length && !takesImages(worker, model)) {
       throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
     }
@@ -1140,7 +1140,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // start_role, or a role of start_roles (`group`: the call's preface and launch wait). `signal` ends only the launch wait.
   async function startRole({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
     ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
-    ownerSections } = {}, group = null, signal) {
+    ownerSections, [Symbol.for('letter')]: letter } = {}, group = null, signal) {
     bindConversation();
     const launchRuns = runs, launchRegistry = registry, calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
@@ -1148,7 +1148,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const choice = teamSeat(liveSeats, seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
     const permissionNotice = readOnlyNotice(choice.access);
     if (permissionNotice) [readOnly, allow] = [true, []];
-    const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections }), { batch } = owner;
+    const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections, letter }), { batch } = owner;
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
@@ -1164,7 +1164,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
-      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(taskId && { taskId }), ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
+      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...letter?.link, ...(taskId && { taskId }), ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
         ...(owner.turn && { ownerRound: owner.turn.ownerRound, leadTurn: owner.turn.id, fresh: choice.fresh }) };
       const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
@@ -1375,9 +1375,11 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
   if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, bootstrap, cwd);
-  // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
-  // start, so a lead started in native mode can call roles once the owner switches it.
-  return { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : TOOLS };
+  // All leads list them; they refuse in native mode: a CLI reads it only at its start.
+  const roles = { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : TOOLS };
+  const position = localLead?.readLeadPosition(bootstrap);
+  return position ? require(path.join(runtime, 'features/team/letter-tools.cjs')).positionTools(roles,
+    { position, bootstrap, cwd, conductor, control, definition, validInput }) : roles;
 }
 
 function dependencyRefusal(blockers) {

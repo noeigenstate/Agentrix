@@ -17,13 +17,14 @@ const { endOwnedProcesses, endLeaving } = require('./features/agents/own-process
 endOwnedProcesses({ helper: processJob.helper });
 
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
-const { registerApplicationIpc, runningWork, createTurnHold, createTypedDrafts, createHeldMessages, createCarryOn } = require('./app/application-ipc.cjs');
+const { registerApplicationIpc, runningWork, createTurnHold, createTypedDrafts, createHeldMessages, createCarryOn, createLeadPositions } = require('./app/application-ipc.cjs');
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { ownerDecisionsOf } = require('./app/owner-decisions.cjs');
+const { createLetters } = require('./features/native-session/letters.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
-const { createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
+const { createManagerWork, createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
 const { openMainWindow, loadMainWindow, startFailed, registerLaunchRequests } = require('./app/window-startup.cjs');
@@ -46,7 +47,7 @@ const { createSwitchHost } = require('./features/terminal/switch-host.cjs');
 const { createShellEvents } = require('./features/terminal-events/shell-events.cjs');
 const { createTurnActivity } = require('./features/terminal-events/turn-activity.cjs');
 const { createRoleNotices } = require('./features/terminal-events/role-notices.cjs');
-const { writeBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode, updateDispatchSeats, updateDispatchLaunchSeats } = require('./features/terminal-events/bootstrap-file.cjs');
+const { createTeamFolders, writeBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode, updateDispatchSeats, updateDispatchLaunchSeats } = require('./features/terminal-events/bootstrap-file.cjs');
 const { refreshRemoteRouting } = require('./features/ssh/routing.cjs');
 const { claudeBackgroundEnvironment } = require('./shared/claude-background.cjs');
 const { createNativeHost } = require('./features/native-session/host.cjs');
@@ -109,6 +110,7 @@ const { setThumbnailer, isGeneratedImage, setGeneratedPreview, setConversationTr
 const { saveDialogOptions, saveTarget } = require('./image-save.cjs');
 const { registerVoiceIpc } = require('./features/voice/ipc.cjs');
 const { createIpcAdapter } = require('./shared/ipc.cjs');
+const { positionOf } = require('./shared/positions.mjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const { execFile, execFileSync } = require('node:child_process');
@@ -199,12 +201,14 @@ const restoreAtStartup = id => startRestored(id, restoreTerminal);
 let startupRestores;
 // The pane's startup restore, while it is still to come: the router holds a window's failed start for it.
 const pendingStartupRestore = id => startupRestores?.pending(id);
+// Whether the app is about to close for an update: it holds every turn then, and may stay after all.
+let updating = false;
 const refreshProxy = () => adoptSystemProxy({ session: electronSession.defaultSession }).catch(() => console.warn('System proxy unavailable'));
 const { findProject, folderOf, publicState: readPublicState, reorderTerminals, disposeProjectTerminals } = createPublicState({
   app, t, sessions, startupErrors, restorePlans, getBranch, processBudget,
   get store() { return store; }, get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; },
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
-  get nativeSessions() { return nativeSessions; },
+  get nativeSessions() { return nativeSessions; }, get managerWork() { return host.managerWork; },
 });
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
 const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview } = createImageTools({ nativeImage, BrowserWindow, previewResources });
@@ -270,6 +274,10 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount, endingNotes } = cr
 // A removed project's Antigravity conversations go with it.
 const projectData = createProjectData({ dataDir: app.getPath('userData'), projects: () => store.projects, loaded: () => isWorkspaceLoaded(store),
   ended: project => host.projectEnded(project), stopped: () => quitting, report: error => console.error('Antigravity folder of a removed project:', error) });
+// The inboxes of a project's members outside Git: main makes the folder, and it goes with the project.
+const teamFolders = createTeamFolders({ dataDir: app.getPath('userData'), projects: () => store.projects, projectOf: id => store.findTerminal(id)?.project,
+  loaded: () => isWorkspaceLoaded(store), ended: project => host.projectEnded(project), stopped: () => quitting,
+  report: error => console.error('Inbox folder of a project:', error) });
 // The modules carved out of main read the app shell through `host` on every call, the way main's own functions read
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
@@ -289,7 +297,7 @@ const heldMessages = createHeldMessages({ file: path.join(app.getPath('userData'
   loaded: () => isWorkspaceLoaded(store), threadOf: id => store.findTerminal(id)?.record.restore?.threadId ?? null, report: error => console.error('Held messages:', error) });
 
 const host = {
-  processBudget, sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
+  heldMessages, processBudget, sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
@@ -307,7 +315,7 @@ const host = {
   // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH. An AppImage's
   // command folder lies in its mount, which vanishes when the app quits; like the rest of the mount it stays out (withoutAppImage).
   createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged && !process.env.APPIMAGE ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,
-  handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform,
+  handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform, teamFolders,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
   get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
   get workspaceLoaded() { return isWorkspaceLoaded(store); },
@@ -329,7 +337,7 @@ const host = {
   acceptShellEvent, createNativeUsage,
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
-  isStartupRestore, startRestored,
+  isStartupRestore, startRestored, startsWithApp: id => startupRestores?.covers(id) === true, get updating() { return updating; },
   createNativeSessions: options => attachedFiles.hearSends(carryOn.hearStops(createNativeSessions({
     ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }))),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
@@ -379,6 +387,9 @@ host.readLeadRoles = async (...args) => {
   }));
   return notices.filter(Boolean);
 };
+host.leadPositions = createLeadPositions(host);
+host.managerWork = createManagerWork(host, { folder: path.join(app.getPath('userData'), 'native-session', 'work') });
+host.letters = host.managerWork.hearLetters(host.leadPositions.hearLetters(createLetters({ folder: path.join(app.getPath('userData'), 'native-session', 'letters'), report })));
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host), createSshView(host));
@@ -503,7 +514,7 @@ function publicState() {
 
 const pushControl = (runId, control) => dispatchControl?.pushControl(runId, control);
 // Same non-stopping inbox as an intervention, without recording the program's input as the owner's words.
-const reminders = createInterventions({ resolve: resolveIntervention, pushControl });
+const reminders = createInterventions({ resolve: resolveIntervention, pushControl, teamFolder: teamFolders.folderOf });
 host.roleWaits = createRoleWaits({
   teamOf: (projectId, terminalId) => routing.seatsInfo(projectId, terminalId),
   readRoleReceipt, readRunView: host.readRunView, settleRoleDelivery: host.settleRoleDelivery,
@@ -519,7 +530,7 @@ host.roleWaits = createRoleWaits({
   remindRole: reminders.interveneAgent, wakeLead, hasRoleNotice: host.hasRoleNotice, markRoleNotice: host.markRoleNotice,
   report: error => console.warn('Role wait notice failed:', error.code ?? error.message),
 });
-const interventions = createInterventions({ resolve: resolveIntervention, pushControl, facts: runFacts,
+const interventions = createInterventions({ resolve: resolveIntervention, pushControl, teamFolder: teamFolders.folderOf, facts: runFacts,
   noteInput: (target, messageId, message) => sessions.get(target.terminalId)?.calls?.ownerInput(target.callId, messageId, message),
   onControl: (target, receipt, stopping) => {
     const project = store.findTerminal(target.terminalId)?.project;
@@ -535,6 +546,11 @@ host.memberPresence = (info, projectId, terminalId) => {
   return decorated;
 };
 const turnHold = createTurnHold(host);
+function holdTurns(options) {
+  const resume = turnHold.hold(options);
+  updating = true;
+  return () => { updating = false; resume(); };
+}
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: (...question) => turnHold.seen(host.memberPresence(...question)), send, report,
   previewImage: src => (window && !window.isDestroyed() ? roomPreview(window.webContents, src) : Promise.reject(new Error('无法读取群聊图片，请重新附图。'))), claimModeNote,
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t,
@@ -605,7 +621,10 @@ app.whenReady()
           appliedRouting: session.remoteConnection?.appliedRouting, confirmedLead, switchState: session.switchState || null };
       },
       getProjects: () => store.projects, loaded: () => isWorkspaceLoaded(store), getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
+      positionOf: (projectId, terminalId) => positionOf(store.projects.find(project => project.id === projectId), terminalId),
       changed: (leadMoves, savedProjectId) => {
+        // Before the leads hear of the save: a pane that goes is told nothing, and a new one starts with it.
+        host.leadPositions.matchSaved(savedProjectId);
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
         // A mode switch changes which sub-agents are listed as members.
@@ -660,6 +679,7 @@ app.whenReady()
     const typedDraftsFile = path.join(app.getPath('userData'), 'typed-drafts.json');
     const typedDrafts = createTypedDrafts({ file: typedDraftsFile, has: id => !!store.findTerminal(id), loaded: () => isWorkspaceLoaded(store),
       talked: id => !!store.findTerminal(id)?.record.restore?.threadId, report: error => console.error('Typed drafts:', error) });
+    host.typedDrafts = typedDrafts;
     heldMessages.returnUnopened(id => !!pendingStartupRestore(id), typedDrafts.giveBack);
     heldMessages.readStanding(typedDrafts.stands);
     const restart = registerApplicationIpc({
@@ -671,14 +691,15 @@ app.whenReady()
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
       publicState: () => { stateBroadcaster.reset(); return publicState(); },
-      projectImageAuto, fs, projectData,
+      projectImageAuto, fs, projectData, teamFolders,
       takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
       saveTarget, adapterOf, folderHistory, nativeSpecs,
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
-      typedDrafts, heldMessages, draftsFile: typedDraftsFile, holdTurns: turnHold.hold, openRoles: ids => host.closeRoles.running(ids),
+      typedDrafts, heldMessages, draftsFile: typedDraftsFile, holdTurns, openRoles: ids => host.closeRoles.running(ids),
+      leadPositions: host.leadPositions, letters: host.letters, stopManager: host.stopManager,
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
@@ -733,6 +754,7 @@ app.whenReady()
     cliUpdates.start();
     sweepLeadHandoffs();
     projectData.startSweep();
+    teamFolders.startSweep();
     try {
       // The temp folder is shared: a test profile never sweeps it.
       if (!process.env.AGENTRIX_DATA_DIR) require('./features/claude-sdk/settings-sweep.cjs').startSettingsSweep();
@@ -742,6 +764,7 @@ app.whenReady()
     await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, broadcast, isQuitting: () => quitting,
       startTerminal: restoreAtStartup, startupRestores });
+    host.leadPositions.start();
     carryOn.start();
     heldMessages.start(() => nativeSessions);
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);

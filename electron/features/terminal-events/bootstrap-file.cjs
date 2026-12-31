@@ -1,12 +1,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { tmpdir } = require('node:os');
+const { setTimeout: pause } = require('node:timers/promises');
 const { Buffer } = require('node:buffer');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { validModel, EFFORT, allowsUltracode } = require('../routing/seat-rules.mjs');
 const { SEAT_BYTES, writeSeatMap } = require('../agents/call-seat.cjs');
 const { readEnvelope, writeKeyValue } = require('../agents/dispatch-events.cjs');
 const { leadTurnFile } = require('../agents/lead-runs.cjs');
+const { processAlive } = require('../team/run-liveness.cjs');
+const { isOwnedDirectory } = require('../../session-files.cjs');
 
 const BOOTSTRAP_FORMAT = 'agentrix.bootstrap';
 const BACKGROUND_FORMAT = 'agentrix.background-policy';
@@ -136,5 +140,99 @@ async function updateBootstrapBackground(file, allow, { rename = fs.renameSync,
   finally { if (backgroundWrites.get(file) === update) backgroundWrites.delete(file); }
 }
 
-module.exports = { writeBootstrap, readBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode,
+const TEAM_FOLDER = /^([a-f\d]{32})(\.removed-[a-f\d-]{36})?$/;
+const SWEEP_DELAY_MS = 30_000, MOVE_TRIES = 20, MOVE_WAIT_MS = 500;
+
+const holds = (parent, child) => {
+  const relative = path.relative(parent, child);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+};
+
+function privateFolder(folder) {
+  try { fs.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  if (!isOwnedDirectory(fs.lstatSync(folder), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error(`Unsafe team folder: ${folder}`);
+}
+
+// Outside Git the members of a local project have their board and inboxes, with the owner's words and pictures, in one private folder per
+// project in the app's own data folder, which the pane's bootstrap names (team.cjs coordinationTeam reads it). Removing the project deletes it.
+// `ended(project)` settles once all the project ran has ended; `loaded`: whether the workspace could be read, without which none counts as removed.
+function createTeamFolders({ dataDir, projects, projectOf, ended, loaded = () => true, stopped = () => false, report = () => {}, temporary = tmpdir() }) {
+  const root = path.join(dataDir, 'role-inbox'), busy = new Set(), leaving = new Map();
+  const at = name => path.join(root, name), nameOf = ({ id }) => createHash('sha256').update(id).digest('hex').slice(0, 32);
+  const inStore = name => projects().some(project => nameOf(project) === name);
+
+  // The bootstrap's fields. No folder (null) where a member could write it: data kept in the temporary folder, or inside the project itself.
+  function open(project) {
+    if (project.kind === 'ssh') return {};
+    try {
+      const teamRoot = fs.realpathSync.native(project.path), data = fs.realpathSync.native(dataDir);
+      if ([teamRoot, fs.realpathSync.native(temporary)].some(place => holds(place, data))) return { teamFolder: null };
+      const teamFolder = at(nameOf(project));
+      for (const folder of [root, teamFolder]) privateFolder(folder);
+      return { teamFolder, teamRoot };
+    } catch (error) { report(error); return { teamFolder: null }; }
+  }
+
+  function folderOf({ project, terminalId, runId }) {
+    project ??= terminalId ? projectOf(terminalId) : projects().find(item => fs.existsSync(path.join(at(nameOf(item)), 'inbox', runId + '.jsonl')));
+    return project && project.kind !== 'ssh' ? at(nameOf(project)) : null;
+  }
+
+  // Moved aside first, so the project added again meanwhile starts with a folder of its own.
+  async function clear(name) {
+    for (let attempt = 1; ; attempt++) {
+      if (stopped() || inStore(name)) return;
+      const moved = at(`${name}.removed-${randomUUID()}`);
+      try { fs.renameSync(at(name), moved); return await erase(moved); }
+      catch (error) {
+        if (error.code === 'ENOENT') return;
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === MOVE_TRIES) throw error;
+        await pause(MOVE_WAIT_MS);
+      }
+    }
+  }
+  const erase = folder => fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+
+  // Before the panes go, while they still tell what runs in them. Nothing is deleted unless `remove` follows.
+  function leave(project) {
+    if (project.kind === 'ssh' || !fs.existsSync(at(nameOf(project)))) return;
+    const gone = ended(project);
+    gone.catch(() => {});
+    leaving.set(project.id, gone);
+  }
+
+  // Once the project is out of the store. What fails here goes at a later start.
+  async function remove(project) {
+    const gone = leaving.get(project.id), name = nameOf(project);
+    leaving.delete(project.id);
+    if (!gone) return;
+    busy.add(name);
+    try { await gone; await clear(name); }
+    catch (error) { if (!stopped()) report(error); }
+    finally { busy.delete(name); }
+  }
+
+  // Whether a member of an earlier run of the app is still at work. A board that cannot be read counts.
+  function atWork(name) {
+    try {
+      const board = path.join(at(name), 'board');
+      return fs.readdirSync(board).some(file => processAlive(JSON.parse(fs.readFileSync(path.join(board, file), 'utf8')).pid) !== false);
+    } catch (error) { return error.code !== 'ENOENT'; }
+  }
+  async function sweep() {
+    if (!loaded() || !fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      const [, name, removed] = TEAM_FOLDER.exec(entry.name) ?? [];
+      if (stopped()) return;
+      if (!name || !entry.isDirectory() || busy.has(name)) continue;
+      try { if (removed) await erase(at(entry.name)); else if (!inStore(name) && !atWork(name)) await clear(name); }
+      catch (error) { report(error); }
+    }
+  }
+  const startSweep = () => { setTimeout(() => sweep().catch(report), SWEEP_DELAY_MS).unref(); };
+
+  return { open, folderOf, leave, remove, sweep, startSweep };
+}
+
+module.exports = { createTeamFolders, writeBootstrap, readBootstrap, removeBootstrap, updateBootstrapBackground, updateBootstrapLead, updateBootstrapMode,
   updateDispatchSeats, updateDispatchLaunchSeats };

@@ -1,4 +1,5 @@
-// Runs one benchmark task once in an isolated Agentrix window, either as a team (conductor mode on) or solo (off), and
+// Runs one benchmark task once in an isolated Agentrix window, as a team (conductor mode on), as a team whose lead is split into
+// Researcher and Engineering Manager (two-lead), or solo (conductor mode off), and
 // records the time, the model usage Agentrix recorded, the solver's own `npm test` and the hidden tests' result.
 // Usage, record sources and where each file lives: bench/README.md.
 const crypto = require('node:crypto');
@@ -20,9 +21,11 @@ const { grade, selfTest } = require('./lib/grade.cjs');
 const { gradeStrict } = require('./lib/strict.cjs');
 const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
 const { OWN_AGENTS_ASK, ownAgentsPrompt, ownAgentsLead, ownAgentsCheck, ownAgentsUsage } = require('./lib/own-agents.cjs');
+const { splitLead, ofPane, figures } = require('./lib/two-lead.cjs');
+const { loadQuestions, askNext, probeReport } = require('./lib/probe.cjs');
 
 const QUIET_MS = 60 * 1000;
-const MODES = { team: true, solo: false };
+const MODES = { team: true, 'two-lead': true, solo: false };
 // What the builder seats run on, as results.json's seatModels says: the template's own seats, or the orchestrator's model,
 // effort and speed (--same-model), a run named team-same so its numbers never mix with the template team's.
 const SEAT_MODELS = { template: 'template', sameModel: 'same-as-lead' };
@@ -33,7 +36,7 @@ const SOLO_FLAGS = ['solo-model', 'effort', 'fast', 'no-fast'];
 // --developers: how many developer seats the team has in all, the copies added as the app's "dispatch the same role" does;
 // such a run is named team-wide so its numbers never mix with the template team's.
 const DEVELOPERS = { min: 2, max: 6 };
-const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
+const help = 'node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
   + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]';
 // How long a run that sent its prompt waits for the lead's session to write its mode file, which the own-agents check reads.
 const SESSION_WAIT_MS = 60 * 1000;
@@ -69,22 +72,25 @@ function options(argv, readLead = templateLead) {
     'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
     developers: { type: 'string' }, 'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
     'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, app: { type: 'string' },
-    help: { type: 'boolean' } } });
+    probe: { type: 'boolean' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
-  const [task, mode] = positionals, sameModel = !!values['same-model'];
+  const [task, mode] = positionals, sameModel = !!values['same-model'], probe = !!values.probe;
   if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
-  if (sameModel && !MODES[mode]) throw new Error('--same-model 只用于 team：单兵模式不调用席位\n用法：' + help);
+  if (sameModel && mode !== 'team') throw new Error('--same-model 只用于 team\n用法：' + help);
   const wide = values.developers !== undefined, developers = wide ? Number(values.developers) : 1;
-  if (wide && (!MODES[mode] || sameModel)) throw new Error('--developers 只用于不带 --same-model 的 team\n用法：' + help);
+  if (wide && (mode !== 'team' || sameModel)) throw new Error('--developers 只用于不带 --same-model 的 team\n用法：' + help);
   if (wide && !(Number.isInteger(developers) && developers >= DEVELOPERS.min && developers <= DEVELOPERS.max)) {
     throw new Error('--developers 要是 ' + DEVELOPERS.min + ' 到 ' + DEVELOPERS.max + ' 的整数\n用法：' + help);
   }
+  if (probe && (!MODES[mode] || sameModel || wide)) throw new Error('--probe 只用于 team 和 two-lead，不能带 --same-model 或 --developers\n用法：' + help);
   const solo = ['solo-agent', ...SOLO_FLAGS, 'own-agents'].filter(flag => values[flag] !== undefined);
   if (MODES[mode] && solo.length) throw new Error('--' + solo.join('、--') + ' 只用于 solo\n用法：' + help);
   const sourceProfile = path.resolve(values['source-profile'] ?? realProfileDir()), real = readLead(sourceProfile);
   const ownAgents = !!values['own-agents'], asked = soloLead(values, real), lead = ownAgents ? ownAgentsLead(asked) : asked;
   const name = sameModel ? 'team-same' : developers > 1 ? 'team-wide' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead, real);
-  return { task, mode: name, conductor: MODES[mode], sameModel, ...(developers > 1 && { developers }), ...(ownAgents && { ownAgents }),
+  // A run with questions in between is named apart, so its numbers never mix with those of a run left alone.
+  return { task, mode: probe ? name + '-probe' : name, conductor: MODES[mode], sameModel,
+    ...(mode === 'two-lead' && { twoLead: true }), ...(probe && { probe }), ...(developers > 1 && { developers }), ...(ownAgents && { ownAgents }),
     seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, lead, dryRun: !!values['dry-run'],
     tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile, ...(values.app && { app: path.resolve(values.app) }) };
 }
@@ -155,7 +161,12 @@ async function windowRun(ctx, results) {
   results.team = await app.checkTeam(page, ids, { conductor: ctx.conductor, projectDir: ctx.project.dir, sameModel: ctx.sameModel, lead: ctx.lead });
   if (!ctx.conductor) results.soloLead = soloRecord(ctx.lead.agent, results.team.lead, ctx.ownAgents);
   if (ctx.ownAgents) checkOwnAgents(ctx, ids, results);
-  await app.openConversation(page, ids.projectId);
+  if (ctx.twoLead) {
+    const { positions, researcher } = await splitLead(page, ids, ctx);
+    ids.positions = ctx.positions = positions;
+    results.twoLead = { positions, researcher };
+  }
+  await app.openConversation(page, ids.projectId, ids.positions?.researcher);
   await recordLead(page, ids.projectId);
   if (ctx.dryRun) {
     // One look the way the wait looks, with nothing sent: no turn, so the run reads as not finished.
@@ -164,7 +175,7 @@ async function windowRun(ctx, results) {
     results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'dry-run.png'));
     return;
   }
-  results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.ownAgents ? ownAgentsPrompt(ctx.task.prompt) : ctx.task.prompt);
+  results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.ownAgents ? ownAgentsPrompt(ctx.task.prompt) : ctx.task.prompt, ids.positions?.researcher);
   ctx.resources?.phase('work', results.sentAt);
   if (ctx.ownAgents) await checkStartedSession(ctx, ids, results);
   ctx.stage('等待完成');
@@ -172,11 +183,16 @@ async function windowRun(ctx, results) {
   const limitMs = ctx.task.grade.runTimeoutSec * 1000;
   console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 ' + Math.round(limitMs / 60000) + ' 分钟）…');
   const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs,
-    onLook: seen => { if (ctx.resources) ctx.resources.rolesRunning = seen.activeCalls; } });
+    async onLook(seen) {
+      if (ctx.resources) ctx.resources.rolesRunning = seen.activeCalls;
+      if (ctx.questions) await askNext(page, ids.positions, ctx.questions, seen.rec, crypto.randomUUID());
+    } });
   ctx.resources?.phase('settle', end.finishedAt ?? Date.now());
   Object.assign(results, endRecord(end, results.sentAt));
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
   ctx.leadTurns = await recorded(page);
+  if (ids.positions) Object.assign(results.twoLead, figures(ctx.leadTurns, ids.positions, results.sentAt));
+  if (ctx.questions) results.probes = probeReport(ctx.leadTurns, ctx.questions);
   results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
   results.roomCards = await roomCards(page, ids.projectId);
 }
@@ -246,9 +262,11 @@ async function checkSolution(ctx, results) {
 // hidden tests and the task's strict ones. `npm test` must come before grade() copies hidden/ in, or `node --test` would run the hidden tests too.
 async function afterRun(ctx, results) {
   fs.writeFileSync(path.join(ctx.resultsDir, 'lead-turns.json'), JSON.stringify(ctx.leadTurns ?? null, null, 2));
-  const lead = leadUsage(ctx.leadTurns, results.team?.lead?.model ?? null, results.team?.lead?.agent ?? null);
+  const usageOf = (turns, seat) => leadUsage(turns, seat?.model ?? null, seat?.agent ?? null), { positions } = ctx;
+  const lead = usageOf(positions ? ofPane(ctx.leadTurns, positions.manager) : ctx.leadTurns, results.team?.lead);
+  const researcher = positions ? { ...usageOf(ofPane(ctx.leadTurns, positions.researcher), results.twoLead.researcher), seat: results.twoLead.researcher.seat } : null;
   const subagents = subagentRuns(ctx.profile);
-  results.usage = usageReport({ lead, roles: roleRuns(ctx.project.dir), subagents });
+  results.usage = usageReport({ lead, researcher, roles: roleRuns(ctx.project.dir), subagents });
   if (ctx.ownAgents) results.ownAgents.usage = ownAgentsUsage(results.team?.lead?.agent ?? ctx.lead.agent, subagents);
   results.diff = saveDiff(ctx.project, path.join(ctx.resultsDir, 'changes.diff'));
   results.npmTest = await selfTest(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'npm-test-output.txt'));
@@ -320,13 +338,14 @@ function trackRun(results, save) {
 async function main() {
   const opts = options(process.argv.slice(2));
   if (opts.help) { console.log(help); return; }
-  const program = programOf(opts.app), task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
+  const program = programOf(opts.app), task = loadTask(opts.tasks, opts.task), questions = opts.probe ? loadQuestions(task) : null;
+  const run = newRun(task.id, opts.mode);
   const results = { task: task.id, mode: opts.mode, app: program, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
     resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null, lead: opts.lead,
     ...(opts.ownAgents && { ownAgents: { ask: OWN_AGENTS_ASK, checks: [], usage: null } }) };
   const save = () => writeFileAtomic(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
   const tracked = trackRun(results, save);
-  const ctx = { ...opts, program, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
+  const ctx = { ...opts, program, task, questions, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
   console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
   console.log('[' + opts.mode + '] 测的软件：' + programText(program));
   try {

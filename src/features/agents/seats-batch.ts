@@ -3,6 +3,8 @@ import { nextRoleId, validCustomRoleId } from '../../../electron/features/routin
 import { adapterOfModel, modelSeatFast } from '../../../electron/features/routing/seat-rules.mjs';
 import { callSources, isRunning, type RowItem } from './subagent-splits.ts';
 import { resolveSeatId, rowFor } from './routing-seats.ts';
+import { RESEARCHER } from './position-seats.ts';
+import type { PositionPanes } from '../../../electron/shared/positions.mjs';
 
 // Adding, removing and setting several team roles as one change of the draft: what a batch changes and puts back. Pure.
 
@@ -164,9 +166,11 @@ const inTurn = ({ cliActive, nativeMode, needsInput, mainTurn, codexActivity }: 
   cliActive && !!nativeMode && (needsInput != null || (mainTurn?.state ?? codexActivity) === 'working');
 // working: a call of the role runs now, or the lead is in a turn; open: it has only calls held or waiting for the owner, not handed back yet.
 export type BusyRoles = Record<SeatId, 'working' | 'open'>;
-export function busyRoles(terminals: readonly ProjectTerminal[], ids: readonly SeatId[]): BusyRoles {
-  const busy: BusyRoles = {}, lead = 'orchestrator';
-  if (ids.includes(lead) && terminals.some(inTurn)) busy[lead] = 'working';
+// panes: with two positions each lead is told by its own pane.
+export function busyRoles(terminals: readonly ProjectTerminal[], ids: readonly SeatId[], panes?: PositionPanes | null): BusyRoles {
+  const busy: BusyRoles = {}, lead = 'orchestrator', turnIn = (pane?: string) => terminals.some(terminal => (!pane || terminal.id === pane) && inTurn(terminal));
+  if (ids.includes(lead) && turnIn(panes?.manager)) busy[lead] = 'working';
+  if (panes && ids.includes(RESEARCHER) && turnIn(panes.researcher)) busy[RESEARCHER] = 'working';
   for (const { calls } of callSources(terminals)) for (const { items } of calls) for (const item of items as RowItem[]) {
     if (!item.seat || item.state === 'done' || item.endedAt != null) continue;
     const id = resolveSeatId(item.seat, ids, item.baseSeat);

@@ -215,11 +215,17 @@ function askedFor({ operation, command, tool, fields }) {
   return operation === 'tool' ? `Unknown tool request${fields ? ` (${fields})` : ''}` : tool;
 }
 
+// What the Engineering Manager of a split lead (shared/positions.mjs) is told should a question of its come as a form: none is offered to it.
+const MANAGER_QUESTION = 'The Engineering Manager does not ask the owner. Call report with status "question", the question as text and its choices as options: '
+  + 'the Researcher asks the owner. Go on with whatever does not depend on the answer.';
 // translate: facts carry values, so they are written in the owner's language here; the window looks up the titles.
 function createRequests({ spec, rpc, events, providerSessionId, active, setState, translate = value => value }) {
   const pending = new Map(), tell = { clean: secretCleaner({ ...spec, env: {} }), say: translate };
   const trustedRoleTool = spec.mcpServers?.filter(server => server.name === ROLE_SERVER).length === 1;
   const owner = spec.owner === 'gui';
+  // The Researcher of a split lead (shared/positions.mjs) reads as a read-only role does, by the same rules and with no card, whatever Settings say.
+  // Beside that it has the lead's Agentrix tools, whose rights main decides, and its questions to the owner.
+  const researcher = owner && spec.position === 'researcher';
   // A folder agy names is read from the session's own.
   function ownFolder(folder) {
     const { cwd, kind } = spec;
@@ -260,6 +266,7 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
 
   // agy asks its questions in the chat instead when the form is refused, so one that cannot be shown whole is.
   function openForm(id, params) {
+    if (owner && spec.position === 'manager') return rpc.reject(id, undefined, MANAGER_QUESTION);
     const task = owner && params?.sessionId === providerSessionId() && active() && pending.size < 100 ? formTask(id, params, tell) : null;
     if (!task) return rpc.reject(id);
     wait(task);
@@ -273,6 +280,11 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
       return rpc.respond(id, { outcome: { outcome: 'cancelled' } });
     const intent = toolIntent(params.toolCall);
     if (!owner && trustedRoleTool && ROLE_TOOLS.has(intent.tool)) return respond(id, params.options, 'allow');
+    if (researcher) {
+      const reason = trustedRoleTool && intent.tool?.startsWith(`mcp_${ROLE_SERVER}_`) ? null : refusal({ ...spec, readOnly: true }, intent);
+      respond(id, params.options, reason ? 'deny' : 'allow');
+      return reason && publishResolved(randomUUID(), { intent, itemId: itemLink(params.toolCall.toolCallId) }, 'denied', reason);
+    }
     // An owner's session keeps its own permission choice for everything but a stop by program name, which reaches the whole computer.
     const killing = owner && intent.operation === 'command' && killsByName(intent.command);
     if (owner && spec.permissions !== 'ask' && !killing) return respond(id, params.options, 'allow');

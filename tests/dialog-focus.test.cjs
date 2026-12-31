@@ -18,7 +18,7 @@ function stuckDialog(t) {
     showModal() { opened.push('turnsHeld' in shell.dataset); this.open = true; document.activeElement = inside; },
     close() { this.open = false; document.activeElement = body; } };
   const view = hookHarness('src/features/agents/StuckDialog.tsx', { '@phosphor-icons/react': { X: () => null }, './i18n': { t: text => text },
-    './AgentCalls': { stopProblem: () => null }, './useRunView.ts': { useRunView: () => ({ view: null }) } }, { useRef: () => ({ current: dialog }) });
+    './AgentCalls': { stopProblem: () => null }, './useRunView.ts': { useRunView: () => ({ view: null }) }, './team-directory.ts': { stuckChange: () => false } }, { useRef: () => ({ current: dialog }) });
   const stuck = { row: { terminalId: 't1', item: { id: 'a', title: 'Task' } }, stuck: { since: NOW - 60_000, reason: 'silent', runId: 'r' } };
   const onClose = () => { assert.equal(dialog.open, false, 'the card is not inert by then'); card.focus(); };
   const draw = () => elements(view.render('StuckDialog', { projectId: 'p', member: { seat: 'qa', name: 'QA' }, stuck, now: NOW, onClose }).result);

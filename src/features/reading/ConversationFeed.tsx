@@ -1,10 +1,11 @@
 import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { CaretDown, CaretUp, Info, Robot } from '@phosphor-icons/react';
-import type { AgentActionBrief, ConversationEntry, GeneratedPicture } from '../../shared/types';
+import { CaretDown, CaretUp, ChatText, ClipboardText, FileText, Info, Question, Robot } from '@phosphor-icons/react';
+import { POSITION_NAMES } from '../../shared/position-panes.ts';
+import type { AgentActionBrief, ConversationEntry, GeneratedPicture, Letter } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { shownMarks } from '../../shared/app-name.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
@@ -29,7 +30,8 @@ import { groupSummary, ImageProgress, ReplyFacts, RunningStatus, StepState } fro
 import { failureReason, latestResult, roundStartAt, unconfirmed, writtenBy, type RoundAsk, type RoundFacts } from './result-round';
 import { cutOff, wentWrong } from './step-end.ts';
 import { endedReplies, lastSaid, ownerShell, provesAny } from './reply-lead.ts';
-import { asksByReply, splitAnswer, type AsksByReply } from './answer-parts.ts';
+import { asksByReply, splitAnswer, type AnswerPart, type AsksByReply } from './answer-parts.ts';
+import { MessageOptions } from './MessageOptions';
 import { foldWhenFree, isNote, openOnJump, sawEnd, wasAnswer, wasCut, type ReaderPlace } from './round-notes.ts';
 import { quotedAsks, ReplyQuote } from './ReplyQuote';
 import { splitNotes } from '../../shared/message-notes.ts';
@@ -45,6 +47,7 @@ import './reading-flow.css';
 import './held-blocks.css';
 import './reading-motion.css';
 import './reply-lead.css';
+import './position-line.css';
 
 // The interactive reader supplies presentation slots; standalone feeds need no reader, terminal or composer.
 // quote: the reader's 引用 action, offered in a message's right-click menu (disabled holds the reason it cannot be used now); a feed without it offers none.
@@ -188,9 +191,10 @@ const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [], NO_ASKS: r
 // whose list stays as the reader left it. No other reply is given one.
 // asks: the messages it may answer. One it quotes heads the part that answers it (answer-parts.ts), each part led by its own conclusion; with more than one
 // part the tags are the whole answer's, under all of it. The parts have no box, so an answer that comes to a second one keeps the first as it stands.
+// runId: the run that said it, for a member's reply. Its open questions have their answers in it as buttons; what is copied is always all of it.
 // plain: how the words name the team's members: "@后端" as a mark where a paragraph or an item opens with it, else the name alone (member-names.ts).
-export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, lead, asks = NO_ASKS, plain, pathOf, onError }: {
-  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; growing?: boolean; lead?: RoundFacts;
+export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, lead, asks = NO_ASKS, plain, runId, pathOf, onError }: {
+  entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; runId?: string; result?: boolean; progress?: boolean; growing?: boolean; lead?: RoundFacts;
   asks?: readonly RoundAsk[]; plain?: PlainNames; pathOf?: PathOf; onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
@@ -202,12 +206,15 @@ export function AssistantReply({ entry, agent, who, projectId, result = false, p
   const named = useMemo(() => entry.text && !growing ? replyFiles(entry.text) : NO_FILES, [entry.text, growing]);
   const [open, setOpen] = useState(false), tags = lead && (provesAny(lead) ? <ReplyFacts facts={lead} open={open} onToggle={() => setOpen(!open)} /> : null);
   const said = entry.omitted ? t('这条内容太长，为避免界面卡顿没有显示；完整内容仍保存在对话记录里。') : shown;
-  const parts = useMemo(() => splitAnswer(said, entry.omitted ? NO_ASKS : asks, growing), [said, entry.omitted, asks, growing]), several = parts.length > 1;
-  const words = shown ? <>{parts.map(({ ask, text }, index) => <Fragment key={index}>
+  const parts = useMemo(() => splitAnswer(said, entry.omitted ? NO_ASKS : asks, growing), [said, entry.omitted, asks, growing]);
+  const calls = entry.mentionsOwner === true && !entry.omitted;
+  const drawn = (parts: readonly AnswerPart[], slots?: readonly ReactNode[]) => { const several = parts.length > 1; return <>{parts.map(({ ask, text }, index) => <Fragment key={index}>
     {ask && <ReplyQuote asks={[ask]} projectId={projectId} />}
-    {(text || !ask) && <Markdown text={text} whole={growing ? '' : entry.text} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing && index === parts.length - 1}
-      lead={several && lead ? null : tags} names={plain} quiet={progress} />}
-  </Fragment>)}{several && tags && <div className="reading-proof is-whole">{tags}</div>}</> : null;
+    {(text || !ask) && <Markdown text={text} whole={growing ? '' : entry.text} ownerAsk={calls} growing={growing && index === parts.length - 1}
+      lead={several && lead ? null : tags} names={plain} quiet={progress} slots={slots} />}
+  </Fragment>)}{several && tags && <div className="reading-proof is-whole">{tags}</div>}</>; };
+  const words = !shown ? null : !calls ? drawn(parts) : <MessageOptions projectId={projectId} entryId={entry.id} runId={runId} text={said} growing={growing} onError={onError}>
+    {(text, slots) => drawn(slots ? splitAnswer(text, asks) : parts, slots)}</MessageOptions>;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;
@@ -377,6 +384,26 @@ const NoticeLine = memo(function NoticeLine({ entry, enter }: { entry: Conversat
   return <div className="reading-system-row" data-reading-entry={entry.id} data-enter={enter}>
     <span className="reading-system-mark" aria-hidden="true"><Info size={14} /></span>
     <p className="reading-system-note" role="note">{entry.text}</p>
+  </div>;
+});
+// What the letter is, before its title: nothing for a new task, a report by how the task ended.
+const LETTER_WORDS: Partial<Record<Letter['kind'], string>> = { change: '改动', word: '意见', report: '汇报', question: '提问', objection: '反对意见' };
+const REPORT_WORDS: Record<string, string> = { done: '已完成', failed: '未完成', question: '提问', objection: '反对意见' };
+const LETTER_ICONS = { task: ClipboardText, change: ClipboardText, word: ChatText, objection: ChatText, question: Question, report: FileText };
+// What one position told the other: a quiet line of who, what and when, which unfolds to its words. A task is named by its title, any other letter by what it says. language: a new one draws it again.
+const LetterLine = memo(function LetterLine({ entry, letter, newest, enter }: { entry: ConversationEntry; letter: Letter; newest: boolean; enter: 'user' | 'reply' | undefined; language: string }) {
+  const [open, setOpen] = useState(false), id = useId(), { kind, status, title, text } = letter, task = letter.task ?? (kind === 'task' ? letter.no : null);
+  const word = kind === 'report' && REPORT_WORDS[status ?? ''] || LETTER_WORDS[kind], says = text.trim().replace(/\n[^]*/, ''), time = stepTime(entry.at);
+  const name = kind === 'task' || kind === 'change' ? title.trim() || says : says || title.trim();
+  const Icon = LETTER_ICONS[kind === 'report' && (status === 'question' || status === 'objection') ? status : kind];
+  const what = [task !== null && t('任务 {no}', { no: task }), word && t(word), name].filter(Boolean).join(' · ');
+  return <div className={`position-line${newest ? ' is-newest' : ''}`} data-reading-entry={entry.id} data-enter={enter}>
+    <span className="position-line-mark" aria-hidden="true"><Icon size={14} /></span>
+    <button type="button" className="position-line-head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <span className="position-line-who">{t(POSITION_NAMES[letter.from])} → {t(POSITION_NAMES[letter.to])}</span><span className="position-line-what">{what}</span>
+      {time && <time dateTime={new Date(entry.at).toISOString()}>{time}</time>}<CaretDown size={12} aria-hidden="true" />
+    </button>
+    <p id={id} className="position-line-text" hidden={!open}>{text || title}</p>
   </div>;
 });
 const Reply = memo(AssistantReply);
@@ -573,8 +600,8 @@ function TrailingStatus({ agent, speaking, cli, model, at, running, children }: 
 // mark as the feed's own turns name it, never the CLI unless no model is known. lead: the lead's role name (null without a team), whose mark a message
 // to it may begin with; members: the team's names, whose marks may follow the lead's in that message.
 // The names are made anew with the team and with the window's language, which the lead's name is in.
-export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: string | null) {
-  const team = useTeam(projectId), lead = leadName(team, t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
+export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: string | null, terminalId?: string) {
+  const team = useTeam(projectId, terminalId), lead = leadName(team, t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
   const members = useMemo(() => memberNames(team, t), [team, lead]);
   return { ...speaker, lead, members, mark: <AgentMark agent={agent} model={model} /> };
 }
@@ -629,8 +656,9 @@ export const latestModel = (entries: readonly ConversationEntry[]) => [...entrie
 // change of a long conversation is grouped once; left out, the feed groups them.
 // paused: the feed is out of sight (its card behind an expanded project). Shown again, it is drawn as a restored one: nothing in it enters with motion,
 // what entered before included, which the browser would otherwise play again as the card shows. A picture being drawn meanwhile stops counting.
-export function ConversationFeed({ entries, grouped: given, agent: kind, projectId, live, paused = false, role, model, inserts, onError, onOpenLink, children }: {
-  entries: ConversationEntry[]; grouped?: readonly Block[]; agent: AgentProvider; projectId: string; live: boolean; paused?: boolean; role?: string | null;
+// terminalId: the pane of a main conversation, whose lead may be the Researcher.
+export function ConversationFeed({ entries, grouped: given, agent: kind, projectId, terminalId, live, paused = false, role, model, inserts, onError, onOpenLink, children }: {
+  entries: ConversationEntry[]; grouped?: readonly Block[]; agent: AgentProvider; projectId: string; terminalId?: string; live: boolean; paused?: boolean; role?: string | null;
   model?: string | null; inserts?: readonly FeedInsert[]; onError: (message: string) => void; onOpenLink?: (target: string) => void; children?: ReactNode;
 }) {
   const decorations = useContext(ConversationDecorations);
@@ -644,7 +672,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   const pathOf = useSteady((target: string) => replyLinkPath(projectId, target, copies)), report = useSteady(onError);
   const quote = useQuote(decorations?.quote);
   useRailEnd(pathLinks.ref);
-  const team = useTeam(projectId), lead = leadName(team, t), members = useMemo(() => memberNames(team, t), [team, lead]);
+  const team = useTeam(projectId, terminalId), lead = leadName(team, t), members = useMemo(() => memberNames(team, t), [team, lead]);
   const cli = adapterOf(kind)!.manifest.label, speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
@@ -671,6 +699,8 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
     if (turns[index].kind === 'user') { latestUser = index; break; }
     if (turns[index].kind === 'agent' && latestAgent < 0) latestAgent = index;
   }
+  // A small card shows only the newest letter.
+  const letter = turns.reduce<Turn | null>((found, turn) => turn.kind === 'notice' && turn.entry.letter ? turn : found, null);
   // For the scroll of the reader's conversation (useStickToBottom): the answer it ended on, '' while it works or where it ended on none; out of sight it says nothing.
   // opening: its records are still being read, so the last words may yet be followed by others.
   const opening = !!decorations?.restoring, ended = opening || idle && !decorations?.unfinished;
@@ -696,6 +726,8 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
       {placed.interleave(turns.map((turn, index) => {
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser}
           enter={turnEnter(arrival, turn.entry.id)} projectId={projectId} onError={report} />;
+        if (turn.kind === 'notice' && turn.entry.letter) return <LetterLine key={turn.entry.id} entry={turn.entry} letter={turn.entry.letter} newest={turn === letter}
+          enter={turnEnter(arrival, turn.entry.id)} language={currentLanguage()} />;
         if (turn.kind === 'notice') return <NoticeLine key={turn.entry.id} entry={turn.entry} enter={turnEnter(arrival, turn.entry.id)} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         const words = turn.blocks.filter(block => block.kind === 'message').at(-1), said = words && blockKey(words);

@@ -3,6 +3,7 @@ const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { createCloseRoles } = require('./close-roles.cjs');
 const { closeWindowForQuit } = require('./process-lifecycle.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
+const { positionOf } = require('../shared/positions.mjs');
 const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAgent, support } = require('../features/cli-adapters/registry.cjs');
 
 // A pane is the owner's own shell or a native conversation. A shell reports only where its prompt is; every CLI typed
@@ -116,14 +117,17 @@ function restorable(store) {
 // The startup restores still to come, by pane. A window's own start that fails early waits for its pane's restore
 // instead of reporting a failure that restore is about to mend.
 function createStartupRestores(store) {
-  const waiting = new Map();
+  const waiting = new Map(), covered = new Set();
   for (const { id } of restorable(store)) {
+    covered.add(id);
     let done;
     waiting.set(id, { promise: new Promise(resolve => { done = resolve; }), done });
   }
   const settle = id => { waiting.get(id)?.done(); waiting.delete(id); };
   return {
     pending: id => waiting.get(id)?.promise,
+    // Whether this start of the app opens the pane, or has.
+    covers: id => covered.has(id),
     settle,
     // Settles every pane no restore will come for.
     only(ids) { for (const id of [...waiting.keys()]) if (!ids.includes(id)) settle(id); },
@@ -172,19 +176,45 @@ function localShell(deps, shellCache, fresh = false) {
   return shellCache.current;
 }
 
+// A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the orchestrator seat's
+// (the seat was changed while the pane was not running) is resumed where it was and then moved to the seat with a
+// handoff, like any seat change: the settings never name a lead other than the one that runs.
+function reconcileSavedLead(deps, id, project, saved) {
+  if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
+  // The Researcher runs on a seat of its own.
+  const pane = positionOf(project, id) === 'researcher' ? [id] : [];
+  const seat = saved?.nativeTransport && deps.routing?.seatsInfo?.(project?.id, ...pane)?.leadAgent;
+  if (seat && seat !== (saved.agent || deps.legacyRestoreAgent)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
+}
+
+function startSaved(deps, id, project, saved) {
+  const agent = saved.agent || deps.legacyRestoreAgent;
+  terminalStartPath(deps, project, id);
+  deps.restorePlans.delete(id);
+  if (!deps.nativeSessions) throw new Error(deps.adapterOf(agent)?.nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Kapelo。'));
+  return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId, ...(saved.pendingLeadSwitch && { restoring: true }) });
+}
+
+// A position's pane opened by main as its card would be: in its saved conversation, or a new one where it has none. A turn that was cut off is
+// not carried on. The reason of a start that failed stands on the card; one that was called off, by a stop or with its pane, has none.
+async function openConversation(deps, id) {
+  const { project, record: { restore: saved } } = deps.store.findTerminal(id);
+  try {
+    if (!saved?.threadId) return void await deps.startPosition(project.id, id);
+    await startSaved(deps, id, project, saved);
+    reconcileSavedLead(deps, id, project, saved);
+  } catch (error) {
+    if (deps.quitting || !deps.store.findTerminal(id) || error?.message === 'session_closed') return;
+    deps.startupErrors.set(id, errorReason(deps, error));
+    deps.broadcast();
+  }
+}
+
 function restoreTerminal(deps, id) {
   // The app closed too long ago, or Setup closed it (carry-on.cjs): the turn it cut off waits for the owner, at every later start too.
   if (deps.goesOn?.() === false && deps.store.findTerminal(id)?.record.restore?.interrupted) deps.store.setRestore(id, { interrupted: false });
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
-  // A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the orchestrator seat's
-  // (the seat was changed while the pane was not running) is resumed where it was and then moved to the seat with a
-  // handoff, like any seat change: the settings never name a lead other than the one that runs.
-  const reconcileLead = () => {
-    if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
-    const seat = saved?.nativeTransport && deps.routing?.seatsInfo?.(found?.project.id)?.leadAgent;
-    if (seat && seat !== agent) void deps.nativeSessions?.reconcileLead?.(found.project.id, new Set([id]))?.catch(deps.report);
-  };
   // Only the terminal opened by startup may carry on the interrupted conversation. The network check and the provider's
   // turn check can both outlast a change of settings or conversation.
   if (found?.project.kind === 'ssh') {
@@ -197,11 +227,8 @@ function restoreTerminal(deps, id) {
   }
   // A saved conversation (an older terminal one included) reopens as a native session; anything else was a plain shell.
   if (saved?.codex || saved?.nativeTransport) {
-    terminalStartPath(deps, found.project, id);
-    deps.restorePlans.delete(id);
-    if (!deps.nativeSessions) throw new Error(nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Kapelo。'));
     const interrupted = saved.interrupted === true;
-    return deps.nativeSessions.start(id, { agent, resume: !!saved.threadId, ...(saved.pendingLeadSwitch && { restoring: true }) }).catch(error => {
+    return startSaved(deps, id, found.project, saved).catch(error => {
       deps.startupErrors.set(id, errorReason(deps, error)); deps.broadcast();
     }).then(async opened => {
       if (!opened) return opened;
@@ -209,12 +236,12 @@ function restoreTerminal(deps, id) {
         try { await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })); }
         catch (error) { deps.report(error); }
       }
-      reconcileLead();
+      reconcileSavedLead(deps, id, found.project, saved);
       return opened;
     });
   }
   deps.startTerminal(id);
-  reconcileLead();
+  reconcileSavedLead(deps, id, found?.project, saved);
 }
 
 function localDirectory(fs, folder) {
@@ -257,7 +284,8 @@ function startTerminal(deps, shellCache, id, { allowContinue } = {}) {
   const size = { cols: 90, rows: project.kind === 'ssh' ? 24 : 22 }; // RemoteConnection opens its PTY at 90 by 24.
   let spawned;
   try {
-    if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath, sessionKey });
+    if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath, sessionKey,
+      ...deps.teamFolders?.open(project) });
     spawned = spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process, size });
   } catch (error) {
     cleanupTerminalFiles(deps, { bootstrapFile, sessionId });
@@ -405,10 +433,10 @@ function cleanupTerminalFiles(deps, s, closePane = false) {
   if (manifest) remove(() => fs.rmSync(manifest, { force: true }));
 }
 
-function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = false, preserveCalls = false, discardStaged = false } = {}) {
+function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = false, preserveCalls = false, discardStaged = false, project } = {}) {
   const s = deps.sessions.get(id);
   // The owner closes the pane: the roles it has at work end with it. Every other way here keeps them, or quits.
-  const closing = !preserveNative && !preserveSwitch && !preserveCalls, roles = closing && !deps.quitting ? deps.closeRoles?.take(id) : null;
+  const closing = !preserveNative && !preserveSwitch && !preserveCalls, roles = closing && !deps.quitting ? deps.closeRoles?.take(id, { project }) : null;
   if (!closing && !deps.quitting) deps.closeRoles?.keep(id);
   deps.sessions.delete(id);
   deps.nativeSpecs.delete(id);
@@ -622,6 +650,18 @@ async function projectEnded(deps, project, { pollMs = 1000, giveUpMs = 300_000 }
   }
 }
 
+// Everything that waits for a project's end asks in the same turn as its panes go, and shares the one answer.
+function sharedEnd(deps) {
+  let asked = null;
+  return (project, options) => {
+    if (asked?.project !== project) {
+      const mine = asked = { project, ended: projectEnded(deps, project, options) };
+      queueMicrotask(() => { if (asked === mine) asked = null; });
+    }
+    return asked.ended;
+  };
+}
+
 function createTerminalLifecycle(deps) {
   const shellCache = { current: null };
   return {
@@ -629,11 +669,12 @@ function createTerminalLifecycle(deps) {
     remoteFor: remoteFor.bind(null, deps),
     localShell: localShell.bind(null, deps, shellCache),
     restoreTerminal: restoreTerminal.bind(null, deps),
+    openConversation: openConversation.bind(null, deps),
     startTerminal: Object.assign(startTerminal.bind(null, deps, shellCache), { assertAvailable: assertTerminalAvailable.bind(null, deps) }),
     disposeTerminal: disposeTerminal.bind(null, deps),
     cleanupTerminalFiles: cleanupTerminalFiles.bind(null, deps),
     restartPane: restartPane.bind(null, deps),
-    projectEnded: projectEnded.bind(null, deps),
+    projectEnded: sharedEnd(deps),
     ...(deps.loadDispatch && { closeRoles: createCloseRoles(deps) }),
   };
 }

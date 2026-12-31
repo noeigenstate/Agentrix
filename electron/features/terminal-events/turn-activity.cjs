@@ -1,5 +1,6 @@
 const { AgentCalls } = require('../agents/agent-calls.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
+const { positionPanes, positionOf } = require('../../shared/positions.mjs');
 
 const activityOf = s => adapterOf(s.agent)?.transcript?.activity;
 const boundOf = s => s.cliProviderId || activityOf(s)?.bound(s) || s.reportedThreadId;
@@ -18,7 +19,9 @@ function createOwnerRounds(deps) {
   // Publication observes an existing tracker; it never creates one.
   const dispatchOf = s => (s.calls || AgentCalls.forTerminal(deps.sessions, s.terminalId))?.openDispatch?.() || null;
   // Another pane at work or waiting for the owner holds back the project's completion. One never used, interrupted or failed does not: nothing of it is still to come.
+  // Two positions hold nothing of each other's: the Researcher's answer is told at once, the manager's turns never.
   const othersHold = (project, s) => {
+    if (positionPanes(project)) return false;
     const now = (deps.Date ?? Date).now();
     for (const item of deps.sessions.values()) {
       if (item !== s && (item.projectId === project.id || item.terminalId === project.id) && item.cliActive
@@ -28,6 +31,8 @@ function createOwnerRounds(deps) {
   };
   // Once nothing of the project is still to come, all its finished rounds share one alert; `s` is the pane whose turn just ended.
   function settleRounds(project, s = null, finished = []) {
+    // With two positions no round waits for another pane, so only the end of the Researcher's own turn has one to tell.
+    if (positionPanes(project) && positionOf(project, s?.terminalId) !== 'researcher') return false;
     if (s?.codexActivity === 'working' || othersHold(project, s)) return false;
     for (const [id, round] of rounds) {
       if (round.projectId !== project.id) continue;
@@ -41,13 +46,15 @@ function createOwnerRounds(deps) {
   }
   return {
     dispatchOf, settleRounds,
-    ownerRound(project, id) { rounds.set(id, { projectId: project.id, ended: null }); },
+    ownerRound(project, id) { if (positionOf(project, id) !== 'manager') rounds.set(id, { projectId: project.id, ended: null }); },
     completeRound(project, s, ended) {
+      if (positionOf(project, s.terminalId) === 'manager') return;
       const round = rounds.get(s.terminalId);
       if (round) round.ended = ended;
       settleRounds(project, s, [ended]);
     },
     stopRound(project, s) {
+      if (positionOf(project, s.terminalId) === 'manager') return;
       // A background turn that fails takes nothing from the owner's round that finished before it.
       if (!rounds.get(s.terminalId)?.ended) rounds.delete(s.terminalId);
       settleRounds(project, s);
@@ -125,7 +132,8 @@ function createTurnActivity(deps) {
     if (stopped) stopRound(project, s);
     if (snapshot.state === 'complete' && snapshot.turnId) {
       s.lastCompletedAt = snapshot.updatedAt;
-      completeRound(project, s, { key: `${snapshot.threadId}:${snapshot.turnId}`, at: snapshot.updatedAt });
+      // The turn of a join's note alone ends no work: an alert that is owed waits for the turn that does (native-session/host.cjs renewed).
+      if (s.quiet?.turnId !== snapshot.turnId) completeRound(project, s, { key: `${snapshot.threadId}:${snapshot.turnId}`, at: snapshot.updatedAt });
     }
     if (['complete', 'interrupted'].includes(snapshot.state) && snapshot.threadId && project.kind !== 'ssh') void scrubProjectSkills(project).catch(() => {});
     const nextMain = s.completionWork?.mainTurn(s.activitySnapshot);

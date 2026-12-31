@@ -269,6 +269,9 @@ function cliStateOf(agents, family) {
   return 'ready';
 }
 
+// Only a program known to be too old or incomplete is ruled out as a lead; a missing one is not among the installed.
+const absentClis = states => Object.fromEntries(Object.entries(states).map(([id, state]) => [id, ['outdated', 'incomplete'].includes(state)]));
+
 function seatCliIssue(slot, family, row, models, state = {}) {
   const { installed, agents, cliStates, catalogErrors, catalogPending, remoteRefusals } = state;
   if (remoteRefusals?.[family]) return { slot, code: 'cli-refused', family, reason: remoteRefusals[family] };
@@ -336,5 +339,5 @@ const seatStop = (seat, row) => unreadableValue(seat)
   ?? (effortRuledOut(seat.effort, row) ? { field: 'effort', value: seat.effort, model: seat.model, efforts: [...row.efforts] } : null);
 
 module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor,
-  cliStateOf, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
+  cliStateOf, absentClis, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

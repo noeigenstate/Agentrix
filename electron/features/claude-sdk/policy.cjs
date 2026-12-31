@@ -12,6 +12,14 @@ const DENIALS = {
   invalid_command: '任务策略无法验证命令。',
   outside_scope: '目标文件不在任务授权的编辑范围内。',
 };
+// The Researcher of a split lead (shared/positions.mjs) is the owner's session, but reads as a read-only role does: what a role may not do is
+// refused with no card. Beside that it has the lead's Agentrix tools, whose rights main decides, and asks the owner its questions.
+const isResearcher = spec => spec.owner !== 'dispatch' && spec.position === 'researcher';
+const LEAD_TOOL = 'mcp__agentrix__', QUESTION = 'AskUserQuestion';
+// The Engineering Manager works as a single lead does, but its questions go to the Researcher and open no card.
+const isManager = spec => spec.owner !== 'dispatch' && spec.position === 'manager';
+const MANAGER_QUESTION = 'The Engineering Manager does not ask the owner. Call report with status "question", the question as text and its choices as options: '
+  + 'the Researcher asks the owner. Go on with whatever does not depend on the answer.';
 const READ = new Set(READ_TOOLS);
 const EDIT = new Set(EDIT_TOOLS);
 const workerTools = readOnly => [...READ_TOOLS, 'Bash', ...(readOnly ? [] : EDIT_TOOLS)];
@@ -26,18 +34,23 @@ function toolIntent(toolName, input, cwd) {
 // path really leads (its channel's realPaths), and the check reads those answers as a local role's reads its own disk.
 function createPolicy(spec, audit = () => {}) {
   const cwd = spec.worktree || spec.cwd;
-  const { refusal: check } = workerPolicy(spec.readOnly, undefined, undefined, spec.roleServer);
+  const { refusal: check } = workerPolicy(spec.readOnly || isResearcher(spec), undefined, undefined, spec.roleServer);
   const roleTools = spec.owner === 'dispatch' && spec.roleServer ? new Set(roleMcpNames(spec.roleServer)) : null;
-  const resolved = spec.owner === 'dispatch' && spec.channel?.realPaths ? new Map() : null;
+  const resolved = spec.owner === 'dispatch' && spec.channel?.realPaths ? new Map() : null, researcher = isResearcher(spec);
   const policy = (name, input) => {
-    if (roleTools?.has(name)) {
+    if (roleTools?.has(name) || researcher && name.startsWith(LEAD_TOOL)) {
       const decision = { behavior: 'allow', reasonCode: 'allowed', reason: 'The role can use its Agentrix tools.' };
       audit({ toolName: name, operation: 'report', ...decision });
       return decision;
     }
+    if (name === QUESTION && isManager(spec)) {
+      const decision = { behavior: 'deny', reasonCode: 'manager_question', reason: MANAGER_QUESTION };
+      audit({ toolName: name, operation: 'other', ...decision });
+      return decision;
+    }
     const intent = toolIntent(name, input, cwd);
     // An owner's session, lead or not, keeps its own rules for everything but a stop by program name, which reaches the whole computer.
-    const owner = spec.owner !== 'dispatch';
+    const owner = spec.owner !== 'dispatch' && (!researcher || name === QUESTION);
     if (owner && !(intent.operation === 'command' && killsByName(intent.command))) return { behavior: 'defer', reasonCode: 'owner', reason: '由 Claude Code 权限规则决定。' };
     const refusal = owner ? 'kill_by_name' : check({ cwd, allow: spec.allow, ...(resolved && { real: file => resolved.get(file) }) }, intent);
     const reasonCode = refusal === 'git_forbidden' || refusal === 'kill_by_name' ? refusal
@@ -58,4 +71,4 @@ function createPolicy(spec, audit = () => {}) {
   });
   return policy;
 }
-module.exports = { createPolicy, toolIntent, workerTools, roleMcpNames };
+module.exports = { createPolicy, toolIntent, workerTools, roleMcpNames, isResearcher, isManager };

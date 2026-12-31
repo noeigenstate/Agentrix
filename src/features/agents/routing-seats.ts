@@ -12,6 +12,10 @@ import {
 } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, nextRoleId, orderRoles, ROLE_TEXT_LIMITS, roleLocks, validCustomRoleId } from '../../../electron/features/routing/role-rules.mjs';
+import { followsLead, isSplit, RESEARCHER } from './position-seats.ts';
+export { draftLeads, isSplit, namedRoles, RESEARCHER } from './position-seats.ts';
+export { privateDraft, projectDraft, unsavedProjects, windowOpens, type DraftBatch, type Drafts, type ScopeDraft } from './seats-draft.ts';
+export { takeQuit, takeTab, teamColumn } from './team-column.ts';
 
 export { agentOfModel, allowsUltracode };
 
@@ -218,16 +222,19 @@ export function resolveDraftSeats(defaults: SeatMap, roles: TeamRole[], config: 
     return seat;
   };
   roles.forEach(role => resolve(role.id));
+  const own = config.roles[RESEARCHER], lead = roles.find(role => role.kind === 'lead'), leadSeat = lead && map[lead.id];
+  if (own?.enabled && leadSeat) map[RESEARCHER] = seatOf(own, false, catalog) ?? followsLead(leadSeat);
   return map;
 }
 
 export const baselineFor = (info: SeatsInfo, scope: Scope) =>
   resolveDraftSeats(info.defaults, draftRoles(info, configFor(info, scope)), configFor(info, scope), info.catalog);
 
-// Whether the lead runs with another model, depth or speed under `after` than under `before`: main stops the reply it is at when that is saved.
-export function movesLead(info: SeatsInfo, before: RoutingConfig, after: RoutingConfig): boolean {
+// Whether the lead (or the Researcher, by its seat) runs with another model, depth or speed under `after` than under `before`: main stops the reply it is at
+// when that is saved.
+export function movesLead(info: SeatsInfo, before: RoutingConfig, after: RoutingConfig, lead: SeatId = info.lead): boolean {
   const [was, now] = [before, after].map(config => {
-    const seat = resolveDraftSeats(info.defaults, draftRoles(info, config), config, info.catalog)[info.lead];
+    const seat = resolveDraftSeats(info.defaults, draftRoles(info, config), config, info.catalog)[lead];
     return seat && { ...seat, fast: runningFast(info, seat) };
   });
   return !!now && !sameSeat(was, now);
@@ -255,6 +262,12 @@ function savedOrder(info: SeatsInfo, config: RoutingConfig, roles: TeamRole[]) {
   return ids;
 }
 
+// The Researcher's settings as a save writes them: on only with conductor mode, and nothing at all while it is off and never had a model of its own.
+function cleanResearcher(config: RoutingConfig, catalog: SeatModel[]): [SeatId, RoleConfig][] {
+  const enabled = isSplit(config), seat = seatOf(config.roles[RESEARCHER], false, catalog);
+  return enabled || seat ? [[RESEARCHER, { enabled, ...seat }]] : [];
+}
+
 export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfig {
   const roles = shippedDraft(info, config);
   const entries = roles.flatMap(role => {
@@ -269,7 +282,7 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
     return Object.keys(value).length ? [[role.id, value] as const] : [];
   });
   // The project's info lists no retired role that only the template holds: a save leaves it as it is.
-  entries.push(...Object.entries(config.roles).filter(([id]) => !roles.some(role => role.id === id)));
+  entries.push(...Object.entries(config.roles).filter(([id]) => id !== RESEARCHER && !roles.some(role => role.id === id)), ...cleanResearcher(config, info.catalog));
   const order = savedOrder(info, config, roles);
   return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }

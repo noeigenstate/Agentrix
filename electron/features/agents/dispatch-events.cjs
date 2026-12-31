@@ -415,7 +415,7 @@ const WIRE_FIELDS = Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
       'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode refused routing needsDecision'
       + ' launchRuntime fenced started waiting startFailed ended startedLine waitingLine failedLine endedLine helperLog exitSignal helperLogTail', 2),
-    'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
+    'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile teamFolder teamRoot'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),
     'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat readOnly'),

@@ -36,6 +36,7 @@
     "tests/bench-report.test.cjs",
     "tests/bench-resources.test.cjs",
     "tests/bench-run.test.cjs",
+    "tests/bench-two-lead.test.cjs",
     "tests/boundaries.test.cjs",
     "tests/brand-mark.test.cjs",
     "tests/card-branch.test.cjs",
@@ -669,21 +670,21 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "78b1e4ce80f4d4934ed487e15b8e8e80b3128096281641f9f0f23ab5337c2209",
+      "digest": "167b23813e54c41a17edb38365441ee5d0fa7f48bc7c48f17a81f1a16c2384d0",
       "targets": [
         "integration/dispatch.cjs"
       ],
       "reason": "Reads and reconciles local role receipts through the dispatch helper in the installed integration directory."
     },
     "src/features/agents/SeatsHost.tsx": {
-      "digest": "35f7a1e423eafd80181b5fdff14cbb85bb332c82bc7ea9f270315740e7de9c62",
+      "digest": "0db19cd0661f08d440125f14dd0c04b6499078dfaa90f27fb1ad2ec52ac21473",
       "targets": [
         "src/features/agents/SeatsDialog.tsx"
       ],
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "75a90ce5127710d0aba50c9a40b65211d3f765bd0d6b191e4c20d4d4be507160",
+      "digest": "dc9bc7665c1e400b965d82e864fb1b1e94879eeba30a0243042684131daf4d99",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -759,7 +760,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "ced6993fcf9549b39ad0dea375ec23215e9659ec04e236260bc81d08c8962a7a",
+      "digest": "1fd9b8ce4d699fcb41838d42aea29028cacb832262b575d243fcb5c99a160eaf",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -816,7 +817,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "c8614cef1ae837b0a0b4200294969c850d155efd6d38efdfbd0fbd4e18f94167",
+      "digest": "739651c32de44f57b3bc56a91722ca12839fce83a5562d582d97ccafc5546dfb",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
@@ -843,7 +844,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "5f8539bc090c78b3c2d570cfab59e7afd93575927ee1c3237ab80b4c20c91534",
+      "digest": "00da3ef2caf0ca63b4d355dfacee103d48242573fd58ec02744aeafb9aea352c",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",
@@ -854,7 +855,8 @@
         "electron/features/team/team.cjs",
         "electron/features/agents/dispatch-control.cjs",
         "electron/features/agents/lead-runs.cjs",
-        "electron/features/team/edit-team.cjs"
+        "electron/features/team/edit-team.cjs",
+        "electron/features/team/letter-tools.cjs"
       ],
       "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     },
@@ -873,7 +875,7 @@
         "electron/features/agy-acp/session.cjs"
       ],
       "reason": "Loads the Antigravity session module for its process stop only when a usage read has to end its child, so reading usage does not load the session runtime.",
-      "digest": "179c8d5c6c730c23b9da8de4a6f72c5e2821a79ed891ffbd416332d5e62c6719"
+      "digest": "6360d662483b621768f17b7e33f154e466625c56f77e568de6b7444d6ba42669"
     },
     "electron/features/agy-acp/session.cjs": {
       "targets": [
@@ -894,10 +896,10 @@
         "electron/features/codex-app-server/history-list.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "b6b59f8c6d3e2dc0bda2ae2109ee8b0c92aa8fa98fab6dbfd470ebdbe599e434"
+      "digest": "07d87e223bfbcfec7f43a51039d2a308aacdea61f7b13f1bf286433a765f4968"
     },
     "electron/features/agy-acp/index.cjs": {
-      "digest": "31db9256ea86965c1803c03c56458b5ab06f950047a5c2e2a9c882b2eb3e937f",
+      "digest": "71e2b128f6bcc066da2e443b2ac6728c694f290f1ed5d531c2ca6259f6483661",
       "targets": [
         "electron/features/agy-acp/catalog.cjs",
         "electron/features/agy-acp/replay-transcript.cjs",

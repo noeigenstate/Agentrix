@@ -6,13 +6,14 @@ import { useReorder } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider, SwitchState } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, Seat, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
+import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   firstRefusal, getSlot, isAvailable, mergeDraft, modelRow, seatOf, sameRoleConfig, saveSeats, startScope, swapSlots, agentOfModel, moveRole,
-  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges, movesLead,
-  type DraftMerge, type Edit, type RoleChange, type Scope, type SlotId,
+  displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges, movesLead, draftLeads, isSplit, namedRoles, RESEARCHER,
+  privateDraft, projectDraft, takeQuit, takeTab, teamColumn, unsavedProjects, windowOpens,
+  type DraftBatch, type DraftMerge, type Drafts, type Edit, type RoleChange, type Scope, type ScopeDraft, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead } from '../../../electron/features/cli-adapters/capabilities.mjs';
@@ -40,7 +41,8 @@ const ageText = (at: number | null) => {
   return unit === 'never' ? t('未刷新') : unit === 'now' ? t('刚刚') : t(unit === 'min' ? '{count} 分钟前' : unit === 'hour' ? '{count} 小时前' : '{count} 天前', { count });
 };
 
-type Notice = { kind: 'info' | 'ok' | 'error'; text: string };
+// aside: what a change could not take along, which the right column says without the words of the change itself.
+type Notice = { kind: 'info' | 'ok' | 'error'; text: string; aside?: string };
 type Menu = { slot: SlotId } & ReturnType<typeof menuPlacement>;
 const inside = (node: unknown, target: unknown) => !!node && typeof (node as Node).contains === 'function' && (node as Node).contains(target as Node);
 type Tab = 'team' | 'library' | 'memory';
@@ -78,7 +80,8 @@ type SeatsDialogProps = {
   onError: (message: string) => void;
   onSaved?: () => void;
 };
-
+// The right column's: listsLater reads the model lists anew only once a list opens; resting leaves every change of the shared draft to the open window.
+type DraftViewProps = SeatsDialogProps & { listsLater?: boolean; resting?: boolean };
 
 // 模型列表 N 分钟前 ages while the dialog stays open with nothing new to draw: the dialog draws itself again when the soonest of those words
 // change. This is the shared wakeAt (src/shared/useNow.ts) written out, since the routing dialog does not import the shared clocks.
@@ -92,7 +95,6 @@ export function useListAge(catalogAt: SeatsInfo['catalogAt']) {
   }, [due, woken]);
 }
 
-type Snapshot = { config: RoutingConfig; digest: string | null };
 type Write = { scope: Scope; config: RoutingConfig; base: string | null; digest?: string };
 
 // A missing read or an incomplete file snapshot cannot supply a new base. Keep a newer watch result, including a deletion,
@@ -118,7 +120,7 @@ function pickableCatalog(info: SeatsInfo) {
   });
 }
 
-function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
+export function useCatalog({ info: given, projectId, terminalId, listsLater }: DraftViewProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [scope, setScope] = useState<Scope>(() => startScope(given, projectId));
   const [refreshed, setRefreshed] = useState<SeatsInfo | null>(null);
@@ -149,7 +151,7 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   };
   useEffect(() => {
     alive.current = true;
-    void refresh(true);
+    if (!listsLater) void refresh(true);
     const off = window.agentrix?.onRouting?.(() => { void loadInfo(); });
     return () => { alive.current = false; off?.(); };
   }, []);
@@ -203,7 +205,7 @@ const paneSwitch = ({ id, nativeRuntimeSessionId, switchState: state }: ProjectT
 
 // What the running sessions did with a save, as main's workspace state tells it: a written file says only that the settings are saved. Nothing
 // here starts a switch; 重试切换 asks main again for the failed ones it takes a retry for (main gives those a request id).
-function usePaneSwitches(projectId: string | undefined, setNotice: (notice: Notice | null) => void) {
+export function usePaneSwitches(projectId: string | undefined, setNotice: (notice: Notice | null) => void) {
   const [panes, setPanes] = useState<PaneSwitch[]>([]), [retrying, setRetrying] = useState(false);
   useEffect(() => {
     const api = window.agentrix;
@@ -236,15 +238,9 @@ function usePaneSwitches(projectId: string | undefined, setNotice: (notice: Noti
   return { moving: moving.length, failed: failed.length, retryable: retryable.length > 0, retrying, retry };
 }
 
-// reset: the batch is 恢复默认, which took every role's settings, the order and the conductor mode (`conductor`: whether it was on).
-type DraftBatch = Batch & { reset?: boolean; conductor?: boolean };
-// batch: the last roles added, removed or set together, which 撤回这批 takes back while they are not saved.
-type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean; batch?: DraftBatch | null };
-type Drafts = Partial<Record<Scope, ScopeDraft>>;
 type Conflicts = Partial<Record<Scope, boolean>>;
-type Sending = { scope: Scope; config: RoutingConfig; result: ReturnType<typeof saveSeats> } | null;
 
-const changedText = (info: SeatsInfo, scope: Scope) => scope === 'template' || info.routing.remote
+export const changedText = (info: SeatsInfo, scope: Scope) => scope === 'template' || info.routing.remote
   ? t('这份设置已在别处改过，请重新载入后再改。') : routingError({ code: 'file-changed' });
 
 const ELSEWHERE = { removed: '已移除', disabled: '已停用', enabled: '已启用', model: '模型设置已改', name: '已重命名', text: '说明已改' };
@@ -278,17 +274,34 @@ function editedConfig(info: SeatsInfo, scope: Scope): RoutingConfig {
   return { ...config, roles: Object.fromEntries(roles) };
 }
 
+// The draft on settings that joined the two positions elsewhere: what it changed of the Researcher goes, the rest stays.
+function fitted(info: SeatsInfo, draft: ScopeDraft): ScopeDraft {
+  const { config, base } = draft;
+  if (info.routing.state !== 'trusted' || !isSplit(base.config) || isSplit(configFor(info, 'project'))) return draft;
+  return { ...draft, config: { ...config, roles: { ...config.roles, [RESEARCHER]: base.config.roles[RESEARCHER] } } };
+}
+
 // The editor still holds the displayed role even if the rest of the draft just finished saving. A batch that undid itself (roles added, then
 // removed) changes nothing to save and can still be taken back.
 function keepDraft(info: SeatsInfo, draft: ScopeDraft) {
   return draft.editing || draft.batch || unsavedIn(info, draft) ? draft : undefined;
 }
 
+// The project's conversations follow a save that split its lead in two or joined the two again. What main says in return, for the owner.
+async function followPositions(projectId: string, split: boolean): Promise<Notice | null> {
+  const positions = window.agentrix?.leadPositions;
+  if (!positions) return null;
+  const answer = await (split ? positions.split(projectId) : positions.join(projectId))
+    .catch(error => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
+  if (!answer.ok) return { kind: 'error', text: t(split ? '没有分成两个岗位：{reason}' : '没有合回一个总指挥：{reason}', { reason: t(answer.reason) }) };
+  return { kind: 'ok', text: t(split ? '已保存。研究员开了新的对话，工程经理的工作没有停。' : '已保存。总指挥接着原来的对话工作。') };
+}
+
 // Saves the scope's draft, and holds a close asked for meanwhile until main answers: saved, the dialog goes; not saved, it stays with the
 // draft and the reason. `stay` takes that close back: the owner went on editing. closing: 保存并关闭 was chosen, and useDraft saves each scope in turn.
-function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (previous: Drafts) => Drafts) => void, { projectId, onError, onSaved, onClose }: SeatsDialogProps) {
-  const { latest, alive, setNotice, loadInfo } = source;
-  const [sending, setSending] = useState<Sending>(null), [conflicts, setConflicts] = useState<Conflicts>({});
+function useSave(source: ReturnType<typeof useCatalog>, { shared, store }: ReturnType<typeof useDraftStore>, { projectId, onError, onSaved, onClose }: SeatsDialogProps) {
+  const { latest, alive, setNotice, loadInfo } = source, { sending } = store;
+  const [conflicts, setConflicts] = useState<Conflicts>({});
   const setConflict = (scope: Scope, changed: boolean) => setConflicts(previous => ({ ...previous, [scope]: changed }));
   const [slow, setSlow] = useState(false), [discarding, setDiscarding] = useState(false), [closing, setClosing] = useState(false);
   const leaving = useRef(false), detached = useRef(false);
@@ -313,14 +326,16 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     if (last) leaving.current = true;
     setNotice(null);
     const base = draft.base.digest;
-    setDrafts(previous => ({ ...previous, [scope]: draft }));
+    store.set(previous => ({ ...previous, [scope]: draft }));
     const request = saveSeats(window.agentrix, scope, projectId ?? null, config, base);
-    setSending({ scope, config, result: request });
+    store.send({ scope, config, result: request });
     watch();
     const result = await request;
     const changed = !result.ok && result.error?.code === 'file-changed';
     const failure = result.ok ? '' : t('没有保存：{message}', { message: changed ? changedText(latest.current, scope)
       : result.error ? routingError(result.error) : result.message });
+    const split = isSplit(config), told = result.ok && scope === 'project' && projectId && split !== isSplit(draft.base.config)
+      ? await followPositions(projectId, split) : null;
     let loaded: SeatsInfo | undefined;
     if (result.ok && alive.current && !detached.current && !leaving.current) {
       watch();
@@ -329,40 +344,47 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     // A newer version that can be read is merged with the draft (useMerge); without one the draft waits for a reload.
     if (changed) loaded = await loadInfo();
     clearTimeout(timer.current);
-    if (!alive.current || detached.current) { if (failure) onError(failure); return; }
-    if (result.ok && leaving.current) { onClose(); return; }
+    const problem = failure || (told?.kind === 'error' ? told.text : '');
+    // Edits made while the save ran are weighed against the settings main answered with, not those on screen when it began. A shared draft learns of its
+    // save also when the view that sent it is gone.
+    const settle = () => {
+      const info = infoFor(loaded ?? latest.current, scope);
+      store.set(previous => {
+        const current = previous[scope];
+        if (!current) return previous;
+        const batch = current.batch === draft.batch ? null : current.batch;
+        const updated = result.ok ? { ...current, batch, base: { config, digest: result.digest ?? base } } : current;
+        return { ...previous, [scope]: keepDraft(info, updated) };
+      });
+      store.send(null);
+      if (scope === 'project') store.count(unsavedIn(info, store.drafts.project));
+    };
+    if (!alive.current || detached.current) { if (shared) settle(); if (problem) onError(problem); return; }
+    if (result.ok && leaving.current) { onClose(); if (shared) settle(); if (problem) onError(problem); return; }
+    if (told) setNotice(told);
     if (!result.ok) {
       stay();
       setNotice({ kind: 'error', text: failure });
     }
     setConflict(scope, changed && savedDigest(infoFor(loaded ?? latest.current, scope), scope) === base);
-    // Edits made while the save ran are weighed against the settings main answered with, not those on screen when it began.
-    const info = infoFor(loaded ?? latest.current, scope);
-    setDrafts(previous => {
-      const current = previous[scope];
-      if (!current) return previous;
-      const batch = current.batch === draft.batch ? null : current.batch;
-      const updated = result.ok ? { ...current, batch, base: { config, digest: result.digest ?? base } } : current;
-      return { ...previous, [scope]: keepDraft(info, updated) };
-    });
+    settle();
     setDiscarding(false);
     setSlow(false);
-    setSending(null);
   };
   return { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding, closing, setClosing };
 }
 
 // The team saved from elsewhere, by the Orchestrator or another window, under unsaved edits: its changes are taken over and the edits stay. A role both
 // changed differently is asked about, and the save waits for the answer. An open role editor is let be: its role is weighed once it closes.
-type MergeProps = { draft?: ScopeDraft; theirs: RoutingConfig; saving: boolean; setDrafts: (change: (previous: Drafts) => Drafts) => void; settled: (merged: DraftMerge) => void };
-function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { draft, theirs, saving, setDrafts, settled }: MergeProps) {
+type MergeProps = { draft?: ScopeDraft; theirs: RoutingConfig; resting: boolean; setDrafts: (change: (previous: Drafts) => Drafts) => void; settled: (merged: DraftMerge) => void };
+function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { draft, theirs, resting, setDrafts, settled }: MergeProps) {
   const digest = savedDigest(info, scope), read = scope === 'template' || info.routing.remote || info.routing.state === 'trusted';
-  const moved = draft && !draft.editing && !saving && read && digest && draft.base.digest !== digest ? draft : undefined;
-  const merge = (keep?: 'mine' | 'theirs') => moved && mergeDraft(info, { base: moved.base.config, mine: moved.config, theirs }, keep);
+  const moved = draft && !draft.editing && !resting && read && digest && draft.base.digest !== digest ? draft : undefined;
+  const merge = (keep?: 'mine' | 'theirs') => moved && mergeDraft(info, { base: moved.base.config, mine: (scope === 'project' ? fitted(info, moved) : moved).config, theirs }, keep);
   const clashes = merge()?.clashes ?? [];
   const nameIn = (configs: RoutingConfig[]) => {
     const roles = configs.flatMap(config => draftRoles(info, config));
-    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id; };
+    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id === RESEARCHER ? t('研究员') : id; };
   };
   // Each role by the name the owner knows, with what the other save did to it: keeping one's own undoes just that.
   const asked = ({ config, base }: ScopeDraft) => {
@@ -390,36 +412,63 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
   return moved && clashes.length ? { names: asked(moved), settle } : null;
 }
 
-function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps) {
-  const { info, whole, scope, setScope, catalog, alive, setNotice, loadInfo } = source;
-  const [drafts, setDrafts] = useState<Drafts>({});
-  const { sending, conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding, closing, setClosing } = useSave(source, setDrafts, props);
+// 两个岗位 as the shown draft has it. Only a project on this computer in conductor mode can have it; the template never.
+function draftPositions(info: SeatsInfo, { scope, projectId, config, saved, lead, seats }: {
+  scope: Scope; projectId?: string; config: RoutingConfig; saved: RoutingConfig; lead?: TeamRole; seats: SeatMap;
+}) {
+  const positionable = scope === 'project' && !!projectId && !info.routing.remote, split = positionable && isSplit(config);
+  return { positionable, canSplit: positionable && !!config.conductor, split, wasSplit: positionable && isSplit(saved), ...draftLeads(lead, split, seats) };
+}
+
+// Two positions, or changes left from when there were: the draft the right column and the window share (seats-draft.ts). Else one that lives as long as the window.
+function useDraftStore({ info, projectId }: SeatsDialogProps) {
+  const [{ shared, store }] = useState(() => {
+    const own = projectId ? projectDraft(projectId) : null;
+    return own && (info.positions || own.unsaved || own.sending) ? { shared: true, store: own } : { shared: false, store: privateDraft() };
+  });
+  const [, draw] = useState(0);
+  useLayoutEffect(() => store.follow(() => draw(count => count + 1)), [store]);
+  return { shared, store };
+}
+
+export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftViewProps) {
+  const { info, whole, scope, setScope, catalog, alive, setNotice, loadInfo } = source, resting = !!props.resting;
+  const own = useDraftStore(props), { shared, store } = own, { drafts, sending } = store, setDrafts = store.set;
+  const { conflicts, setConflict, send, leave, stay, slow, discarding, setDiscarding, closing, setClosing } = useSave(source, own, props);
   const original = editedConfig(info, scope);
   const current = drafts[scope] ?? { config: original, base: { config: original, digest: savedDigest(info, scope) } };
   const { config } = current;
   // A watch can see our own write before its reply identifies the new digest.
-  const stale = !!conflicts[scope] || sending?.scope !== scope && current.base.digest !== savedDigest(info, scope);
-  const held = useRef<Partial<Record<Scope, Record<SlotId, Seat[]>>>>({}), [renamed, setRenamed] = useState<Renamed>(() => new Map());
+  const stale = !!conflicts[scope] || !resting && sending?.scope !== scope && current.base.digest !== savedDigest(info, scope);
+  const [renamed, setRenamed] = useState<Renamed>(() => new Map());
   // A role now as the other save left it forgets the models it held here; an own role goes on under its new id everywhere.
   const settled = (merged: DraftMerge) => {
-    const ids: Renamed = new Map(merged.renamed), kept = Object.entries(held.current[scope] ?? {}).filter(([id]) => !merged.followed.includes(id));
-    held.current[scope] = Object.fromEntries(kept.map(([id, seats]) => [ids.get(id) ?? id, seats]));
+    const ids: Renamed = new Map(merged.renamed), kept = Object.entries(store.held[scope] ?? {}).filter(([id]) => !merged.followed.includes(id));
+    store.held[scope] = Object.fromEntries(kept.map(([id, seats]) => [ids.get(id) ?? id, seats]));
     if (ids.size) setRenamed(ids);
     setConflict(scope, false);
   };
-  const clash = useMerge(source, { draft: drafts[scope], theirs: original, saving: sending?.scope === scope, setDrafts, settled });
-  const roles = draftRoles(info, config), working = resolveDraftSeats(info.defaults, roles, config, catalog), baseline = baselineFor(info, scope);
+  const clash = useMerge(source, { draft: drafts[scope], theirs: original, resting: resting || sending?.scope === scope, setDrafts, settled });
+  const roles = draftRoles(info, config), working = resolveDraftSeats(info.defaults, roles, config, catalog);
+  const positions = draftPositions(info, { scope, projectId: props.projectId, config, saved: current.base.config, lead: roles.find(role => role.kind === 'lead' && role.enabled),
+    seats: baselineFor(info, scope) }), { baseline, leads } = positions;
   // The seats main judged: its issues are the project's, never the template's beside it.
   const accepted = scope === 'project' ? baseline : baselineFor(info, 'project');
-  const enabled = roles.filter(role => role.enabled), live = Object.fromEntries(enabled.flatMap(role => working[role.id] ? [[role.id, working[role.id]]] : []));
+  const enabled = roles.filter(role => role.enabled), live = Object.fromEntries([...enabled, ...leads].flatMap(role => working[role.id] ? [[role.id, working[role.id]]] : []));
   const team = enabled.filter(role => role.kind !== 'lead').map(role => role.id);
   const clean = cleanDraft(info, config);
-  const changes = (key: Scope) => unsavedIn(infoFor(whole, key), drafts[key], sending?.scope === key ? sending.config : undefined);
+  const changes = (key: Scope) => {
+    const draft = drafts[key], on = infoFor(whole, key);
+    return sending?.scope === key ? unsavedIn(on, draft, sending.config) : unsavedIn(on, draft && key === 'project' ? fitted(on, draft) : draft);
+  };
   const unsaved = { project: changes('project'), template: changes('template') };
   const count = unsaved[scope], dirty = count > 0;
+  useLayoutEffect(() => { if (!resting) store.count(unsaved.project); });
   // Either scope's draft: 保存并关闭 saves both. The template reaches the project only while that has no settings of its own.
-  const moves = (key: Scope) => { const draft = drafts[key]; return !!draft && movesLead(infoFor(whole, key), draft.base.config, draft.config); };
+  const moves = (key: Scope, seat?: SeatId) => { const draft = drafts[key]; return !!draft && movesLead(infoFor(whole, key), draft.base.config, draft.config, seat); };
   const leadMoves = moves('project') || !whole.config && moves('template');
+  // The Researcher's reply stops too when its seat goes: joined again, its conversation is put away.
+  const researcherMoves = positions.wasSplit && (!positions.split || moves('project', RESEARCHER));
   const teamError = checkTeamRules(roles);
   // As main does, a save judges only the choices the roles hold themselves: one that follows another role's model has none.
   const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles);
@@ -427,21 +476,20 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const { state: routingState, actions } = info.routing;
   const mayOverwrite = scope === 'template' || routingState === 'trusted' || routingState === 'absent' ||
     routingState === 'rejected' && actions.includes('overwrite');
-  // Who last set each scope's conductor mode in this window: the owner at the switch, or the first member that joined.
-  const modeBy = useRef<Partial<Record<Scope, 'owner' | 'member'>>>({});
-  const modeTurnedOn = modeBy.current[scope] === 'member' && !!config.conductor && !current.base.config.conductor;
+  const modeTurnedOn = store.modeBy[scope] === 'member' && !!config.conductor && !current.base.config.conductor;
   // The first member turns conductor mode on in the same change, and takes that along when it goes again. Once the owner used the switch, only the owner does.
   const withMode = (next: RoutingConfig): RoutingConfig => {
     const members = draftRoles(info, next).some(role => role.enabled && role.kind !== 'lead');
     if (modeTurnedOn && !members) return { ...next, conductor: false };
-    if (!members || team.length || config.conductor || next.conductor || modeBy.current[scope] === 'owner') return next;
-    modeBy.current[scope] = 'member';
+    if (!members || team.length || config.conductor || next.conductor || store.modeBy[scope] === 'owner') return next;
+    store.modeBy[scope] = 'member';
     return { ...next, conductor: true };
   };
   const switchMode = () => {
-    modeBy.current[scope] = 'owner';
+    store.modeBy[scope] = 'owner';
     putConfig({ ...config, conductor: !config.conductor });
   };
+  const switchPositions = () => putConfig({ ...config, roles: { ...config.roles, [RESEARCHER]: { ...config.roles[RESEARCHER], enabled: !positions.split } } });
   const setConfig = (next: RoutingConfig, editing = false, batch = current.batch) => putConfig(withMode(next), editing, batch);
   const putConfig = (next: RoutingConfig, editing = false, batch = current.batch) => {
     stay();
@@ -455,12 +503,12 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     if (slot) hold([slot]);
     setConfig(updateDraftSeats(config, working, next, slot));
   };
-  const heldSeats = (slot: SlotId) => held.current[scope]?.[slot] ?? [];
+  const heldSeats = (slot: SlotId) => store.held[scope]?.[slot] ?? [];
   const hold = (slots: SlotId[]) => {
-    held.current[scope] = { ...held.current[scope], ...Object.fromEntries(slots.map(slot => [slot, keepSeat(heldSeats(slot), working[slot])])) };
+    store.held[scope] = { ...store.held[scope], ...Object.fromEntries(slots.map(slot => [slot, keepSeat(heldSeats(slot), working[slot])])) };
   };
   const reset = () => {
-    held.current[scope] = {};
+    store.held[scope] = {};
     const next: RoutingConfig = { roles: {} }, names = namesOf(roles.filter(role => config.roles[role.id]));
     putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor });
     setDiscarding(false);
@@ -469,11 +517,16 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   const reload = async () => {
     if (!await loadInfo() || !alive.current) return;
     setDrafts(previous => previous[scope] === drafts[scope] ? { ...previous, [scope]: undefined } : previous);
-    held.current[scope] = {};
+    store.held[scope] = {};
     setConflict(scope, false);
     setNotice({ kind: 'ok', text: t('已重新载入配置') });
   };
-  const blocked = stale || !!refusal || !!teamError || !mayOverwrite;
+  // 放弃: the settings as they are saved, or on their way to main.
+  const drop = () => { store.drop(); setConflict(scope, false); setNotice(null); };
+  const discard = () => { if (shared) store.drop(); leave(); };
+  // What the right column holds stays there as the window closes.
+  const stays = shared && teamColumn()?.projectId === props.projectId;
+  const blocked = resting || stale || !!refusal || !!teamError || !mayOverwrite;
   const save = async (last = false) => {
     if ((dirty || createFile) && !blocked && !sending) await send(scope, clean, current, last);
   };
@@ -488,26 +541,27 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
     else leave();
   });
   return {
-    baseline, accepted, working, roles, config, enabled, team, dirty, count, leadMoves, refusal, teamError,
+    ...positions, researcherMoves, switchPositions, accepted, working, roles, config, enabled, team, dirty, count, leadMoves, refusal, teamError,
     scope, renamed, batch: current.batch, saving: !!sending, createFile, mayOverwrite, stale, clash,
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
-    unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
+    unsaved, hasDrafts: unsaved.project + unsaved.template > 0, asks: unsaved.template > 0 || unsaved.project > 0 && !stays, store, shared, clean, saved: current.base.config,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
-    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, slow,
+    discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn,
+    switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, drop, discard, slow,
   };
 }
 
-function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>) {
+export function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>) {
   // A temporary replica's memory entries (developer#2) name its base role with the number: 开发 #2.
   const seatName = (id: SeatId) => {
-    const base = baseSeatId(id), role = draft.roles.find(item => item.id === base) ?? source.roles.find(item => item.id === base);
+    const base = baseSeatId(id), role = draft.leads.find(item => item.id === base) ?? draft.roles.find(item => item.id === base) ?? source.roles.find(item => item.id === base);
     return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id;
   };
   return { seatName };
 }
 
-function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
+function usePanels({ asks, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [nowOpen, setNowOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -543,7 +597,7 @@ function usePanels({ hasDrafts, discardShown, setDiscarding, leave, slow, stay }
     if (active && (active === document.body || active.matches(':disabled'))) dialog.current?.focus({ preventScroll: true });
   });
   // Closing with an unsaved draft asks once, inline.
-  const close = () => { if (!slow && (!hasDrafts || discardShown)) leave(); else ask(); };
+  const close = () => { if (!slow && (!asks || discardShown)) leave(); else ask(); };
   const ask = () => {
     if (discardShown) return;
     stay();
@@ -618,13 +672,13 @@ function useMenu({ setNowOpen, dialog }: ReturnType<typeof usePanels>, renamed: 
   return { menu, setMenu, custom, setCustom, menuBox, openMenu, closeMenu, menuKeys, modelFolds, setModelFolds, chosen, setChosen, choose, detailsBox, detailsKeys, toCurrent };
 }
 
-function choiceActions(
-  source: ReturnType<typeof useCatalog> & ReturnType<typeof routingNames>, draft: ReturnType<typeof useDraft>, popup: ReturnType<typeof useMenu>,
+export function choiceActions(
+  source: ReturnType<typeof useCatalog> & ReturnType<typeof routingNames>, draft: ReturnType<typeof useDraft>, popup: Pick<ReturnType<typeof useMenu>, 'custom' | 'setCustom' | 'toCurrent'>,
 ) {
   const { info, label, seatName, catalog, setNotice } = source;
   const { working, setDraft, heldSeats, setDiscarding } = draft;
   const { custom, setCustom, toCurrent } = popup;
-  const modelReason = (slot: SlotId, model?: string) => model && draft.enabled.some(role => role.id === slot && role.kind === 'lead')
+  const modelReason = (slot: SlotId, model?: string) => model && draft.leads.some(role => role.id === slot)
     && !canLead(adapterOfModel(model).manifest) ? t('此 CLI 当前只能用于被派出的角色。') : undefined;
   const refusalText = (result: Extract<Edit, { ok: false }>, model: string) => {
     if (result.reason === 'same') return null;
@@ -634,14 +688,14 @@ function choiceActions(
   // The model a role shows by default, picked: nothing changes on screen, and the role now keeps it.
   const chosen = (result: Edit, slot: SlotId): Edit =>
     !result.ok && result.reason === 'same' && !draft.config.roles[slot]?.model ? { ok: true, map: working } : result;
-  const apply = (result: Edit, success: string, model = '', slot?: SlotId) => {
-    if (result.ok) { setDraft(result.map, slot); setDiscarding(false); setNotice({ kind: 'info', text: success }); return; }
+  const apply = (result: Edit, success: string, model = '', slot?: SlotId, aside = '') => {
+    if (result.ok) { setDraft(result.map, slot); setDiscarding(false); setNotice({ kind: 'info', text: success, ...(aside && { aside }) }); return; }
     const text = refusalText(result, model);
     if (text) setNotice({ kind: 'error', text });
   };
   const assigned = (result: Edit, slot: SlotId, model: string) => {
     const seat = getSlot(working, slot), notes = result.ok && seat ? fitNotes(catalog, { ...seat, fast: runningFast(info, seat) }, result.map[slot]) : [];
-    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: choiceLabel(catalog, model) }), ...notes].join(t('；')), model, slot);
+    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: choiceLabel(catalog, model) }), ...notes].join(t('；')), model, slot, notes.join(t('；')));
   };
   // place: how the list the model comes from is read. Only the model list has a row for an alias beside its release.
   const assign = (slot: SlotId, model: string, place = assignListed) => {
@@ -728,7 +782,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
 const namesOf = (roles: TeamRole[]): Batch['names'] => Object.fromEntries(roles.map(role => [role.id, roleName(role)]));
 type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole };
 
-function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>) {
+export function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>, { dialog }: Pick<ReturnType<typeof usePanels>, 'dialog'>) {
   const [editor, setEditor] = useState<EditorState | null>(null);
   const opener = useRef<HTMLElement | null | undefined>(undefined);
   // A removed role can come back: no new one takes its id.
@@ -909,10 +963,11 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
 
 // The app is about to quit or to install an update: main asks once about what is not saved here (editor-guard.cjs) and waits for the answer. The dialog's own
 // question asks it, or that of the role editor open over it. Either answer only takes the question away: a later one can still keep the app, and the changes with it.
-function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<typeof usePanels>, roles: ReturnType<typeof useRoleActions>, clear: () => void) {
+// Other projects' right columns may hold unsaved changes too: the window asks for them as well.
+function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<typeof usePanels>, roles: ReturnType<typeof useRoleActions>, clear: () => void, projectId?: string) {
   const bridge = (): Window['agentrix'] | undefined => window.agentrix;
   const [editorDirty, setEditorDirty] = useState(false), [asked, setAsked] = useState(false), pending = useRef<string | null>(null), from = useRef<HTMLElement | null>(null);
-  const unsaved = draft.hasDrafts || editorDirty, shown = asked && (!!roles.editor || draft.discardShown);
+  const unsaved = draft.hasDrafts || editorDirty || unsavedProjects().some(id => id !== projectId), shown = asked && (!!roles.editor || draft.discardShown);
   const answer = (accepted: boolean) => {
     const id = pending.current;
     pending.current = null;
@@ -933,17 +988,27 @@ function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<
   };
   useEffect(() => { bridge()?.teamDirty?.(unsaved); }, [unsaved]);
   useEffect(() => {
-    const api = bridge(), off = api?.onTeamClose?.(id => hear.current(id));
-    return () => { off?.(); answer(false); api?.teamDirty?.(false); };
+    const api = bridge(), off = api?.onTeamClose?.(id => hear.current(id)), closes = windowOpens(), asked = takeQuit();
+    if (asked !== null) hear.current(asked);
+    return () => { off?.(); answer(false); api?.teamDirty?.(false); closes(); };
   }, []);
   // Whatever else takes the question away, a save or another change, is no leave to go.
   useEffect(() => { if (asked && !shown) answer(false); }, [asked, shown]);
   return { shown, keep, discard, from: from.current, setEditorDirty };
 }
 
+// The window goes and a shared draft stays: with no editor open over it, without the template's part, and only while it holds a change.
+function useSharedEnd({ shared, store }: ReturnType<typeof useDraft>) {
+  useEffect(() => () => {
+    if (shared) store.set(({ project }) => project && (store.unsaved || store.sending) ? { project: { ...project, editing: false } } : {});
+  }, [shared, store]);
+}
+
 function useDialogState(props: SeatsDialogProps) {
   const [memoryUnsaved, setMemoryUnsaved] = useState(false);
-  const catalog = useCatalog(props), seatDraft = useDraft(catalog, props), draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved, memoryUnsaved };
+  const catalog = useCatalog(props), seatDraft = useDraft(catalog, props);
+  const draft = { ...seatDraft, hasDrafts: seatDraft.hasDrafts || memoryUnsaved, asks: seatDraft.asks || memoryUnsaved, memoryUnsaved };
+  useSharedEnd(seatDraft);
   const switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
   const panels = usePanels(draft), popup = useMenu(panels, draft.renamed, props.seat);
@@ -953,7 +1018,7 @@ function useDialogState(props: SeatsDialogProps) {
     popup.setMenu(null);
   }, [review.visible]);
   const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
-  const [tab, setTab] = useState<Tab>('team'), [memoryCount, setMemoryCount] = useState<number>();
+  const [tab, setTab] = useState<Tab>(() => takeTab() ?? 'team'), [memoryCount, setMemoryCount] = useState<number>();
   const switchTab = (next: Tab) => {
     popup.setMenu(null); panels.setPaletteOpen(false);
     if (next === 'memory') panels.setNowOpen(false);
@@ -961,14 +1026,14 @@ function useDialogState(props: SeatsDialogProps) {
   };
   // Without conductor mode only the lead can be set: the members rest, their details too.
   useEffect(() => { if (!draft.config.conductor) popup.setChosen(null); }, [draft.config.conductor]);
-  const shown = draft.enabled.find(role => role.id === popup.chosen) ?? draft.enabled.find(role => role.kind === 'lead');
+  const shown = [...draft.leads, ...draft.enabled].find(role => role.id === popup.chosen) ?? draft.leads[0];
   const choose = (slot: SlotId, byKey: boolean) => { panels.setPaletteOpen(false); popup.choose(slot, byKey); };
   const reorder = useReorder(!!draft.config.conductor && tab === 'team' && !review.visible, draft.scope, draft.team,
     ids => { roles.arrange(ids); return Promise.resolve(); }, ROLE_CARDS);
   const selection = useTeamSelection(draft, panels, tab === 'team' && !review.visible);
   const { dialog, nowOpen, nowButton, paletteOpen, paletteButton, setNowOpen, setPaletteOpen } = panels;
   const { menu, closeMenu } = popup;
-  const quit = useQuitQuestion(draft, panels, roles, () => { popup.setMenu(null); setNowOpen(false); if (selection.asking) selection.cancel(); });
+  const quit = useQuitQuestion(draft, panels, roles, () => { popup.setMenu(null); setNowOpen(false); if (selection.asking) selection.cancel(); }, props.projectId);
   // While the app waits for an answer, closing the dialog is none: it takes the question away and nothing else.
   const close = quit.shown ? quit.keep : panels.close;
   const { discardShown, setDiscarding } = draft;
@@ -1014,7 +1079,7 @@ function RoutingStatus({ state }: DialogPart) {
 }
 
 // The running sessions after a save: still stopping and switching, or left on the old settings, with 重试切换 where main takes one.
-function PaneSwitches({ state }: DialogPart) {
+export function PaneSwitches({ state }: { state: Pick<DialogState, 'switches'> }) {
   const { moving, failed, retryable, retrying, retry } = state.switches;
   return <>
     {moving > 0 && <div className="seats-banner" role="status" data-switching><ArrowsClockwise size={16} aria-hidden="true" />
@@ -1039,7 +1104,7 @@ function DialogHeader({ state }: DialogPart) {
     <span className="seats-sr-only">{t('未保存')}</span></span>;
   // Team memory belongs to a project: the template alone has none.
   const tabs: Tab[] = projectId ? ['team', 'library', 'memory'] : ['team', 'library'];
-  const counts = { team: state.draft.enabled.length, library: state.draft.roles.length, memory: state.memoryCount };
+  const counts = { team: state.draft.enabled.length + (state.draft.split ? 1 : 0), library: state.draft.roles.length, memory: state.memoryCount };
   return <header className="seats-head" inert={state.covered || undefined}>
     <h2 id="seats-title">{t('团队与模型')}</h2>
     {!state.review.visible && <RoutingTabs tab={state.tab} tabs={tabs} choose={state.switchTab} counts={counts} />}
@@ -1101,7 +1166,7 @@ function ConversationChoices({ state }: DialogPart) {
   const { whole: info } = state.source, label = (model: string) => modelLabel(info.catalog, model);
   const { nowBox, setNowOpen, nowButton } = state.panels;
   const { terminalId } = state.props;
-  const seatTags = info.current && info.roles.filter(role => role.enabled !== false).map(role => {
+  const seatTags = info.current && namedRoles(info).filter(role => role.enabled !== false).map(role => {
     const seat = displayedSeat(info, role.id);
     return <span key={role.id} className="seats-now" data-current-seat={role.id}>
       <b>{roleName(role)}</b>{seat ? seatSettingText(seat, label(seat.model), t) : '—'}
@@ -1120,8 +1185,8 @@ function ConversationChoices({ state }: DialogPart) {
 
 function DialogStrip({ state }: DialogPart) {
   const { moved, label, seatName, info } = state.source;
-  const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, leave,
-    hasDrafts, memoryUnsaved, dirty, blocked, saveAndClose, batch, config, leadMoves } = state.draft;
+  const { scope, saving, slow, refusal, discardShown, setDiscarding, teamError, outdated, clash, reload, discard,
+    asks, memoryUnsaved, dirty, blocked, saveAndClose, batch, config, leadMoves, researcherMoves, wasSplit } = state.draft;
   const problem = state.source.notice?.kind === 'error' ? state.source.notice.text : outdated ? changedText(info, scope) : null;
   const { keepButton } = state.panels, { quit } = state;
   const english = currentLanguage() === 'en';
@@ -1141,17 +1206,18 @@ function DialogStrip({ state }: DialogPart) {
         <button type="button" className="seats-btn" data-clash-mine onClick={() => clash.settle('mine')}>{t('保留我的')}</button>
         <button type="button" className="seats-btn" data-clash-theirs onClick={() => clash.settle('theirs')}>{t('用别处的')}</button></div>}
       {teamError && <div className="seats-banner is-bad" role="alert">{routingError(teamError)}</div>}
-      {leadMoves && <LeadStop projectId={state.props.projectId} lead={info.lead} />}
+      {researcherMoves && <LeadStop projectId={state.props.projectId} lead={RESEARCHER} name={t('研究员')} />}
+      {leadMoves && <LeadStop projectId={state.props.projectId} lead={info.lead} name={wasSplit ? t('工程经理') : undefined} />}
       <PaneSwitches state={state} />
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={16} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={16} aria-hidden="true" /><span>{refused}</span></div>}
       {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '有改动还没保存')}><Warning size={16} aria-hidden="true" />
-        <span>{(!slow || hasDrafts) && t(quit.shown || slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
+        <span>{(!slow || asks) && t(quit.shown || slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
           {!slow && memoryUnsaved && t('团队记忆里写到一半的内容，请先到「团队记忆」里保存。')}
           {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
         {!quit.shown && !slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
-        <button type="button" className="seats-btn" data-discard onClick={quit.shown ? quit.discard : leave}>{t(slow && !quit.shown ? '直接关闭' : '放弃修改')}</button>
+        <button type="button" className="seats-btn" data-discard onClick={quit.shown ? quit.discard : discard}>{t(slow && !quit.shown ? '直接关闭' : '放弃修改')}</button>
         <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow && !quit.shown ? '继续等' : '继续编辑')}</button></div>}
       {batch?.reset && <div className="seats-banner" role="status" data-reset-notice><span>{t('草稿已恢复默认设置')}</span>
         <button type="button" className="seats-btn" data-reset-undo onClick={state.roles.undo}>

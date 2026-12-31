@@ -1,6 +1,12 @@
 const { isDeepStrictEqual } = require('node:util');
+const { positionOf } = require('../shared/positions.mjs');
 
 const conversationKey = s => s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId;
+const isResearcher = (project, terminalId) => positionOf(project, terminalId) === 'researcher';
+// The settings as they hold for a pane: the Researcher has a seat and a team of its own.
+const seatsFor = (routing, project, terminalId) => isResearcher(project, terminalId) ? routing.seatsInfo(project.id, terminalId) : routing.seatsInfo(project.id);
+const leadSeat = (routing, project, terminalId, agent, remote) =>
+  routing.leadOptions(project.id, agent, { remote, ...(isResearcher(project, terminalId) && { position: 'researcher' }) });
 const changingLead = state => state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
 
 function snapshotHasConversation(snapshot) {
@@ -43,7 +49,7 @@ function createPendingModeNotes(host) {
       if (!project || !key || !history || s.routingMode?.applying || !host.routing?.noticeState) return null;
       const spec = input.spec, { routing } = host;
       try {
-        const saved = routing.seatsInfo(project.id);
+        const saved = seatsFor(routing, project, terminalId);
         // A remote mode switch still belongs to the server until it acknowledges the change.
         const applied = project.kind === 'ssh' && s.remoteConnection?.appliedRouting;
         const info = applied && applied.conductor !== saved?.conductor ? applied : saved;
@@ -158,13 +164,13 @@ function createSessionPresentation(host) {
     const { store, routing, sessions, adapterOf } = host;
     const project = store.projects.find(item => item.id === projectId);
     if (!project || !store.setRestore || !store.findTerminal) return;
-    const agent = routing.seatsInfo(projectId)?.leadAgent;
-    if (!agent || !adapterOf?.(agent)?.nativePolicy?.rememberModelOptions) return;
-    const seat = routing.leadOptions(projectId, agent, { remote: project.kind === 'ssh' });
-    if (!seat) return;
     for (const { id } of [project, ...(project.terminals ?? [])]) {
       const s = sessions.get(id);
       if (s && s.status !== 'exited') continue;
+      const agent = seatsFor(routing, project, id)?.leadAgent;
+      if (!agent || !adapterOf?.(agent)?.nativePolicy?.rememberModelOptions) continue;
+      const seat = leadSeat(routing, project, id, agent, project.kind === 'ssh');
+      if (!seat) continue;
       const saved = store.findTerminal(id)?.record?.restore;
       if (saved?.agent !== agent || !saved.threadId || !saved.nativeModelOptions) continue;
       const { model, effort } = seat;
@@ -219,10 +225,11 @@ function createSessionPresentation(host) {
       const project = projectsById ? projectsById.get(s.projectId) : store.projects.find(item => item.id === s.projectId);
       if (!project) continue;
       const remoteSeat = project.kind === 'ssh' && adapterOf(s.agent)?.nativePolicy?.rememberModelOptions;
-      let info = infoByProject.get(project.id);
+      const infoKey = isResearcher(project, s.terminalId) ? s.terminalId : project.id;
+      let info = infoByProject.get(infoKey);
       if (info === undefined) {
-        info = routing.seatsInfo(project.id);
-        infoByProject.set(project.id, info);
+        info = seatsFor(routing, project, s.terminalId);
+        infoByProject.set(infoKey, info);
       }
       // The orchestrator seat is the lead's CLI and model in either mode: nothing else can change them (a /model in the
       // conversation is refused), so a seat that did not reach the running lead would leave the settings and the session apart.
@@ -233,7 +240,7 @@ function createSessionPresentation(host) {
       // another CLI than the seat's. A pane merely restored on its own CLI stays there until then: nothing moves at startup.
       const elsewhere = !!nativeSessions?.reconcileLead && (s.cliActive || reconnecting) && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
       const moves = elsewhere && (savedProjectId === project.id || heldLeads.moves(s.terminalId) || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
-      const selected = nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
+      const selected = nativeSessions && owns(s.agent) && leadSeat(routing, project, s.terminalId, s.agent, !!remoteSeat);
       const launch = s.nativeSpec?.launchModelOptions;
       const historical = launch && selected && !nativeSessions.routingPending?.(s.terminalId) && launch.model === selected.model && launch.effort === selected.effort
         && (s.nativeSpec.fast ?? false) === (selected.fast ?? false) && (!state || state.phase === 'stable' && state.outcome !== 'failed');

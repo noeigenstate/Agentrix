@@ -1,17 +1,23 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowCounterClockwise, DotsSixVertical, Terminal as TerminalIcon, X } from '@phosphor-icons/react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowCounterClockwise, ArrowLeft, Check, Clock, DotsSixVertical, Stop, Terminal as TerminalIcon, Warning, WarningCircle, X, XCircle } from '@phosphor-icons/react';
 import { LeadStart } from './LeadStart';
 import { TerminalPane } from './TerminalPane';
+import { openResearcher, pick, positionShown } from './position-shown.ts';
 import { watchSplitEdges } from './split-tools.ts';
 import { terminalInUse, visibleTerminals } from './terminal-visibility.ts';
 import { NativePathNote } from '../native-session/NativePathNote';
 import { NativeToast } from '../native-session/NativeToast';
 import { NativeSessionView } from '../native-session/NativeSessionView';
-import { useHandoff, type Handoff } from '../native-session/draft-handoff.ts';
+import { handDrafts, handsDrafts, useHandoff, type Handoff } from '../native-session/draft-handoff.ts';
 import { ensureNativeSession, nativeShown, useNativeValue } from '../native-session/native-store.ts';
 import { TERMINAL_SPLITS, useReorder } from '../workspace/useProjectReorder';
 import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { notePanes, opensInMain, paneOf, POSITION_NAMES, positionOf, type Position } from '../../shared/position-panes.ts';
+import { ManagerOf } from '../../shared/position-bar.ts';
+import { managerState, POSITION_WORDS, positionStates, type PositionState } from '../../shared/position-state.ts';
+import { openTasks, partsBack, titleOf } from '../manager-work/work-list.ts';
+import './position-head.css';
 
 // The draft handoff of a run-mode switch, bound to its terminal by the card whatever the card shows (the native view or the owner's terminal),
 // so a switch never waits for a view that is not there: a card without a message box hands over an empty draft. The views never reach the bridge.
@@ -45,6 +51,46 @@ function useInstalledAgents(local: boolean) {
   return local ? agents : null;
 }
 
+// What stands over the conversation of a lead that is two positions. An open project has the Researcher's with nothing over it; the manager's, opened from its card in the first
+// tab, has the way back. A small card has the Researcher's always, under one quiet line on the manager: words only, which expand nothing.
+const ICONS: Partial<Record<PositionState, typeof Check>> = { decide: WarningCircle, stuck: Warning, memory: Clock, error: XCircle, stopped: Stop, done: Check };
+const FILLED: ReadonlySet<PositionState> = new Set(['decide', 'stuck', 'error', 'stopped']);
+function PositionMark({ state }: { state: PositionState }) {
+  const Icon = ICONS[state];
+  return <span className={`position-mark is-${state}`} aria-hidden="true">{Icon ? <Icon size={12} weight={FILLED.has(state) ? 'fill' : 'bold'} /> : <i />}</span>;
+}
+
+function ManagerLine({ project, state }: { project: Project; state: PositionState }) {
+  const open = openTasks(project.work), task = open.find(item => item.state === 'working'), all = task?.parts.length ?? 0, done = task ? partsBack(task) : 0;
+  const rest = open.length ? '' : t(project.work?.tasks.length ? '没有未完成的任务' : '还没有任务'), title = task ? titleOf(task, t) : rest;
+  return <p className="work-line"><PositionMark state={state} /><b>{t(POSITION_NAMES.manager)}</b><span>{t(POSITION_WORDS[state])}</span>
+    <span className="work-line-title" title={title || undefined}>{title}</span>
+    {all > 0 && <span className="work-line-count"><span aria-hidden="true">{done} / {all}</span><i>{t('{done} / {all} 部分已交回', { done, all })}</i></span>}</p>;
+}
+
+// Whether something stands over the conversations, for the grid's rows.
+const hasHead = (shown: Position | null, focused: boolean) => !!shown && (!focused || shown === 'manager');
+
+// It is there as long as the two positions are, drawn or not. The Researcher is shown first, as its pane comes, and again once the project is a small card; what the owner had not sent
+// to the manager goes to the Researcher, who alone is written to. It goes back to the one conversation as the two are joined, before the words of the closed pane are forgotten (App.tsx).
+function PositionHead({ project, shown, focused }: { project: Project; shown: Position; focused: boolean }) {
+  const { researcher, manager } = project.positions!, news = positionStates(project)!.researcher, state = managerState(project)!;
+  useLayoutEffect(() => {
+    openResearcher(project);
+    const stop = handsDrafts(manager, researcher);
+    // It also goes with its card, which joins nothing.
+    return () => { stop(); if (!paneOf(project.id, 'researcher')) handDrafts(researcher, manager); };
+  }, [researcher, manager]); // eslint-disable-line react-hooks/exhaustive-deps -- once for each pair of panes
+  useLayoutEffect(() => { if (!focused && positionShown(project) === 'manager') pick(project.id, researcher); }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps -- as it folds
+  if (!focused) return <ManagerLine project={project} state={state} />;
+  if (!hasHead(shown, focused)) return null;
+  return <div className="work-back">
+    <button type="button" onClick={() => pick(project.id, researcher)}><ArrowLeft size={16} /><span>{t('回到研究员')}</span>
+      {(news === 'decide' || news === 'unread') && <span className={`soft-tag is-${news}`}>{t(POSITION_WORDS[news])}</span>}</button>
+    <h2>{t(POSITION_NAMES.manager)}<small>{t(POSITION_WORDS[state])} · {t('只能看')}</small></h2>
+  </div>;
+}
+
 export function ProjectTerminals({ project, visible: projectVisible = true, paused = false, focused, fontSize, activeId, setActiveId, onExpand, onAction, onError,
   onOpenLink, roleNotice, language, shortcuts }: {
   project: Project; visible?: boolean; focused: boolean; fontSize: number; activeId: string | null; setActiveId: (id: string) => void; onExpand: () => void;
@@ -63,8 +109,13 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   // Only which splits show one is read from the native sessions (their ids, one line each), so their news renders the grid only when that changes.
   const nativeIds = useNativeValue(all => terminals.flatMap(terminal => !terminal.sessionId && nativeShown(all.get(terminal.id)) ? [terminal.id] : []).join('\n'));
   const natives = useMemo(() => new Set(nativeIds.split('\n')), [nativeIds]), isNative = (terminal: ProjectTerminal) => natives.has(terminal.id);
+  notePanes(project);
+  // Which of two positions is shown, null with one lead. Every pick changes activeId, so it is read as the card is drawn. A small card has the Researcher's alone.
+  const picked = positionShown(project), talking = picked && !focused ? 'researcher' : picked, headed = hasHead(talking, focused);
+  const placeOf = (terminal: ProjectTerminal) => positionOf(project, terminal.id);
   const base = new Set(visibleTerminals(terminals, focused).map(terminal => terminal.id));
-  const visible = terminals.filter(terminal => base.has(terminal.id) || !focused && isNative(terminal));
+  // The two positions have one place between them, for the one shown.
+  const visible = terminals.filter(terminal => placeOf(terminal) ? placeOf(terminal) === talking : base.has(terminal.id) || !focused && isNative(terminal));
   const visibleIds = new Set(visible.map(terminal => terminal.id));
   const multiple = visible.length > 1;
   const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(visible.length))), cap);
@@ -101,41 +152,48 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   // terminal, and the order is saved for the project.
   const reorder = useReorder(multiple, project.id, terminals.map(terminal => terminal.id), ids => onAction(window.agentrix.reorderTerminals(project.id, ids)), TERMINAL_SPLITS);
   const records = new Map(terminals.map(terminal => [terminal.id, terminal]));
-  const shown = reorder.order ? reorder.order.flatMap(id => records.get(id) ?? []) : terminals;
-  return <div ref={area} className={`panel-terminal-area terminal-grid ${multiple ? 'has-splits has-terminals' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
+  const ordered = reorder.order ? reorder.order.flatMap(id => records.get(id) ?? []) : terminals;
+  // Under their row, the first in the grid.
+  const shown = talking ? [...terminals.filter(placeOf), ...ordered.filter(terminal => !placeOf(terminal))] : ordered;
+  return <div ref={area} className={`panel-terminal-area terminal-grid ${multiple ? 'has-splits has-terminals' : ''}${headed ? ' has-positions' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
     onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture}>
+    {talking && <PositionHead project={project} shown={talking} focused={focused} />}
     {shown.map(terminal => {
-      const native = isNative(terminal);
-      if (!focused && !terminal.sessionId && !native) return null;
+      const native = isNative(terminal), position = placeOf(terminal);
+      if (!focused && !terminal.sessionId && !native && !position) return null;
       const stopped = terminal.status === 'stopped' || terminal.status === 'exited';
-      const name = `${project.name} ${terminal.title}`;
+      const name = `${project.name} ${position ? t(POSITION_NAMES[position]) : terminal.title}`;
+      // The position not shown rests as a covered card does.
+      const resting = paused || !!position && position !== talking;
       // Everything the split's view below reads besides its handoff. It reads the terminal's values from here, never the terminal: that is a new object
       // with each token count and step of a working card, which the view does not show.
       const { id, sessionId, ownerShell, agentStarting, error, switchState = null, awaitingDecision = null, nativeRuntimeSessionId = null, waitingFor = null } = terminal;
       const noted = projectVisible && visibleIds.has(id) && roleNotice?.terminalId === id;
       const roleAwaiting = !!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting));
+      const opening = opensInMain(id);
       const viewDeps = [id, sessionId, ownerShell, agentStarting, error, switchState, awaitingDecision, nativeRuntimeSessionId, waitingFor, roleAwaiting, native, focused,
-        selected === terminal.id, fontSize, paused, agents, projectVisible, visibleIds.has(terminal.id),
+        selected === terminal.id, fontSize, resting, agents, projectVisible, visibleIds.has(terminal.id),
         roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink,
-        language, shortcuts];
+        language, shortcuts, position, opening];
       return <div key={terminal.id} className={`terminal-slot ${reorder.drag?.id === terminal.id ? 'drag-placeholder' : ''}`} data-terminal-slot={terminal.id} style={{ display: visibleIds.has(terminal.id) ? undefined : 'none' }}>
       <section className={`terminal-split ${selected === terminal.id ? 'is-active-terminal' : ''} ${reorder.drag?.id === terminal.id ? 'drag-source' : ''} ${reorder.drag?.targetId === terminal.id ? 'drop-target' : ''}`} data-terminal-id={terminal.id} data-session-id={terminal.sessionId || ''} data-codex-active={terminal.cliActive} aria-label={name} onPointerDownCapture={() => setActiveId(terminal.id)} onFocusCapture={() => setActiveId(terminal.id)}>
         {/* Only with several splits: the drag grip (splits are reordered by it), restart and close, in the corner. They lie over the conversation, so they show only
             with the pointer at the split's top edge, the keyboard on one of them, or the split being dragged. */}
         {multiple && <div className="terminal-split-tools">
-          <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={16} /></span>
+          {!position && <span className="terminal-split-grip" title={t('拖动调整顺序')} aria-hidden="true"><DotsSixVertical size={16} /></span>}
           <button className="icon-button" title={t('重启此终端')} aria-label={t('重启 {name}', { name })}
             onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={12} /></button>
-          <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={12} /></button>
+          {!position && <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })}
+            onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={12} /></button>}
         </div>}
-        <WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!agentStarting} data-noted={noted || undefined}>
+        <ManagerOf.Provider value={position === 'manager' ? project : null}><WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!agentStarting} data-noted={noted || undefined}>
           {/* The note of a run-mode switch that did not go as chosen; the native view draws a change in flight and its question. */}
           <NativePathNote terminalId={id} switchState={switchState} sessionId={nativeRuntimeSessionId} />
           {sessionId ? <TerminalPane id={id} sessionId={sessionId}
             fontSize={fontSize} focused={focused && selected === id && !agentStarting}
             shown={projectVisible && visibleIds.has(id)}
             onError={onError} onOpenLink={(_id, target) => openLink(target)} remote={project.kind === 'ssh'} />
-            : native ? <NativeSessionView terminalId={id} projectId={project.id} autoFocus={focused && selected === id} paused={paused}
+            : native ? <NativeSessionView terminalId={id} projectId={project.id} autoFocus={focused && selected === id} paused={resting} position={position}
               switchState={switchState} handoff={handoff}
               decision={awaitingDecision} waitingFor={waitingFor} roleAwaiting={roleAwaiting}
               onError={onError} onOpenLink={openLink} />
@@ -145,10 +203,10 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
             </div>
             // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
             // expanded project, or with the owner's first message.
-            : <LeadStart terminalId={id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === id}
+            : <LeadStart terminalId={id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === id} position={position} opening={opening}
               error={error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={openLink} />}
           {noted && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
-        </div>}</WithHandoff>
+        </div>}</WithHandoff></ManagerOf.Provider>
         {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart"
           onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t(project.kind === 'ssh' ? '重新连接 SSH' : '重新启动')}</button>}
       </section></div>;

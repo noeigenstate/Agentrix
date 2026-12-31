@@ -174,7 +174,8 @@ test('stored default reports upgrade in both languages and edits to wording or a
   const prevOrchestrator = {
     zh: {
       ...current.orchestrator.zh,
-      description: current.orchestrator.zh.description.replace(OWNER_CHAT_RULE, prevFormats),
+      description: current.orchestrator.zh.description.replace(REPORT_RULE.zh.split('\n')[1],
+        '需要主人决定的事单独成段，以 @主人 开头，写明选项、建议和理由。不需要主人决定时不要 @。').replace(OWNER_CHAT_RULE, prevFormats),
     },
     en: {
       ...current.orchestrator.en,
@@ -283,7 +284,7 @@ test('owner chat and worker replies lead with the outcome and limit detail and f
     'Result or action first. No itemized recap.',
     'Coworker prose; no **label**: lists/slogans/extras.',
     'Picture if clearer: table to compare, ```mermaid (no block/packet/venn) for flows/schemes/numbers, ```3d (flowchart, subgraph=layer) for layers. Callout: real risk only.',
-    '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
+    '≤2/reply, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++',
   ];
   for (const lang of ['zh', 'en']) {
     assert.equal(REPORT_RULE[lang].split(OWNER_CHAT_RULE).length, 2);
@@ -325,8 +326,8 @@ test('orchestrator uses the single report rule and default roles omit file lists
   assert.doesNotMatch(REPORT_RULE.zh, /交回工具的发现字段|finish_role\.findings/);
   assert.match(REPORT_RULE.en, /No paths\/commands\/code; local previews OK\..*2\+ owner messages:.*Result or action first\. No itemized recap\./s);
   assert.doesNotMatch(REPORT_RULE.en, /finish_role\.findings/);
-  assert.match(REPORT_RULE.zh, /单独成段.*@主人.*选项.*建议和理由.*不需要主人决定时不要 @/);
-  assert.match(REPORT_RULE.en, /start a paragraph with @Owner only for decisions.*options, recommendation, why/i);
+  assert.match(REPORT_RULE.zh, /单独成段.*@主人.*一段只问一个问题并写明理由；选项紧接在下面列成列表，建议的放第一个。不需要主人决定时不要 @/);
+  assert.match(REPORT_RULE.en, /Start an @Owner paragraph only to ask: one question, why, options as a list right below, recommended first\./);
   assert.ok(text.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
   for (const id of ['product', 'designer']) for (const lang of ['zh', 'en']) {
     assert.doesNotMatch(factory[id][lang].description, /按固定结构|fixed output format/i, `${id}.${lang} must not enforce rigid templates`);

@@ -1465,7 +1465,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the briefs dropped what is said twice).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['66baa9b00e2402f8b8d5175870812ed69f5d43ba387d37944e0659e035bc4f0a', '81f83b3bff067f323e81ca47c6fd5b5f865a59ef41321e86a7b8723ac59d2421']);
+    ['b5f070b7da155e005bb8c99cf44f88ae0c58adea328c38d14b13216aab4e26a5', '68cdc7661261e23fded215ea748d2f8ef5a3d7576b37235701dfe0ad657a6f76']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();

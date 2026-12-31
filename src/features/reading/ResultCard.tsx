@@ -163,8 +163,9 @@ function menuItems(result: LatestResult, copied: (text: string) => void, onShowT
 
 // Level 3, under the result: quiet secondary buttons, icon-only (with a tooltip) when the row is narrow, and the ··· menu last, so what can be done with
 // the answer is in one place.
-export function ResultActions({ result, projectId, canSend, onContinue, onRetry, onShowTerminal, onError }: {
-  result: LatestResult; projectId: string; canSend: boolean; onContinue: (prefill?: string) => void; onRetry: () => void; onShowTerminal?: () => void; onError: (message: string) => void;
+export function ResultActions({ result, projectId, canSend, writes, onContinue, onRetry, onShowTerminal, onError }: {
+  result: LatestResult; projectId: string; canSend: boolean; writes?: boolean;
+  onContinue: (prefill?: string) => void; onRetry: () => void; onShowTerminal?: () => void; onError: (message: string) => void;
 }) {
   const run: Record<Exclude<ResultAction, 'copy'>, () => void> = {
     enlarge: () => showPopup({ kind: 'image', projectId, path: result.picture!.path }),
@@ -174,7 +175,7 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
     ask: () => onContinue(), retry: onRetry,
   };
   const why = (id: ResultAction) => id === 'retry' ? t('等当前回复结束后才能重试') : '';
-  const actions = resultActions(result, { canSend }), beside = new Set(actions.map(({ id }) => t(ACTIONS[id].label)));
+  const actions = resultActions(result, { canSend, writes }), beside = new Set(actions.map(({ id }) => t(ACTIONS[id].label)));
   // Items that all stand beside it as buttons make no menu.
   const itemsOf = (copy: Copy) => { const items = menuItems(result, copy, onShowTerminal); return items.every(({ label }) => beside.has(label)) ? [] : items; };
   const row = <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
@@ -260,17 +261,18 @@ function quietSince(sessionId: string, waiting: boolean, lastActivityAt: number)
 // The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it. startedAt: when the round
 // began (else when the line was first drawn), in seconds for its first minute and then as a clock, as the sidebar's timers (59:41); lastActivityAt:
 // its last sign of work, and after QUIET_SECONDS of none the line says so, gently, but never while `waiting`: the lead or one of its roles waits for
-// the owner. `paused`: its card is out of sight, so the time stops, and it catches up at once when it shows again.
-export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt, paused = false }: {
-  agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number; paused?: boolean;
+// the owner. `paused`: its card is out of sight, so the time stops, and it catches up at once when it shows again. `keys`: false where no box takes Esc.
+export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt, paused = false, keys = true }: {
+  agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number; paused?: boolean; keys?: boolean;
 }) {
   const [drawn] = useState(() => Date.now()), now = useNow(Date.now, !paused), ran = seconds(startedAt ?? drawn, now);
   const quiet = lastActivityAt === undefined ? 0 : seconds(quietSince(sessionId, waiting, lastActivityAt), now);
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}
     <span>{label}…</span>
-    <small>{ran < 60 ? t('{seconds} 秒 · Esc 中断', { seconds: ran }) : t('{time} · Esc 中断', { time: elapsedClock(ran * 1000) })}</small>
+    <small>{!keys ? ran < 60 ? t('{seconds} 秒', { seconds: ran }) : elapsedClock(ran * 1000)
+      : ran < 60 ? t('{seconds} 秒 · Esc 中断', { seconds: ran }) : t('{time} · Esc 中断', { time: elapsedClock(ran * 1000) })}</small>
     {quiet >= QUIET_SECONDS && <small className="reading-status-quiet">
-      {t('已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。', { minutes: Math.floor(quiet / 60) })}</small>}
+      {t(keys ? '已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。' : '已 {minutes} 分钟没有动静', { minutes: Math.floor(quiet / 60) })}</small>}
   </div>;
 }

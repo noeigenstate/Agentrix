@@ -13,6 +13,7 @@ import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { fastWord } from '../../shared/fast-mode.ts';
 import { knownTime } from '../../shared/time.ts';
+import { positionPanes } from '../../shared/position-panes.ts';
 import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
@@ -80,7 +81,7 @@ function Ticking({ live, children }: { live: boolean; children: (now: number) =>
 }
 
 export function MemberWindow({ project, lead, request, onClose, onMention }: {
-  project: Project; lead: ProjectTerminal | undefined; request: MemberWindowRequest; onClose: (refocus: boolean) => void; onMention: (seat: string) => void;
+  project: Project; lead: ProjectTerminal | undefined; request: MemberWindowRequest; onClose: (refocus: boolean) => void; onMention?: (seat: string) => void;
 }) {
   // A temporary replica (developer#2, developer/frontend#2) is shown in its base seat's window, its run picked by run id and named with its number.
   // A directory seat outside the team (temporary:…, model:…) is the member's own id.
@@ -119,11 +120,11 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].filter(tabStop), at = items.indexOf(document.activeElement as HTMLElement);
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
-  const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting');
+  const shown = !gone && (row || layout.pinned), status = headStatus(member, live, state === 'waiting', !!positionPanes(project));
   return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}${wide && shown ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
       <WindowHead id={nameId} name={name} seat={seat} member={member} row={gone ? null : row ?? layout.tasks[0] ?? null} info={info} status={status} moving={moving}
-        stop={row && stoppable && <StopTask key={stoppable} row={row} />} onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
+        stop={row && stoppable && <StopTask key={stoppable} row={row} />} onMention={onMention && member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} moving={moving} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} moving={moving}
@@ -145,14 +146,15 @@ function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
 }
 
 // The head's one mark and its words. waiting: the shown run waits for the owner's confirmation, so the head is amber even before the member list knows it.
-function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean) {
+// split: the project's lead is two positions.
+function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean, split: boolean) {
   const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
   const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
   // Held until the computer has room for all of it: not at work yet, so the dot is that of a run that has not begun.
   const held = mark === 'working' && live.every(heldFor), dot = held ? 'is-starting' : mark === 'offline' ? null : HEAD_DOT[mark];
   // A copy someone stopped never speaks for the head while another still runs (member-window stoppedEnd).
   const lead = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
-  const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t) : mark === 'offline' && presence ? offlineWords(presence, t)
+  const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t) : mark === 'offline' && presence ? offlineWords(presence, t, split)
     : live.length > 1 && !held ? t('{count} 个进行中', { count: live.length }) : lead ? stateText(lead, rowState(lead), t) : t('待命');
   return { mark, dot, words };
 }

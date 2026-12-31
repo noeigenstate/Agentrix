@@ -7,6 +7,7 @@ const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { isReadOnly, workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 const { inboxLeft } = require('../features/team/inbox.cjs');
+const { noLead } = require('../features/agents/interventions.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName, formatSeatReplica, MAX_SEAT_REPLICAS } = require('../features/routing/seat-rules.mjs');
 
 // What each way to a role takes with one message, as its other end checks it again: the inbox of a running role (features/team/inbox.cjs: a text of 4000 characters, and
@@ -427,7 +428,7 @@ function createCarryOnCheck({ integrationDir, remoteWriters, tempRoot = os.tmpdi
 async function launchRemoteRole(room, role, request, deps) {
   const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now, translate, leadTask } = deps;
   const { previous: prev, messageId, text, images = [], imageIds, includeBackground, stopped } = request;
-  if (!remoteLaunch || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
+  if (!remoteLaunch || !current(room)) return { reason: noLead(room.project, room.terminalId) };
   if (!workerOf(role.agent)?.sshImages) return { reason: '这个角色使用的工具暂不支持远程启动。' };
   const readOnly = request.readOnly === true || role.access !== 'all';
   if (stopped && readOnly && remoteWrote(room, prev)) return { reason: TURNED_READ_ONLY };
@@ -521,7 +522,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
   return async function launch(room, role, request) {
     const { session, project } = room;
     if (project.kind === 'ssh') return launchRemoteRole(room, role, request, remote);
-    if (!session?.bootstrapFile || !current(room)) return { reason: '总指挥没在运行，消息没有发出。请先启动总指挥，再发一次。' };
+    if (!session?.bootstrapFile || !current(room)) return { reason: noLead(room.project, room.terminalId) };
     const { previous, messageId, includeBackground, stopped } = request;
     const cwd = previous?.cwd ?? room.cwd;
     let readOnly = request.readOnly === true || !mayWrite(role, stopped), allow = readOnly ? [] : EVERY_FILE;

@@ -404,14 +404,15 @@ function liveEntries(room, stored, roomRecent) {
   }));
 }
 
-// What a member's entry says to the owner, whole, under the key its mark goes by (room-entries.cjs ownerMention); null for any other entry.
-function saidByMember({ at, speaker, blocks: [block] }, source) {
+// What a member's entry says to the owner, whole, under the key its mark goes by (room-entries.cjs ownerMention); null for any other entry, a handback
+// to the lead included. answersOwner: whether a run answers the owner.
+function saidByMember({ at, speaker, blocks: [block] }, source, answersOwner) {
   if (speaker.kind !== 'agent' || speaker.role !== 'role') return null;
-  if (block?.kind === 'handback') return { key: `role:handback:${block.runId}`, at, text: block.summary, speaker };
+  if (block?.kind === 'handback') return !answersOwner(block.runId) ? null : { key: `role:handback:${block.runId}`, at, text: block.summary, speaker };
   return block?.kind === 'text' && source?.kind === 'owner-reply' ? { key: source.decisionKey ?? `role:message:${source.id}`, at, text: block.text, speaker } : null;
 }
 
-function createRoomStorage(history, memory, send, { say, stageReply }, getObserver) {
+function createRoomStorage(history, memory, send, { say, stageReply }, getObserver, answersOwner) {
   const recent = new Map(), recentByRoom = new Map(), roomsByTerminal = new Map();
   function rememberRecent(key, item) {
     const bucketKey = roomBucketKey(item.projectId, item.entry.roomId);
@@ -515,7 +516,7 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
       if (!await write(room, row, ...updates)) return false;
       if (original) rememberRecent(entryKey(room, original.id), { projectId: room.project.id, recordId: updates[0].id, entry: original });
       rememberRecent(key, { projectId: room.project.id, recordId: row.id, entry, replyDecisionKey: source?.decisionKey });
-      const said = saidByMember(entry, source);
+      const said = saidByMember(entry, source, answersOwner);
       if (said && currentConversation(history, room.project.id, room.terminalId, entry.segmentId)) getObserver()?.hear?.(room.terminalId, said);
       return { accepted: true, changed: true };
     },
@@ -523,6 +524,7 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
     publish(packet) { send('room:entries', packet); },
     said: say,
     ownerMention(room, info) {
+      if (info.key === `role:handback:${info.speaker.runId}` && !answersOwner(info.speaker.runId)) return;
       if (currentConversation(history, room.project.id, room.terminalId, room.segmentId)) getObserver()?.observe?.(room.project, room.terminalId, info);
     },
   });
@@ -1271,7 +1273,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   remoteImages: uploadRemoteImages = null, stashImages: stashBrokerImages = null, clearImages: clearBrokerImages = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = createOwnerRunRegistry(createSshRunStore(history.pendingDirectory, report)), notes = createRoomNotes(history, report, translate);
-  const storage = createRoomStorage(history, memory, send, notes, () => decisionObserver);
+  const storage = createRoomStorage(history, memory, send, notes, () => decisionObserver, id => observations.answersOwner(id));
   const { feed, read, write, entries, sent, saved } = storage, observed = new Map(), sshForget = createSshForget(history, ownerRuns, report);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
@@ -1400,7 +1402,7 @@ const isAfterRun = (later, earlier) => Number.isSafeInteger(later?.startedAt) &&
 function taskLinks(observations, feed, report) {
   const recordOf = item => {
     const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order,
-      finished: _finished, fallback: _fallback, hadEnded: _hadEnded, startSeen: _startSeen, ...record } = item;
+      finished: _finished, fallback: _fallback, hadEnded: _hadEnded, startSeen: _startSeen, answersOwner: _answersOwner, ...record } = item;
     return record;
   };
   const findNextRun = item => {
@@ -1599,6 +1601,8 @@ function createRoomObservations(deps) {
     const hadEnded = first === prior ? !!prior.hadEnded : first.endedAt != null;
     known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq,
       fallback: settled, hadEnded, startSeen,
+      // The lead passed the owner's question on to it (toOwner), or the owner wrote to it and it does not go on with a task of the lead's.
+      answersOwner: row.toOwner === true || (direct ? !!direct.ownerMessageId && !direct.leadTask : prior?.answersOwner === true),
       ...(settled?.finished && { ...(settled.handback && { handback: settled.handback }),
         ...(settled.stop && { stop: settled.stop }), ...(settled.question && { question: settled.question }) }) };
     // Only what the run's room line is written with: the pane's session and roster are not kept past a restart or lead change.
@@ -1651,6 +1655,7 @@ function createRoomObservations(deps) {
   }
 
   return { observe, message,
+    answersOwner: id => observations.get(id)?.answersOwner === true,
     forgetTerminal(terminalId) {
       forgetOrigins(terminalId);
       for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);

@@ -25,6 +25,8 @@ const IDENTIFY_MS = 60_000;
 const LIST_MS = 500, LIST_FAILS = 3, END_ROUNDS = 5;
 // A run no helper has claimed yet counts as at work this long: the helper's own start window (integration/dispatch.cjs).
 const START_MS = 120_000;
+// How long the answer to a stop waits for the members to be asked: an inbox opens only once its member has begun to start.
+const ASK_MS = 5000;
 
 async function within(promise, ms) {
   let timer;
@@ -181,10 +183,16 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
   function ask(run, project, stopRemote, cwd = run.cwd) {
     const target = { terminalId: run.terminalId, callId: `dispatch:${run.id}`, runId: run.id, parentSessionId: run.terminalId, confirmed: true, done: false,
       route: 'dispatch', local: run.local, title: run.title || run.id, cwd, projectPath: cwd, agent: run.agent };
-    return createInterventions({ resolve: () => target, stopRemote, pushControl: (id, control) => host.dispatchControl?.pushControl(id, control),
+    return createInterventions({ resolve: () => target, stopRemote, teamFolder: () => host.teamFolders?.folderOf({ project }), pushControl: (id, control) => host.dispatchControl?.pushControl(id, control),
       facts: { recordControl: (_terminal, cwd, fact) => host.controlMemory.recordControlFact(project, cwd, fact) },
       onControl: (_target, receipt, stopping) => host.controlMemory.recordControl(project, target, receipt, stopping),
     }).stopAgent(target.terminalId, target.callId, { noResume: true });
+  }
+
+  // Outside Git the lookup gives no team: whether the run opened an inbox in the project's private folder (interventions.cjs asks through it).
+  function hasInbox(run, project) {
+    const folder = host.teamFolders?.folderOf({ project });
+    return !!folder && fs.existsSync(path.join(folder, 'inbox', `${run.id}.jsonl`));
   }
 
   // Ends the receipt of a run that has no helper to write it, read again first: a helper writes its own end just before it is gone,
@@ -222,7 +230,8 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
     await tree.finish().catch(error => log(run, error));
   }
 
-  async function local(run, project) {
+  // `asked` hears that the role was asked, or that its helper is being ended.
+  async function local(run, project, asked = () => {}) {
     const until = Date.now() + stopMs;
     const tree = system.platform === 'win32' ? null : trackTree(system);
     let at = await look(run, project), asking = null, listed = !tree, refused, forced;
@@ -232,12 +241,13 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
     for (; atWork(run, at); await delay(RETRY_MS), at = await look(run, project).catch(() => at)) {
       if (forced && Date.now() < forced.at + GONE_MS) continue;
       if (forced?.cut) throw new Error('Its helper is still running.', { cause: forced.error });
-      if (at.team && !listed && at.receipt?.helperPid) { listed = true; await remember(run, at.receipt, tree); }
+      // Without an inbox, or with one that refused outside Git, the role is ended at once, unless it is finishing by itself.
+      const asks = !!at.team || !!asking && !refused || !asking && !forced && hasInbox(run, project);
+      if (asks && !listed && at.receipt?.helperPid) { listed = true; await remember(run, at.receipt, tree); }
       // Never waited for: the team's lock can keep it longer than the role has. An inbox opens just after the role begins.
-      if (at.team && !forced) asking ??= ask(run, project, undefined, at.cwd).catch(error => { if (error.code !== 'worker_unavailable') refused = error; else if (!error.closing) asking = null; });
+      if (asks && !forced) asking ??= ask(run, project, undefined, at.cwd).then(asked, error => { if (error.runEnded) asking = null; else { refused = error; asked(); } });
       const late = Date.now() >= until;
-      // Outside Git a role has no inbox: it is ended at once, unless it is finishing by itself.
-      if (!forced && !late && (at.team || handedBack(at.receipt ?? {}))) continue;
+      if (!forced && !late && (asks || handedBack(at.receipt ?? {}))) continue;
       const result = await force(run, at.receipt ?? run, !!forced, tree);
       // No answer proves nothing about the helper: it is asked about again, and may end by itself meanwhile.
       if (result === undefined && Date.now() < until + IDENTIFY_MS) continue;
@@ -251,6 +261,7 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
         break;
       }
       const first = !forced;
+      asked();
       forced = { at: Date.now(), ...result };
       if (late && first) log(run, `It did not stop in time${refused ? ` (${refused.message})` : ''}, so its helper was ended.`);
     }
@@ -260,18 +271,28 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
 
   async function remote(run, project, connection) {
     const receipt = await ask(run, project, ({ runId, cwd }) => connection.request('dispatch-stop', { runId, cwd }, { timeout: remoteMs }));
-    if (receipt.status !== 'queued' && receipt.reason !== 'worker_ended_before_read') log(run, receipt.reason || receipt.status);
+    if (!['queued', 'delivered', 'consumed'].includes(receipt.status) && receipt.reason !== 'worker_ended_before_read') throw new Error(receipt.reason || receipt.status);
+  }
+  // Whether a run just listed gets a receipt: its helper may still be on its way.
+  async function begins(run, project) {
+    while (!host.quitting && Date.now() - (run.calledAt ?? 0) < START_MS) {
+      if ((await look(run, project).catch(() => null))?.receipt) return true;
+      await delay(RETRY_MS, undefined, { ref: false });
+    }
+    return false;
   }
   const all = (roles, stop) => Promise.all([...roles.values()].map(run => stop(run).catch(error => log(run, error))));
-  return { log, isAtWork: async (run, project) => atWork(run, await look(run, project)), local, remote, all };
+  return { log, look, atWork, begins, isAtWork: async (run, project) => atWork(run, await look(run, project)), local, remote, all };
 }
 
 // host: the app shell, read on every call. Its controlMemory records each stop, as for one the owner asks for on a role's card.
-function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree, execFile: query = execFile,
+function createCloseRoles(host, { stopMs = STOP_MS, askMs = ASK_MS, remoteMs = REMOTE_MS, leadMs = LEAD_MS, lookMs = LOOK_MS, endTree: end = endTree, execFile: query = execFile,
   platform = process.platform, kill = (pid, signal) => process.kill(pid, signal) } = {}) {
   const stops = createStops(host, { stopMs, remoteMs, endTree: end, query, platform, kill }), { log } = stops;
   // SSH panes whose connection still carries their roles' stops, each with what closes it.
   const closing = new Map();
+  // The runs a stop of their lead is ending now, by id: whether each was asked, `told` once that is known, and who hears if it runs on (stop).
+  const stopping = new Map();
   // What the lists held of the panes' sessions that went without a close: a start that failed leaves the pane no list to read.
   const kept = new Map();
 
@@ -281,7 +302,8 @@ function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs
     for (const call of board?.calls?.values() ?? []) {
       if (!call.dispatch) continue;
       if (call.done || !board.local && call.reviewed) { done.add(call.key); continue; }
-      roles.set(call.key, { id: call.key, terminalId: id, title: call.title, cwd: call.cwd, agent: call.sourceAgent, helperPid: call.helperPid, local: board.local });
+      roles.set(call.key, { id: call.key, terminalId: id, title: call.title, cwd: call.cwd, agent: call.sourceAgent, helperPid: call.helperPid, local: board.local,
+        seat: call.declaredSpelling ?? call.seat, calledAt: call.startedAt, owners: call.roomOwner === true });
     }
     for (const run of openRuns(id, s)) if (!done.has(run.id) && !roles.has(run.id)) roles.set(run.id, { ...run, terminalId: id, local: true });
     return roles;
@@ -308,8 +330,9 @@ function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs
   // Called as the pane is disposed, before its board and files go. Null when the pane can have no role. `forget` closes the
   // conversation, `clean` removes the pane's files: the list of its last starts is among them, so it is read once more before.
   // `stays`: only the conversation goes and the pane goes on, so what was kept of its earlier sessions is still counted until it ends.
-  function take(id, { stays = false } = {}) {
-    const s = host.sessions.get(id), project = host.store.findTerminal(id)?.project, roles = rolesOf(id);
+  // `project`: the pane's, for a pane the workspace has let go already.
+  function take(id, { stays = false, project = host.store.findTerminal(id)?.project } = {}) {
+    const s = host.sessions.get(id), roles = rolesOf(id);
     if (!stays) kept.delete(id);
     if (!project) return null;
     if (project.kind === 'ssh') {
@@ -336,7 +359,53 @@ function createCloseRoles(host, { stopMs = STOP_MS, remoteMs = REMOTE_MS, leadMs
     } };
   }
 
-  return { running, take, keep, release: id => closing.get(id)?.() };
+  // The board hears of an end nobody sent: that of a member that never began, or whose helper was ended.
+  async function tellEnd({ id: runId, terminalId }) {
+    const calls = host.sessions.get(terminalId)?.calls, call = calls?.byId?.(`dispatch:${runId}`);
+    for (const until = Date.now() + GONE_MS; call && !call.done && Date.now() < until;) await delay(RETRY_MS);
+    if (!call || call.done) return;
+    await calls.dispatchLost?.({ type: 'dispatch-end', id: runId, reason: 'killed', stoppedBy: 'owner', exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
+      endedAt: Date.now(), outputTokens: null, activeMs: null });
+  }
+  async function endMember(run, project, remote, { asking }, asked) {
+    if (!run.local) {
+      if (!remote || remote.closed) throw new Error('The connection to its server is closed.');
+      asking(run);
+      return stops.remote(run, project, remote);
+    }
+    const at = await stops.look(run, project);
+    if (!stops.atWork(run, at)) {
+      if (at.receipt || Date.now() - (run.calledAt ?? 0) >= START_MS) return;
+      asking(run);
+      if (!await stops.begins(run, project)) return;
+    } else asking(run);
+    await stops.local(run, project, asked);
+    await tellEnd(run).catch(host.report);
+  }
+  function begin(run, project, remote, asking) {
+    const { promise, resolve } = Promise.withResolvers(), entry = { asked: false, told: promise, failed: [] };
+    stopping.set(run.id, entry);
+    endMember(run, project, remote, { asking(run) { entry.asked = true; asking(run); } }, resolve)
+      .catch(error => { entry.asked = false; log(run, error); for (const failed of entry.failed) failed(run); })
+      .finally(() => { stopping.delete(run.id); resolve(); });
+    return entry;
+  }
+  // Stops the members the pane's conversation started, waiting ones too; the pane and what the owner started itself stay. A run is asked once
+  // while it ends. `asking` hears of each before it is asked, `failed` of one that runs on. Resolves with how many were
+  // asked and have not failed, once each was asked. `joins`: those another stop is ending now count and are heard of as well.
+  async function stop(id, { joins = false, wanted = () => true, asking = () => {}, failed = () => {} } = {}) {
+    const s = host.sessions.get(id), project = host.store.findTerminal(id)?.project;
+    if (!project) return 0;
+    const runs = [...rolesOf(id).values()].filter(run => (joins || !stopping.has(run.id)) && !run.owners && !host.roomHost?.isOwnerRun?.(run.id, s) && wanted(run));
+    const found = await Promise.all(runs.map(run => {
+      const entry = stopping.get(run.id) ?? begin(run, project, s?.remoteConnection, asking);
+      entry.failed.push(failed);
+      return within(entry.told, askMs).then(() => entry.asked);
+    }));
+    return found.filter(Boolean).length;
+  }
+
+  return { running, take, keep, stop, release: id => closing.get(id)?.() };
 }
 
 module.exports = { createCloseRoles };

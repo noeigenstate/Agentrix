@@ -94,6 +94,13 @@ routing, null counts) for each required field that fails, so a run's end always 
 strict: an unsigned or forged frame takes no place. Events of a run whose first event could not be admitted are consumed as
 `unknown_run` — test: `tests/dispatch-inbox.test.cjs` › "a signed event that fails its checks never holds back the run: a bad
 optional field is dropped, a bad event is skipped with a record, and the end always arrives".
+With two positions (Researcher and Engineering Manager) main names the bound pane's position itself and decides by it: letter requests go to the letter desk
+(`createDispatchControl`'s `letters`), a Researcher's CI and check requests are refused in words, and its members are bound read-only with no files whatever their
+helper declared. Main says so in its answer to the registration, bound or refused (`readOnly: true`, heard by `onReadOnly`), and the helper then drops its files, its
+place as a writer on the team's board and its writable brief before it starts the CLI: Codex runs by the helper's own arguments. The answer only narrows, and an older
+main or helper goes on without it — test: `tests/positions-rights.test.cjs` › "a Codex member the Researcher’s pane starts only reads, whatever its helper was told; the manager’s keeps what it was given".
+The tool server takes its list from the pane's private position file (`writeLeadPosition`) and keeps its tools closed when that cannot be read;
+without the file it serves today's list. See `tests/positions-letters.test.cjs`.
 A run the owner called from the room carries `calledBy: 'owner'`: the lead reads it with `role_result` but cannot stop or answer it. A result whose answer is empty returns the answer file's text with `answerSource: 'answer-file'` — test: `tests/lead-notified-runs.test.cjs`.
 A writable `start_role` may create a local Git worktree and returns its branch and folder after confirmation.
 It returns the abbreviated base commit. A same-project `cwd` uses its own HEAD by default and when `from` is explicitly `HEAD`.
@@ -190,7 +197,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `suggestScope` (`electron/features/agents/dispatch-scope.cjs`) — suggests editable globs and direct tests. Exports `globsOverlap`, `findScopeConflicts` and `checkoutConflicts` (writers of the same files, whatever their folders) for checks before dispatch.
 
 ## May import
-- `electron/features/agents/token-rate.cjs`
+- `electron/features/agents/token-rate.cjs`, `electron/features/agents/lead-runs.cjs` and `electron/shared/positions.mjs` (the last two: the bound pane's position, its turn and the members at work)
 - `electron/features/agents/agent-settings.cjs`
 - `electron/features/agents/codex-account-usage.cjs` and `electron/features/agents/start-failure.cjs` (Codex account reads; redacted startup diagnostics)
 - `electron/oversized-record.cjs`

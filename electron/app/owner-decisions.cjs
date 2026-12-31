@@ -1,5 +1,5 @@
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
-const { createOwnerQuestionList, keepRecord, recordSeen, speakerOf } = require('./owner-question-list.cjs');
+const { createOwnerQuestionList, isHandback, keepRecord, recordSeen, speakerOf } = require('./owner-question-list.cjs');
 
 const EXCERPT_LENGTH = 240;
 const trackers = new WeakMap();
@@ -16,12 +16,14 @@ function notifyOwnerWaiting(host) {
   return true;
 }
 
-// A question as the record has it, with nothing it does not know; null for what is none.
+// A question as the record has it, with nothing it does not know; null for what is none. toOwner: a handback to the owner. One without it is of an
+// earlier version, which also marked what members handed back to the lead.
 function recorded(question) {
-  const { id, at, excerpt, speaker } = question ?? {};
-  if (typeof id !== 'string' || !id || !Number.isFinite(at) || typeof excerpt !== 'string') return null;
+  const { id, at, excerpt, speaker, toOwner } = question ?? {};
+  if (typeof id !== 'string' || !id || !Number.isFinite(at) || typeof excerpt !== 'string' || isHandback(id) && toOwner !== true) return null;
   return { id, at, excerpt: excerpt.slice(0, EXCERPT_LENGTH), ...(speaker && { speaker: speakerOf(speaker) }) };
 }
+const toRecord = question => ({ ...recorded({ ...question, toOwner: true }), ...(isHandback(question.id) && { toOwner: true }) });
 
 function createOwnerDecisions(initialHost = null, now = () => Date.now()) {
   // One open question of the lead and one of its roles per pane, the newest last: that one is shown.
@@ -59,7 +61,7 @@ function createOwnerDecisions(initialHost = null, now = () => Date.now()) {
   // Puts back what the last run of the app left open, without a flash or a sound, and keeps the open questions in the file from here on.
   // has: whether the workspace has the pane. listFile: the list's own record, which a version without the list leaves as it is.
   function keepIn({ file, listFile, has, ...options }) {
-    record = keepRecord({ ...options, file, publish, rows: () => [...pending].map(([id, asked]) => [id, asked.map(recorded)]),
+    record = keepRecord({ ...options, file, publish, rows: () => [...pending].map(([id, asked]) => [id, asked.map(toRecord)]),
       take(rows) {
         for (const [id, asked] of rows) if (has(id)) putBack(id, asked.map(recorded).filter(Boolean));
         settled.clear();

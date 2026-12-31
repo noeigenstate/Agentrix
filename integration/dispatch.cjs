@@ -814,6 +814,7 @@ function renderNotice({ id, code, detail }) {
   switch (code) {
     case 'events_undelivered': return `events not delivered to Agentrix (${detail})`;
     case 'codex_control_unavailable': return `transport ${id} app-server: ${detail}`;
+    case 'inbox_unavailable': return `no inbox ${id} (${detail}): this shell may not write in Agentrix's data folder, so the role runs but takes no message or stop`;
     case 'receipt_unavailable': return `receipt unavailable ${id}: ${detail}`;
     case 'role_result_unavailable': return `role result unavailable ${id} (${detail}); using final-text`;
     case 'room_unavailable': return `room tools unavailable ${id}`;
@@ -908,7 +909,7 @@ function scopeReport(checking, changed, outOfScope, attributable, inGit) {
 function findTeamForRun(cwd, id, env, { includeDetached = false } = {}) {
   const { team, git } = teams.coordinationTeam(cwd, { create: false, env });
   const has = candidate => Boolean(candidate && (candidate.live().some(entry => entry.id === id)
-    || includeDetached && fs.existsSync(path.join(candidate.directory, 'detached', id + '.json'))));
+    || includeDetached && fs.existsSync(detachedRuns(cwd, false, candidate).file(id))));
   if (has(team)) return { team, git };
   if (git && env?.AGENTRIX_STANDALONE_TEAM_ROOT) {
     const fallback = teams.standaloneTeam(env.AGENTRIX_STANDALONE_TEAM_ROOT, cwd, false);
@@ -919,7 +920,7 @@ function findTeamForRun(cwd, id, env, { includeDetached = false } = {}) {
 
 async function stopWorker(argv, emit, { env }) {
   try {
-    const options = argumentsOf(argv), { team } = findTeamForRun(options.cwd, options.id, env, { includeDetached: true });
+    const options = argumentsOf(argv), { team, git } = findTeamForRun(options.cwd, options.id, env, { includeDetached: true });
     if (!team) throw new Error('Team commands require a git repository');
     const store = detachedRuns(options.cwd, false, team);
     const read = receiptReader(store, emit);
@@ -936,6 +937,7 @@ async function stopWorker(argv, emit, { env }) {
       await team.queueControl(options.id, { id: randomUUID(), type: 'stop', at: Date.now(),
         ...(options.reason ? { reason: options.reason } : {}), ...(options.noResume ? { noResume: true } : {}) }, undefined, record);
     } catch (error) {
+      if (!git && ['EPERM', 'EACCES', 'EROFS'].includes(error.code)) throw new Error("This shell may not write in Agentrix's data folder, so no stop was sent.");
       if (error.code !== 'worker_unavailable') throw error;
       if (await ended()) return 0;
       if (!error.closing) throw error;
@@ -1235,7 +1237,7 @@ function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls
 }
 
 function detachedRuns(cwd, create = false, team = teams.coordinationTeam(cwd, { create }).team) {
-  if (team) return new outbox.DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
+  if (team && !team.apart) return new outbox.DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
   return new outbox.DetachedRuns(sessions.standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
 }
@@ -2284,6 +2286,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); process.on('SIGHUP', onHangup);
     const coord = teams.coordinationTeam(options.cwd, { create: true, env });
     team = coord.team;
+    if (coord.closed) notice('inbox_unavailable', coord.closed);
     const teamIsGit = coord.git;
     const scoped = options.allow.length > 0;
     const repo = teamIsGit && scoped ? bounds.repoFiles(options.cwd) : undefined;
@@ -2436,8 +2439,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !bounds.matches(options.allow, file)) };
     };
     options.language = roleDef.briefLanguage(ownerWords(taskBrief));
-    let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
-    let brief = joinBrief(sections);
+    let sections, brief, narrowed;
+    const compose = () => (brief = joinBrief(sections = briefSections(options, taskBrief, team,
+      { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit })));
+    compose();
     stage('prompt_built', { snapshotMs, dirty: before?.status?.length ?? 0, briefBytes: Buffer.byteLength(brief) });
     // The answer and its log are the owner's only.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
@@ -2467,7 +2472,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         address: bootstrap.controlAddress, runId: id,
         projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
         cwd: options.cwd, agent: options.agent, allow: options.allow,
-        readOnly: options.readOnly,
+        readOnly: options.readOnly, onReadOnly() { options.readOnly = narrowed = true; options.allow = []; },
         timeout: ssh ? 10000 : 5000,
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
         onEvent: event => acceptNative(event),
@@ -2494,6 +2499,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
+    if (narrowed) { await team?.locked(() => team.register(options, id)); compose(); }
     stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
     // Busy seats refuse new runs, including local Codex.
     if (!controlClient && (needsBroker || controlFailure === 'control_register/dispatch.seat_busy')) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
@@ -2833,10 +2839,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
       if (stoppedOnRequest()) throw new Error('Dispatch interrupted before launch');
       if (!started) stage('spawn_agent', { mode: usesAppServer ? 'native' : sshRuntime ? 'ssh' : 'broker', agent: options.agent });
-      const readOnly = roleReadOnly();
       const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
         cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
-        readOnly, allow: options.allow, env: workerEnv, roleServer,
+        readOnly: options.readOnly, allow: options.allow, env: workerEnv, roleServer,
         providerSessionId: effective.resume || null };
       const completion = new Promise(resolve => { settleNative = resolve; });
       if (usesAppServer) {

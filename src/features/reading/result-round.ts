@@ -150,7 +150,9 @@ export const lacksPictures = ({ kind, asks }: Pick<LatestResult, 'kind' | 'asks'
 export type ResultAction = 'enlarge' | 'save' | 'open' | 'continue' | 'ask' | 'copy' | 'retry';
 // The buttons under a result, in order, and which of them can act now. A picture an SSH agent drew is saved after it is
 // read back over the connection; a retry sends the request again, so only while the agent sits at its input.
-export function resultActions(result: LatestResult, { canSend }: { canSend: boolean }): { id: ResultAction; disabled: boolean }[] {
+// writes: false where the owner has no message box to go on in (the manager's conversation).
+export function resultActions(result: LatestResult, { canSend, writes = true }: { canSend: boolean; writes?: boolean }): { id: ResultAction; disabled: boolean }[] {
+  if (!writes) return resultActions(result, { canSend }).filter(({ id }) => id !== 'ask' && id !== 'continue' && id !== 'retry');
   const action = (id: ResultAction, disabled = false) => ({ id, disabled });
   switch (result.kind) {
     case 'picture': return [action('enlarge'), action('save'), action('continue')];

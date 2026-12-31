@@ -6,6 +6,7 @@ const { spawn, execFile } = require('node:child_process');
 const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const { retainAccount, parseCreditsSnapshot, hasAvailableCredits, RATE_LIMIT_REACHED_TYPES } = require('./usage-observation.cjs');
 const { agentEnvironment } = require('../agent-projection/env.cjs');
+const { ownPid } = require('../../shared/own-child.cjs');
 
 // Codex 0.163's generated GetAccountRateLimitsResponse/Params contract. This is an
 // owned stdio clients, never the person's PTY. Polls only read; the separate
@@ -155,21 +156,22 @@ async function consumeCodexResetCredit({ env = process.env, cwd, codexHome, exec
 // taskkill has finished, or after 3 s: the next read of this home starts after the last one's processes have gone.
 function stopChild(child) {
   if (!child || child.exitCode != null || child.signalCode != null) return Promise.resolve();
+  const pid = ownPid(child);
   return new Promise(resolve => {
-    let gone = false, treeStopped = !(process.platform === 'win32' && child.pid);
+    let gone = false, treeStopped = !(process.platform === 'win32' && pid);
     const finish = () => { clearTimeout(timer); child.removeListener('exit', exited); resolve(); };
     const settle = () => { if (gone && treeStopped) finish(); };
     const exited = () => { gone = true; settle(); };
     const timer = setTimeout(finish, 3000); timer.unref?.();
     child.once('exit', exited);
     if (!treeStopped) {
-      execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, timeout: 2000 }, () => {
+      execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 2000 }, () => {
         try { if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL'); } catch { }
         treeStopped = true; settle();
       });
       return;
     }
-    if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); return; } catch { }
+    if (pid) try { process.kill(-pid, 'SIGKILL'); return; } catch { }
     try { child.kill('SIGKILL'); } catch { }
   });
 }
