@@ -1,6 +1,6 @@
 // Several researchers answer one question (the `discuss` tool): who takes part, on which model and depth. The tool and the project's setting
-// (`discussion` in its routing file) have the same fields: count, members, models. What does not fit is refused in one sentence, before
-// anything starts: no other model takes a named one's place, and no part of a group starts.
+// (`discussion` in its routing file) have the same fields: count, members, models. What the call names and does not fit is refused in one
+// sentence, before anything starts: no other model takes a named one's place, and no part of a group starts. What of the setting does not fit is left aside.
 const { isDeepStrictEqual } = require('node:util');
 const { adapterOf, agentOfModel, canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { defaultEffortFor, depthsOf, modelIdentity, modelsOf, unreadableSeat } = require('./model-seats.cjs');
@@ -111,37 +111,53 @@ function personOf(seat, chosen, info) {
   return { seat, agent: agentOfModel(model), model, effort };
 }
 
-// A refusal of what the project's setting names says so, as the caller never named it.
-function ofSetting(isSetting, work) {
+// What `work` answers, or null where it refuses.
+function unlessRefused(work) {
   try { return work(); }
-  catch (error) {
-    if (!isSetting || !error.refusal) throw error;
-    return stop(`The project's discussion setting does not fit now: ${error.refusal} Name others with this call, or change the setting with edit_team action discussion.`);
+  catch (error) { if (!error.refusal) throw error; return null; }
+}
+
+// What this call takes of the project's setting. Shares for another number than the call names, models that cannot run and members who
+// cannot take part now are left aside instead of refusing the call, and `unused` says so in words.
+function fittingSetting(info, asked) {
+  const setting = info.config?.discussion ?? {}, sum = sumOf(setting.models), number = numberOf(asked), unused = [];
+  let models;
+  if (setting.models && !asked.models) {
+    if (sum !== null && number !== null && sum !== number) unused.push(`the model shares, which add up to ${sum}, not to ${number}`);
+    else {
+      const found = unlessRefused(() => setting.models.map(item => chosenModel(item, info.catalog)));
+      if (found?.every(({ model }) => !notReady(model, info))) models = found;
+      else unused.push('the models, which cannot all run now');
+    }
   }
+  // A member's own model matters only where no other is chosen for it.
+  const able = id => unlessRefused(() => checkMembers([id], info.roles) && (asked.models || models || personOf(id, undefined, info)));
+  const away = asked.members ? [] : (setting.members ?? []).filter(id => !able(id));
+  if (away.length) unused.push(`${away.join(', ')}, who cannot take part now`);
+  const { members, ...rest } = away.length ? keptDiscussion(setting, setting.members.filter(id => !away.includes(id))) ?? {} : setting;
+  return { models, members, number: numberOf({ ...rest, members }), unused };
 }
 
 function peopleOf(info, fields) {
   if (!info) stop('The team settings cannot be read now. Nothing was started: try again.');
   if (info.routing.remote) stop('An SSH project has no discussions yet.');
   if (!info.conductor) stop('Conductor mode is off: discuss is unavailable.');
-  const { value: asked = {}, problem } = cleanDiscussion(fields), saved = info.config?.discussion ?? {};
+  const { value: asked = {}, problem } = cleanDiscussion(fields);
   if (problem) stop(`This discussion cannot start: ${problem}`);
-  const readers = readersOf(info.roles), number = numberOf(asked) ?? numberOf(saved) ?? USUAL;
+  const readers = readersOf(info.roles);
   if (!readers.length) {
     stop('This project has no read-only member to discuss with. Create one with edit_team (action create, a name, a description, access read) or enable one, then call discuss again.');
   }
-  const members = ofSetting(!asked.members && saved.members, () => checkMembers(asked.members ?? saved.members ?? readers, info.roles));
-  return ofSetting(!asked.models && saved.models, () => {
-    const models = (asked.models ?? saved.models)?.map(item => chosenModel(item, info.catalog)), sum = sumOf(models);
-    if (sum !== null && sum !== number) stop(`it names models for ${sum} researchers, not for ${number}.`);
-    const routes = sum === null ? null : models.flatMap(({ count, ...route }) => Array(count).fill(route));
-    return Array.from({ length: number }, (_, index) => personOf(members[index % members.length], routes?.[index] ?? models?.[0], info));
-  });
+  const members = asked.members && checkMembers(asked.members, info.roles), named = asked.models?.map(item => chosenModel(item, info.catalog));
+  const saved = fittingSetting(info, asked), group = members ?? saved.members ?? readers, models = named ?? saved.models;
+  const routes = sumOf(models) === null ? null : models.flatMap(({ count, ...route }) => Array(count).fill(route));
+  const people = Array.from({ length: numberOf(asked) ?? saved.number ?? USUAL }, (_, index) => personOf(group[index % group.length], routes?.[index] ?? models?.[0], info));
+  return { people, ...(saved.unused.length && { note: `Not used from the project's discussion setting, which stays as it is: ${saved.unused.join('; ')}.` }) };
 }
 
-// Main's answer to `discussion.plan`. info: the project's seats (RoutingStore.seatsInfo).
+// Main's answer to `discussion.plan`: { people }, with a note where a part of the setting was not used, or { refused }. info: the project's seats (RoutingStore.seatsInfo).
 function planDiscussion(info, fields = {}) {
-  try { return { people: peopleOf(info, fields) }; }
+  try { return peopleOf(info, fields); }
   catch (error) { if (!error.refusal) throw error; return { refused: error.refusal }; }
 }
 

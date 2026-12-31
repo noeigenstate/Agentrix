@@ -105,9 +105,50 @@ test('the setting fills what the call leaves out, and the call wins', async t =>
     'x-role-1 gpt-6.1-luna', 'reviewer gpt-6.1-luna', 'x-role-1 gpt-6.1-luna']);
   assert.deepEqual(f.rows({ count: 2, models: [{ model: 'sonnet' }] }), ['x-role-1 sonnet high', 'reviewer sonnet high']);
   assert.equal(f.rows({ models: [{ model: 'sonnet', count: 4 }] }).length, 4);
-  f.refused({ count: 4 }, /setting.*names models for 5 researchers, not for 4/);
-  assert.equal(f.save({ ...f.store.seatsInfo('p').config.roles, reviewer: { enabled: false } }).ok, true);
-  f.refused({}, /discussion setting.*reviewer is switched off.*edit_team/);
+});
+
+const SHARES = [{ model: 'claude-opus-5-6', count: 2 }, { model: 'claude-opus-5-5', count: 3 }];
+const unused = words => `Not used from the project's discussion setting, which stays as it is: ${words}.`;
+
+test('shares of the setting for another number than the call names are left aside and said so; one model for everyone still applies', async t => {
+  const four = ['x-role-3', 'x-role-2', 'x-role-1', 'reviewer'], f = setup(t, { ...team, 'x-role-3': reader('丙', { model: 'opus', effort: 'low' }) });
+  await f.set({ models: SHARES });
+  const own = ['x-role-3 opus low', 'x-role-2 sonnet medium', 'x-role-1 gpt-6.1-sol low', 'reviewer opus max'], note = number => unused(`the model shares, which add up to 5, not to ${number}`);
+  assert.deepEqual([f.rows({ members: four }), f.plan({ members: four }).note], [own, note(4)]);
+  assert.deepEqual([f.rows({ count: 2 }), f.plan({ count: 2 }).note], [['reviewer opus max', 'x-role-1 gpt-6.1-sol low'], note(2)]);
+  assert.deepEqual(f.setting(), { models: SHARES }, 'the setting stays');
+  for (const fields of [{}, { count: 5 }, { members: ['reviewer'] }]) {
+    assert.deepEqual([f.plan(fields).note, f.plan(fields).people.map(person => person.model)], [undefined, SHARES.flatMap(({ model, count }) => Array(count).fill(model))]);
+  }
+  assert.equal(f.plan({ count: 2, models: [{ model: 'luna' }] }).note, undefined, 'models of the call replace the shares');
+  f.refused({ count: 4, models: [{ model: 'opus', count: 3 }] }, /add up to 3, not to count 4/);
+  await f.set({ models: [{ model: 'luna', effort: 'low' }] });
+  assert.deepEqual([f.rows({ members: four }), f.plan({ members: four }).note], [four.map(id => `${id} gpt-6.1-luna low`), undefined]);
+});
+
+test('members and models of the setting that cannot take part now are left aside and said so; the same ones named in the call are refused', async t => {
+  const f = setup(t), seats = fields => f.rows(fields).map(row => row.split(' ')[0]), saved = { members: ['x-role-1', 'x-role-2', 'reviewer'] };
+  const away = ids => unused(`${ids}, who cannot take part now`), save = change => assert.equal(f.save({ ...team, ...change }, { discussion: saved }).ok, true);
+  save({ 'x-role-2': { ...team['x-role-2'], enabled: false } });
+  assert.deepEqual([seats({}), f.plan({}).note, f.setting()], [['x-role-1', 'reviewer'], away('x-role-2'), saved]);
+  assert.deepEqual([seats({ members: ['reviewer', 'x-role-1'] }), f.plan({ members: ['reviewer', 'x-role-1'] }).note], [['reviewer', 'x-role-1'], undefined]);
+  f.refused({ members: ['x-role-2'] }, /x-role-2 is switched off/);
+  save({ 'x-role-2': reader('乙', { model: 'sonnet', effort: 'medium', definition: { description: 'Write it.', access: 'scoped' } }) });
+  assert.deepEqual([seats({ count: 4 }), f.plan({}).note], [['x-role-1', 'reviewer', 'x-role-1', 'reviewer'], away('x-role-2')]);
+  save({});
+  f.agents = { ...f.agents, codex: { installed: false } };
+  assert.deepEqual([seats({}), f.plan({}).note], [['x-role-2', 'reviewer'], away('x-role-1')]);
+  assert.deepEqual([seats({ models: [{ model: 'sonnet' }] }), f.plan({ models: [{ model: 'sonnet' }] }).note], [saved.members, undefined], 'a missing CLI holds back no run on another');
+  f.refused({ members: ['x-role-1'] }, /x-role-1.*Codex is not installed/);
+  assert.equal(f.save(team, { discussion: { members: ['x-role-2', 'reviewer'], models: [{ model: 'claude-opus-5-6', count: 1 }, { model: 'gpt-6.1-luna', count: 3 }] } }).ok, true);
+  assert.deepEqual([f.rows({}), f.plan({}).note], [['x-role-2 sonnet medium', 'reviewer opus max', 'x-role-2 sonnet medium', 'reviewer opus max'], unused('the models, which cannot all run now')]);
+});
+
+test('a setting with no member left who can take part gives way to the read-only members of the team', t => {
+  const f = setup(t);
+  assert.equal(f.save({ ...team, 'x-role-3': reader('丙', { enabled: false }) }, { discussion: { count: 2, members: ['x-role-3'] } }).ok, true);
+  assert.deepEqual(f.rows({}), ['reviewer opus max', 'x-role-1 gpt-6.1-sol low']);
+  assert.match(f.plan({}).note, /x-role-3, who cannot take part now/);
 });
 
 test('two or more members named without a number all take part, in the call as in the setting; one alone leaves the number to the next level', async t => {
@@ -122,8 +163,6 @@ test('two or more members named without a number all take part, in the call as i
   assert.match((await f.set({ count: 3 })).refused, /4 members are named for 3 researchers/);
   assert.equal((await f.set({ count: 5 })).state, 'done');
   assert.deepEqual([seats({}), seats({ members: four.slice(0, 2) })], [[...four, 'x-role-3'], four.slice(0, 2)], 'members of the call go before the number of the setting');
-  await f.set({ count: null, members: null, models: [{ model: 'opus', count: 5 }] });
-  f.refused({ members: four }, /setting.*names models for 5 researchers, not for 4/);
 });
 
 test('edit_team sets, clears and undoes the setting, and refuses what cannot hold', async t => {

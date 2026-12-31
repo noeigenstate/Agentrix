@@ -42,6 +42,13 @@ test('a researcher that did not start is not named as one, and the others keep t
   assert.deepEqual([researchers, failed.length], [[{ id: 'run-1', seat: 'reviewer#2', model: 'gpt-6.1-sol', effort: 'low' }], 1]);
 });
 
+test('what of the setting was not used stands in the answer, and only then', async () => {
+  const note = 'Not used from the setting: the model shares.';
+  assert.equal((await setup({ answer: { people, note } }).run({ question: 'Why?' })).note, note);
+  assert.equal('note' in await setup().run({ question: 'Why?' }), false);
+  assert.match(setup().tool.description, /tell the owner so in one line, with what a note in the answer says/);
+});
+
 test('a refusal, no answer or a wrong call starts nothing and says why in a sentence', async () => {
   const failed = category => Object.assign(new Error('control_refused'), { category });
   for (const [answer, words] of [[{ refused: 'There is no model "x" here.' }, /^There is no model "x" here\.$/],

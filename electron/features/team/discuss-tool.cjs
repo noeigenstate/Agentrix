@@ -29,7 +29,8 @@ function discussTool({ definition, validInput, ask, startRoles }) {
   const tool = definition('discuss', 'Several researchers answer one question at the same time, each on its own and read-only. Use it when the owner asks for several '
     + 'researchers, or names a number or models for it. Leave out what the owner did not name: the project\'s setting, else 3 read-only members on their own models, fills it. '
     + 'Two or more members named without a number all take part. '
-    + 'Then tell the owner so in one line and end your turn: Agentrix wakes you once with all answers, and you write one summary: what is agreed, what is disputed, your recommendation, the gaps. '
+    + 'Then tell the owner so in one line, with what a note in the answer says of the setting, and end your turn: '
+    + 'Agentrix wakes you once with all answers, and you write one summary: what is agreed, what is disputed, your recommendation, the gaps. '
     + 'Credit a point only to those whose own answer says it.',
   { question: { type: 'string', minLength: 1, maxLength: QUESTION_LIMIT, description: 'The whole question with all the researchers must know: they see nothing of this conversation' },
     ...DISCUSSION_FIELDS }, ['question']);
@@ -44,7 +45,7 @@ function discussTool({ definition, validInput, ask, startRoles }) {
     }
     signal?.throwIfAborted();
     const { question, ...fields } = args;
-    const { people, refused } = await ask('discussion.plan', fields).catch(unanswered);
+    const { people, note, refused } = await ask('discussion.plan', fields).catch(unanswered);
     if (refused) throw new Error(refused);
     if (!people) throw new Error('Agentrix did not answer who takes part. Nothing was started: try again.');
     signal?.throwIfAborted();
@@ -54,7 +55,7 @@ function discussTool({ definition, validInput, ask, startRoles }) {
     const answer = await startRoles({ roles }, signal);
     // The started ones come in the order they were given, without those that failed.
     const failed = new Set(answer.failed.map(item => item.index)), begun = people.filter((_person, index) => !failed.has(index));
-    return { ...answer, researchers: answer.started.map(({ id, seat }, index) => ({ id, seat, model: begun[index].model, effort: begun[index].effort })) };
+    return { ...answer, ...(note && { note }), researchers: answer.started.map(({ id, seat }, index) => ({ id, seat, model: begun[index].model, effort: begun[index].effort })) };
   } };
 }
 
