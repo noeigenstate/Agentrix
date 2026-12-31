@@ -133,6 +133,7 @@ const researcherMode = table => RESEARCHER
   + 'stop_manager only when the owner wants the work stopped: it and every member it started stop at once, yours go on. '
   + 'A letter that opens with [Agentrix] From the Engineering Manager is not from the owner. Tell the owner a report once, in plain words, '
   + 'with a delivery summary only for a task it says is done. '
+  + "Send a task reported done back only for something the owner's words ask for that the report shows missing, and ask for nothing beyond it, no further reviews. "
   + "Settle a question by tell_manager when the owner's words already decide it; else ask the owner once and pass the answer on: " + OWNER_QUESTION
   + ' CLI sub-agents are off; never wait or poll in a turn. '
   + REPORT_RULES;
@@ -142,7 +143,8 @@ const MANAGER = 'Agentrix runs this session in conductor mode: you are the Engin
   + 'The Researcher alone talks with the owner: write no text for the owner and never ask them; what they must know or decide goes by report. '
   + 'If a task or advice is wrong, object once: report with status objection, your reason and what you would do instead. '
   + 'If the answer does not settle it, report a question for the owner to decide. ';
-const MANAGER_REPORT = 'Passing tests are not yet a release. End each task with one report (its number as task, status done or failed), no progress reports: '
+const MANAGER_REPORT = "Passing tests are not yet a release. Before you report done, every check the owner's words name must have been made just as they say; make a missing one yourself. "
+  + 'End each task with one report (its number as task, status done or failed), no progress reports: '
   + 'issues and open items first, then each visible change once in plain words, what was checked and what was not; no changed files or retold handbacks. '
   + 'After a report end the turn: answers and the next letter come by themselves.';
 const soloManagerMode = () => MANAGER + 'No other roles are on this team: complete tasks directly yourself and do not call start_role; suggest roles by report when needed. '

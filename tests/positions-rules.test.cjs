@@ -49,6 +49,9 @@ test('the Researcher hands over at once without planning; the manager keeps the 
   assert.doesNotMatch(researcher, /allowed files|one role per module|waive_check|watch_ci/);
   assert.match(manager, /Do a task yourself if \(1\).*Start 2\+ parts with one start_roles.*then call report\./);
   assert.match(manager, /findings against the letter and return any mismatch/);
+  // A measured task went back for one check of the owner's that was missing, and took four minutes more for the reviews asked for beside it.
+  assert.match(researcher, /back only for something the owner's words ask for that the report shows missing, and ask for nothing beyond it, no further reviews\./);
+  for (const text of [manager, note('manager', [])]) assert.match(text, /Before you report done, every check the owner's words name must have been made just as they say/);
   assert.doesNotMatch(manager, /toOwner|[Aa]sk the owner|the owner's (message|spec)|hand_over/);
   assert.ok(!manager.includes(chat) && !note('manager', []).includes(chat));
   assert.doesNotMatch(manager + note('manager', []), /@Owner/, 'the manager never asks the owner');

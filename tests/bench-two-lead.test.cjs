@@ -42,8 +42,9 @@ function stand(t, { split = { ok: true }, panes = {}, seat = LEAD } = {}) {
   t.after(() => { globalThis.window = saved; });
   const emit = (terminalId, type, payload = {}, itemId = null) => listeners.forEach(listener =>
     listener({ projectId: 'p', terminalId, type, payload, itemId, receivedAtMs: Date.now() }));
-  const letter = (from, kind, more = {}) => emit(from[0], 'item.upsert', { kind: 'letter', letter: { id: from + kind + (more.no ?? 1), no: 1, from,
-    to: from === 'manager' ? 'researcher' : 'manager', kind, title: '题目', text: '正文', task: 1, status: 'delivered', at: Date.now(), ...more } }, 'letter:x');
+  // As the router tells it: the letter's id is in its item's alone.
+  const letter = (from, kind, more = {}) => emit(from[0], 'item.upsert', { kind: 'letter', letter: { no: 1, from,
+    to: from === 'manager' ? 'researcher' : 'manager', kind, title: '题目', text: '正文', task: 1, status: 'delivered', at: Date.now(), ...more } }, `letter:${from}${kind}${more.no ?? 1}`);
   return { page: { evaluate: async (run, arg) => new Function('return ' + run)()(arg) }, project, agentrix, sent, emit, letter,
     at: ms => t.mock.timers.setTime(ms), say: (pane, id, text) => emit(pane, 'item.delta', { channel: 'text', text }, id), rec: () => globalThis.window.agentrixBench };
 }

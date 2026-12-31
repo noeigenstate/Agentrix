@@ -39,8 +39,8 @@ async function recordLead(page, projectId) {
         const message = event.itemId.replace(/:\d+$/, '');
         if (!seen.has(message)) { seen.add(message); rec.messages.push(message); }
       } else if (event.type === 'item.upsert' && payload.kind === 'letter') {
-        // Shown in both conversations, and again once it was delivered.
-        const { text: _text, ...letter } = payload.letter, known = rec.letters.find(other => other.id === letter.id);
+        // Shown in both conversations, and again once it was delivered: one item, which alone names the letter.
+        const { text: _text, ...told } = payload.letter, letter = { ...told, id: event.itemId }, known = rec.letters.find(other => other.id === letter.id);
         if (known) Object.assign(known, letter); else rec.letters.push(letter);
       } else if (event.type === 'request.opened') rec.asked.push({ at, kind: payload.kind ?? null });
       else if (event.type === 'routing.updated') rec.models.push(payload.observed?.model ?? payload.effective?.model ?? null);
