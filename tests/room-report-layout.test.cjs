@@ -169,6 +169,9 @@ test('a role report keeps its width at every list depth and a table breaks no st
   }
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1400, height: 1500 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.stack));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await page.addInitScript(() => { window.agentrix = new Proxy({}, { get: (_, name) => String(name).startsWith('on') ? () => () => {} : async () => null }); });
   await page.setContent('<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>');
   await page.addStyleTag({ content: css });
@@ -178,6 +181,7 @@ test('a role report keeps its width at every list depth and a table breaks no st
   for (const width of [1180, 430]) {
     await page.evaluate(args => window.renderFixture(args), { items, width });
     await page.waitForFunction(() => document.querySelectorAll('.reading-markdown table').length === 2);
+    assert.ok(await page.$('.room-report-body'), `${width}px: the report is drawn: ${errors.join('\n')}\n${(await page.innerHTML('#root')).slice(0, 2000)}`);
     const laid = await page.evaluate(measure);
     assert.deepEqual(laid.looks[0], laid.looks[1], `${width}px: the report stands as the lead’s reply does, with no box`);
     assert.equal(laid.mark, '@总指挥', `${width}px: its @ opens the first sentence`);

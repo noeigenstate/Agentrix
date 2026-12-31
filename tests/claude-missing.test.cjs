@@ -49,5 +49,5 @@ test('an install of the owner’s own off the inherited PATH is still found thro
   const { home, file, ran, host, claudeLocator } = fixture(t, { native: true });
   await claudeLocator.refresh();
   assert.deepEqual(await modelProbe(host, home, () => true), [{ value: 'sonnet' }]);
-  assert.deepEqual(ran, [fs.realpathSync(file)]);
+  assert.deepEqual(ran.map(program => fs.realpathSync.native(program)), [fs.realpathSync.native(file)]);
 });
