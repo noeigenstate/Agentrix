@@ -7,6 +7,17 @@ const ts = require('typescript');
 // What takes and opens files needs main; none ever comes back.
 const READERS = { './video-frames.ts': { VIDEO_ACCEPT: 'video/*', isVideo: ({ type }) => !!type?.startsWith('video/'), readVideo: () => new Promise(() => {}) },
   './open-attached': { openAttached: async () => {} }, './attached-files': { MAX_FILES: 10, takeFiles: () => new Promise(() => {}) } };
+// A source's JavaScript, made once for each text it has: most tests of a file load the same sources again.
+const made = new Map();
+function transpiled(full, esModuleInterop = true) {
+  const text = fs.readFileSync(full, 'utf8'), key = `${full}\n${esModuleInterop}\n${text}`;
+  if (!made.has(key)) {
+    const compilerOptions = { module: ts.ModuleKind.CommonJS, esModuleInterop, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
+    made.set(key, ts.transpileModule(text, { compilerOptions }).outputText);
+  }
+  return made.get(key);
+}
+
 function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
   const modules = new Map();
   const resolve = (from, name) => ['', '.ts', '.tsx'].map(ext => path.resolve(path.dirname(from), name + ext))
@@ -22,9 +33,7 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
       : Object.hasOwn(READERS, key(name)) ? READERS[key(name)]
       : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons|MessageOptions|QuestionOptions)$/.test(name))
         ? compile(resolve(full, name)) : name.endsWith('.css') ? {} : original(name);
-    const compilerOptions = { module: ts.ModuleKind.CommonJS, esModuleInterop, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX };
-    const { outputText } = ts.transpileModule(fs.readFileSync(full, 'utf8'), { compilerOptions });
-    mod._compile(outputText, full);
+    mod._compile(transpiled(full, esModuleInterop), full);
     return mod.exports;
   };
   return file => compile(path.resolve(__dirname, '..', '..', file));
@@ -86,4 +95,4 @@ function hookHarness(filename, overrides = {}, hookOverrides = {}, onStateChange
     dispose() { for (const slot of slots) slot?.cleanup?.(); },
   };
 }
-module.exports = { hookHarness, rendererLoader };
+module.exports = { hookHarness, transpiled, rendererLoader };

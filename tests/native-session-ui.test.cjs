@@ -10,7 +10,7 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { timeoutScale, waitFor } = require('../scripts/wait.mjs');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
-const { hookHarness: harnessFor, rendererLoader } = require('./helpers/hook-harness.cjs');
+const { hookHarness: harnessFor, rendererLoader, transpiled } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const hookHarness = (filename, overrides) => harnessFor(filename, { './routing-command.ts': routingCommand, ...overrides });
 
@@ -36,7 +36,7 @@ function makeLoader(overrides = {}) {
       if (name === '@phosphor-icons/react') return new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
       return name.startsWith('.') ? load(resolve(filename, name)) : original(name);
     };
-    mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, filename);
+    mod._compile(transpiled(filename), filename);
     return mod.exports;
   }
   return relative => load(path.join(src, relative));
