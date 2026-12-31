@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
-import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
+import { ChatCircleDots, SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
+import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
 import { ProjectExplorer } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
@@ -35,15 +35,29 @@ import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { loadViewsAhead, readyView } from './shared/ready-view';
 import { SettingsDialog } from './features/settings/SettingsDialog';
+import { useNativeValue } from './features/native-session/native-store.ts';
+import { followShown, openRequests, questionsShown, showQuestions } from './features/owner-questions/question-list.ts';
 import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
 import type { EditorGuard } from './features/files/FilePreview';
 const FilePreview = readyView(() => import('./features/files/FilePreview'), module => module.FilePreview, { place: 'page', close: view => view.onClose() });
 const FilePopup = readyView(() => import('./features/files/FilePopup'), module => module.FilePopup, { place: 'overlay', close: () => closePopup() });
 const GitDiffView = readyView(() => import('./features/git/GitDiffView'), module => module.GitDiffView, { place: 'page', close: view => view.onClose() });
+const QuestionsPanel = readyView(() => import('./features/owner-questions/QuestionsPanel'), module => module.QuestionsPanel,
+  { place: 'overlay', close: () => showQuestions(false) });
 // The views' code loads ahead in idle moments this long after the window shows its projects, which has its own work to do first.
 const VIEWS_DELAY = 1000;
 // Mounted all the time for the screen reader; the same element while no switch is announced.
 const NO_SWITCH = <ProjectSwitchHud target={null} />;
+
+const NO_QUESTIONS: readonly OwnerQuestion[] = [];
+// The title bar's way to the list of questions, with how many wait: it alone hears of a session's requests, so they draw nothing else of the window.
+export function QuestionsButton({ questions }: { questions: readonly OwnerQuestion[] }) {
+  const shown = useSyncExternalStore(followShown, questionsShown, questionsShown);
+  const count = useNativeValue(all => openRequests(all).length) + questions.filter(question => !question.written).length;
+  return <button type="button" className="questions-toggle" aria-expanded={shown} aria-controls="owner-questions" onClick={() => showQuestions(!shown)}
+    aria-label={count ? t('问题，{count} 个等你回答', { count }) : undefined}>
+    <ChatCircleDots size={16} />{t('问题')}{count > 0 && <span className="questions-count">{count}</span>}</button>;
+}
 
 const api = window.agentrix;
 type NextFrame = (run: () => void) => void;
@@ -175,6 +189,11 @@ export function App() {
     showPopup({ kind: result.kind === 'file' ? 'file' : 'folder', projectId: id, path: result.path });
   }, [perform]);
   const popup = usePopup();
+  // The list of questions, from its first opening on: closed it keeps the words in its fields and the projects it last showed, and is not drawn for new ones.
+  const questions = workspace?.ownerQuestions ?? NO_QUESTIONS, listShown = useSyncExternalStore(followShown, questionsShown, questionsShown);
+  const listed = useRef<Workspace['projects'] | null>(null);
+  if (listShown && workspace) listed.current = workspace.projects;
+  const listProjects = listed.current;
   const revealProject = useCallback(async (id: string) => {
     await showProjectLocation(id, await perform(api.revealProject(id)));
   }, [perform, showProjectLocation]);
@@ -377,11 +396,12 @@ export function App() {
       {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) or the app menu and shows while in use. Settings and adding a project are in
           the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
       {searchShown && <div className="search-input"><MagnifyingGlass size={16} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={16} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
+      <QuestionsButton questions={questions} />
       {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
     </div>
     <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={16} /></IconButton></div>
   </div>,
-  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, paneToggle, activityPane,
+  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, questions, paneToggle, activityPane,
     openSearch, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
   const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
     {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running}
@@ -407,6 +427,8 @@ export function App() {
   const loadNotice = useMemo(() => <SystemLoadNotice />, [language]);
   // No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded.
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
+  const questionsPanel = useMemo(() => listProjects
+    && <QuestionsPanel questions={questions} projects={listProjects} language={language ?? 'en'} onOpenProject={focusProject} />, [questions, listProjects, focusProject, language]);
   const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
     [addOpen, reportError, language, shortcuts]);
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Kapelo 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
@@ -471,6 +493,7 @@ export function App() {
           </>}
         </div>
       </main>
+      {questionsPanel}
     </div>
     {loadNotice}
     {filePopup}

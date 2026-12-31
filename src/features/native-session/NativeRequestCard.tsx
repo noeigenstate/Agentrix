@@ -195,9 +195,9 @@ function QuestionForm({ request, drafts, onDraft, busy, onAnswer }: FormProps) {
 }
 
 // A page the owner is asked to visit: its whole address, a button that opens it and, once it was opened, the confirmation apart from it. An address that is no
-// web page is plain text and can only be refused. The project whose link it is comes from the card's place in the page.
-type LinkProps = { url: string; opened: boolean; busy: boolean; onOpen(projectId: string, address: string): void; onAnswer(answer: NativeAnswer): void };
-function LinkForm({ url, opened, busy, onOpen, onAnswer }: LinkProps) {
+// web page is plain text and can only be refused. The project whose link it is comes from the card's place in the page, or by name where the card stands in none.
+type LinkProps = { url: string; projectId?: string; opened: boolean; busy: boolean; onOpen(projectId: string, address: string): void; onAnswer(answer: NativeAnswer): void };
+function LinkForm({ url, projectId, opened, busy, onOpen, onAnswer }: LinkProps) {
   const address = webAddress(url);
   return <>
     <p className="reading-choice-context native-link">{address ?? url}</p>
@@ -205,7 +205,7 @@ function LinkForm({ url, opened, busy, onOpen, onAnswer }: LinkProps) {
     <div className="reading-question-actions">
       {address && <>
         <button type="button" className={`button${opened ? '' : ' primary'}`} disabled={busy}
-          onClick={event => onOpen(event.currentTarget.closest<HTMLElement>('[data-project-id]')?.dataset.projectId ?? '', address)}>{t('打开网页')}</button>
+          onClick={event => onOpen(projectId ?? event.currentTarget.closest<HTMLElement>('[data-project-id]')?.dataset.projectId ?? '', address)}>{t('打开网页')}</button>
         <button type="button" className={`button${opened ? ' primary' : ''}`} disabled={busy || !opened} onClick={() => onAnswer({ decision: 'allow' })}>{t('我已完成')}</button>
       </>}
       <button type="button" className="button" disabled={busy} onClick={() => onAnswer({ decision: 'deny' })}>{t('拒绝')}</button>
@@ -215,8 +215,10 @@ function LinkForm({ url, opened, busy, onOpen, onAnswer }: LinkProps) {
 
 const refused = (failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) });
 
-// who and mark: the speaker that asks, as the conversation names it (the lead's role and the model's mark).
-export function NativeRequestCard({ request, terminalId, sessionId, who, mark }: { request: NativeRequest; terminalId: string; sessionId: string; who?: string; mark?: ReactNode }) {
+// who and mark: the speaker that asks, as the conversation names it (the lead's role and the model's mark). projectId: whose request it is, for a card outside
+// its project's place in the page (the list of questions).
+type CardProps = { request: NativeRequest; terminalId: string; sessionId: string; projectId?: string; who?: string; mark?: ReactNode };
+export function NativeRequestCard({ request, terminalId, sessionId, projectId, who, mark }: CardProps) {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [drafts, setDrafts] = useState<Drafts>({}), [opened, setOpened] = useState(false);
   const [source, setSource] = useState(() => request.kind === 'plan' && leavesOut(request.preview));
   // A sent answer keeps the card shut until the main process resolves the request; a refused one opens it again with the reason.
@@ -243,7 +245,7 @@ export function NativeRequestCard({ request, terminalId, sessionId, who, mark }:
       {plan && preview && <button type="button" className="text-button" aria-pressed={source} onClick={() => setSource(!source)}>{t('源码')}</button>}</div>
     {request.asker && <p className="reading-choice-hint native-asker">{t('由助手 {name} 提出', { name: request.asker })}</p>}
     {(facts.length > 0 || preview) && <Told facts={facts} preview={preview} plan={plan} source={source} label={plan ? t('计划') : title} />}
-    {linked ? <LinkForm url={request.link!} opened={opened} busy={busy} onOpen={(projectId, address) => void open(projectId, address)} onAnswer={value => void answer(value)} />
+    {linked ? <LinkForm url={request.link!} projectId={projectId} opened={opened} busy={busy} onOpen={(from, address) => void open(from, address)} onAnswer={value => void answer(value)} />
       : asking ? <QuestionForm request={request} drafts={drafts} onDraft={(key, draft) => setDrafts(current => ({ ...current, [key]: draft }))} busy={busy} onAnswer={value => void answer(value)} />
       : <div className="reading-question-actions">
         <button type="button" className="button primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{plan ? t('开始执行') : t('允许本次')}</button>

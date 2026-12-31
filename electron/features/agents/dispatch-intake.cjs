@@ -604,10 +604,15 @@ function createDispatchIntake(deps) {
       catch (error) { deps.report?.(error); }
     }
     if (!refused && event.mentionsOwner === true) {
-      ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
+      const decisions = ownerDecisionsOf(deps.sessions), asked = {
         key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
         speaker: { kind: 'agent', role: 'role', seatId: updated?.seat ?? null, seatName: updated?.seatName ?? null,
           agent: updated?.sourceAgent ?? null, model: updated?.model ?? null, runId: event.id },
+      };
+      decisions?.observe(project, s.terminalId, asked);
+      // The room lists the questions of the whole handback. Where it did not take it, the excerpt is what there is.
+      if (decisions) void Promise.resolve(observed).then(() => {
+        if (current(deps.sessions.get(s.terminalId) ?? s)) decisions.questions.hear(s.terminalId, { ...asked, text: asked.excerpt });
       });
     }
     return true;

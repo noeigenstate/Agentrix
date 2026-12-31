@@ -2593,7 +2593,7 @@ function createRouter({
     Promise.resolve().then(() => canFlushRecord(id, record) && settledPhase(id) && settleLeadSwitch?.(id)).catch(roomError);
   }
   // `ownerMessage`: HELD for one written before the draft of the switch it waited for, which then stays.
-  function acceptLeadInput(record, ownerMessage, clearInterrupted = true) {
+  function acceptLeadInput(record, ownerMessage, clientMessageId, clearInterrupted = true) {
     const { terminalId: id, runtimeSessionId } = record.spec;
     if (record.switchStop || record.releasing || sessions.get(id) !== record) return;
     const waiting = switches.awaitingLeadInput(id, runtimeSessionId);
@@ -2609,7 +2609,7 @@ function createRouter({
     else if (resumed) flushHeld(record);
     if (ownerMessage) {
       if (ownerMessage !== HELD) record.handoff = null;
-      onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId });
+      onOwnerReply?.(id, { projectId: record.spec.projectId, runtimeSessionId, clientMessageId });
     }
   }
   // The event as it is passed on, a rejected receipt always with its reason; null for one that says nothing new.
@@ -2625,7 +2625,7 @@ function createRouter({
     if (!replay) {
       messages?.end(record.spec.terminalId, clientMessageId, status, { reason }, record);
       settleNotice(record, clientMessageId, status);
-      if ((status === 'delivered' || status === 'consumed') && record.leadInputs?.has(clientMessageId)) acceptLeadInput(record, record.leadInputs.get(clientMessageId));
+      if ((status === 'delivered' || status === 'consumed') && record.leadInputs?.has(clientMessageId)) acceptLeadInput(record, record.leadInputs.get(clientMessageId), clientMessageId);
     }
     return status !== 'rejected' || reason ? event : { ...event, payload: answered(record, clientMessageId) };
   }
@@ -2637,7 +2637,7 @@ function createRouter({
       recordInputStatus(record, clientMessageId, status, receipt.reason);
       if (previous) record.stream.publish('input.receipt', answered(record, clientMessageId));
     }
-    if (acceptedInput(status) && (!waiting || record.leadInputs.has(clientMessageId))) acceptLeadInput(record, ownerMessage);
+    if (acceptedInput(status) && (!waiting || record.leadInputs.has(clientMessageId))) acceptLeadInput(record, ownerMessage, clientMessageId);
     const reply = inputStatus(atSend, receipt.status);
     if (reply !== 'rejected') return reply === receipt.status ? receipt : { ...receipt, status: reply };
     return { ...receipt, status: reply, reason: receipt.reason || record.refusals?.get(clientMessageId) || 'input_rejected' };
@@ -3380,7 +3380,7 @@ function createRouter({
       ordered?.release();
       const result = await running;
       current(id, runtimeSessionId);
-      if (trackShellInput) acceptLeadInput(record, false, false);
+      if (trackShellInput) acceptLeadInput(record, false, null, false);
       return result;
     } finally {
       record.activeSends--;

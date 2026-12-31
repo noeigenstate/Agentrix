@@ -1,9 +1,7 @@
-const fs = require('node:fs');
-const { writeFileAtomic } = require('../atomic-write.cjs');
-const { retryFileOperation } = require('../file-retry.cjs');
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
+const { createOwnerQuestionList, keepRecord, recordSeen, speakerOf } = require('./owner-question-list.cjs');
 
-const MAX_SEEN = 512, EXCERPT_LENGTH = 240, SPEAKER_FIELDS = ['kind', 'role', 'seatId', 'seatName', 'agent', 'model', 'runId'];
+const EXCERPT_LENGTH = 240;
 const trackers = new WeakMap();
 
 function notifyOwnerWaiting(host) {
@@ -18,45 +16,14 @@ function notifyOwnerWaiting(host) {
   return true;
 }
 
-function recordSeen(seen, terminalId, key) {
-  let keys = seen.get(terminalId);
-  if (!keys) seen.set(terminalId, keys = new Set());
-  if (keys.has(key)) return false;
-  keys.add(key);
-  if (keys.size > MAX_SEEN) keys.delete(keys.values().next().value);
-  return true;
-}
-
 // A question as the record has it, with nothing it does not know; null for what is none.
 function recorded(question) {
   const { id, at, excerpt, speaker } = question ?? {};
   if (typeof id !== 'string' || !id || !Number.isFinite(at) || typeof excerpt !== 'string') return null;
-  const said = SPEAKER_FIELDS.filter(field => typeof speaker?.[field] === 'string').map(field => [field, speaker[field]]);
-  return { id, at, excerpt: excerpt.slice(0, EXCERPT_LENGTH), ...(speaker && { speaker: Object.fromEntries(said) }) };
+  return { id, at, excerpt: excerpt.slice(0, EXCERPT_LENGTH), ...(speaker && { speaker: speakerOf(speaker) }) };
 }
 
-// The rows [terminalId, questions] of the record; null while the disk does not give it. What is damaged in it is left out alone.
-function readQuestions(file, report) {
-  let text;
-  try { text = retryFileOperation(() => fs.readFileSync(file, 'utf8'), { read: true }); }
-  catch (error) {
-    if (error.code === 'ENOENT') return [];
-    report(error);
-    return null;
-  }
-  try {
-    const rows = JSON.parse(text);
-    if (!Array.isArray(rows)) throw new Error('The record is no list.');
-    return rows.filter(row => Array.isArray(row) && Array.isArray(row[1])).map(([id, questions]) => [id, questions.map(recorded).filter(Boolean)]);
-  } catch (error) {
-    report(error);
-    return [];
-  }
-}
-
-const retryLater = (run, delay) => { setTimeout(run, delay).unref(); };
-
-function createOwnerDecisions(initialHost = null) {
+function createOwnerDecisions(initialHost = null, now = () => Date.now()) {
   // One open question of the lead and one of its roles per pane, the newest last: that one is shown.
   // standing: questions with an answer of their own (the team's), which stay until whoever keeps them leaves them out.
   // earlier: those an earlier run of the app left open. They are shown, and no update waits for them.
@@ -67,9 +34,9 @@ function createOwnerDecisions(initialHost = null) {
     const said = pending.get(id)?.findLast(item => !unshown.has(item)), held = standing.get(id)?.at(-1);
     return held && !(said?.at >= held.at) ? held : said ?? null;
   };
-  let notifyHost = null, broadcastHost = null, load = () => {}, save = () => {};
+  let notifyHost = null, broadcastHost = null, record = null;
   // While the record cannot be read: what settled each pane's questions, as tests an item must pass to stay.
-  let settled = null;
+  const settled = new Map();
   function bindHost(host) {
     if (!host) return;
     // Hosts read the window through a getter that is still empty when they bind, before the window opens.
@@ -78,43 +45,26 @@ function createOwnerDecisions(initialHost = null) {
   }
   bindHost(initialHost);
   const publish = () => { (broadcastHost?.broadcast ?? broadcastHost?.scheduleState)?.(); };
+  // Each question by itself, for the list of all projects. The marks here are of whole messages.
+  const questions = createOwnerQuestionList(publish, now);
 
   // One pane's questions of the record, but for those settled since the start and those a newer one of the same side replaced.
-  function putBack(id, questions) {
-    const now = pending.get(id) ?? [], stays = settled?.get(id) ?? [];
-    const back = questions.filter(item => stays.every(stay => stay(item)) && !now.some(newer => ofRole(newer) === ofRole(item)));
+  function putBack(id, asked) {
+    const open = pending.get(id) ?? [], stays = settled.get(id) ?? [];
+    const back = asked.filter(item => stays.every(stay => stay(item)) && !open.some(newer => ofRole(newer) === ofRole(item)));
     for (const question of back) { earlier.add(question); recordSeen(seen, id, question.id); }
-    if (back.length) pending.set(id, [...back, ...now]);
+    if (back.length) pending.set(id, [...back, ...open]);
   }
 
   // Puts back what the last run of the app left open, without a flash or a sound, and keeps the open questions in the file from here on.
-  // has: whether the workspace has the pane. closing: whether the app is quitting: the panes it closes then answer nothing.
-  // A record that cannot be read yet is never written over: it is tried again, before each change too.
-  function keepIn({ file, has, closing, report, later = retryLater }) {
-    let written = null, delay = 1000, told = false;
-    const tell = error => { if (!told) report(error); told = true; };
-    load = () => {
-      const rows = readQuestions(file, tell);
-      if (!rows) { settled ??= new Map(); return; }
-      load = () => {};
-      for (const [id, questions] of rows) if (has(id)) putBack(id, questions);
-      settled = null;
-    };
-    const again = () => {
-      if (closing()) return;
-      load();
-      if (settled) { later(again, delay = Math.min(delay * 2, 60_000)); return; }
-      save();
-      publish();
-    };
-    load();
-    if (settled) later(again, delay);
-    save = () => {
-      if (closing() || settled) return;
-      const text = JSON.stringify([...pending].map(([id, questions]) => [id, questions.map(recorded)]));
-      if (text === written) return;
-      try { writeFileAtomic(file, text, undefined, { flush: true }); written = text; } catch (error) { report(error); }
-    };
+  // has: whether the workspace has the pane. listFile: the list's own record, which a version without the list leaves as it is.
+  function keepIn({ file, listFile, has, ...options }) {
+    record = keepRecord({ ...options, file, publish, rows: () => [...pending].map(([id, asked]) => [id, asked.map(recorded)]),
+      take(rows) {
+        for (const [id, asked] of rows) if (has(id)) putBack(id, asked.map(recorded).filter(Boolean));
+        settled.clear();
+      } });
+    if (listFile) questions.keepIn({ ...options, file: listFile, has });
   }
 
   function observe(project, terminalId, { key, at, text, excerpt, speaker } = {}) {
@@ -129,11 +79,11 @@ function createOwnerDecisions(initialHost = null) {
     } else if (typeof excerpt === 'string') {
       body = excerpt.trim().slice(0, 240);
     } else return false;
-    load();
+    record?.load();
     if (!recordSeen(seen, terminalId, key)) return false;
-    const decision = { id: key, at: Number.isFinite(at) ? at : Date.now(), excerpt: body, ...(speaker && { speaker }) };
+    const decision = { id: key, at: Number.isFinite(at) ? at : now(), excerpt: body, ...(speaker && { speaker }) };
     pending.set(terminalId, [...(pending.get(terminalId) ?? []).filter(item => ofRole(item) !== ofRole(decision)), decision]);
-    save();
+    record?.save();
     publish();
     if (project && notifyHost) notifyOwnerWaiting(notifyHost);
     return true;
@@ -150,21 +100,53 @@ function createOwnerDecisions(initialHost = null) {
 
   // forget: the pane or its conversation is over, with all that waited there.
   // leadOnly, rolesOnly: only that side's question is settled; the other side's stays, or shows again.
-  function clear(terminalId, { at, forget = false, leadOnly = false, rolesOnly = false } = {}) {
+  // listed: what becomes of the same questions in the list: 'write' where the owner wrote, 'drop' where the conversation is over, 'keep' where neither is so.
+  function clear(terminalId, { at, forget = false, leadOnly = false, rolesOnly = false, questions: listed = forget ? 'drop' : 'write' } = {}) {
     if (typeof terminalId !== 'string' || !terminalId) return false;
-    load();
     const stays = item => at != null && at < item.at || (ofRole(item) ? leadOnly : rolesOnly);
-    settled?.set(terminalId, [...(settled.get(terminalId) ?? []), stays]);
+    if (listed === 'write') questions.write(terminalId, stays); else if (listed === 'drop') questions.drop(terminalId);
+    const cleared = clearMarks(terminalId, stays);
+    if (forget) { seen.delete(terminalId); questions.forget(terminalId); stand(terminalId, []); }
+    return cleared;
+  }
+
+  function clearMarks(terminalId, stays) {
+    record?.load();
+    if (record?.unread) settled.set(terminalId, [...(settled.get(terminalId) ?? []), stays]);
     const open = pending.get(terminalId) ?? [], kept = open.filter(stays);
     const cleared = kept.length < open.length;
     if (cleared) {
       if (kept.length) pending.set(terminalId, kept);
       else pending.delete(terminalId);
-      save();
+      record?.save();
       publish();
     }
-    if (forget) { seen.delete(terminalId); stand(terminalId, []); }
     return cleared;
+  }
+
+  // One question of the list needs no answer any more. The mark of its message goes on to what still waits there on the same side, or goes.
+  function settleQuestion(id) {
+    const removed = questions.remove(id);
+    if (!removed) return;
+    const { terminalId, messageId, lastCall } = removed, mark = pending.get(terminalId)?.find(item => item.id === messageId);
+    const next = mark && questions.openCall(terminalId, ofRole(mark));
+    if (next) moveMark(terminalId, mark, next); else if (lastCall) clearMarks(terminalId, item => item.id !== messageId);
+  }
+  function moveMark(terminalId, mark, { messageId, at, text, speaker, fresh }) {
+    const moved = { id: messageId, at, excerpt: text.replace(/\s+/g, ' ').slice(0, EXCERPT_LENGTH), ...(speaker && { speaker }) };
+    if (!fresh) earlier.add(moved);
+    if (unshown.has(mark)) unshown.add(moved);
+    pending.set(terminalId, pending.get(terminalId).map(item => item === mark ? moved : item));
+    record?.save();
+    publish();
+  }
+  // An agent has this message of the owner's: true where it answers a question of the list, which settles that one alone.
+  function answered(messageId) {
+    const answer = questions.answerOf(messageId);
+    if (!answer) return false;
+    answer.done = true;
+    settleQuestion(answer.id);
+    return true;
   }
 
   // The pane's session ended, which answers nothing. A question of an earlier run stays shown: its conversation may just not have opened.
@@ -195,7 +177,7 @@ function createOwnerDecisions(initialHost = null) {
       .some(id => standing.has(id) || !!pending.get(id)?.some(item => !earlier.has(item) && !unshown.has(item)));
   }
 
-  return { bindHost, keepIn, observe, stand, clear, endSession, clearProject, get: shown, forProject, hasForProject };
+  return { bindHost, questions, settleQuestion, answered, keepIn, observe, stand, clear, endSession, clearProject, get: shown, forProject, hasForProject };
 }
 
 function ownerDecisionsOf(sessions) {

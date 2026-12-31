@@ -3,11 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "先看清命令再允许", text: "总览的小卡片里，要你批准的命令会显示在按钮上方；没显示完时会注明“下面还有”。", highlight: true },
-  { title: "成员停下就显示停下", text: "停止成员后，卡片马上显示已停止，数量也只算正在做的任务。" },
-  { title: "点成员看上次汇报", text: "成员做完后，点它的卡片就能看到最近一次任务的汇报。" },
-  { title: "失败原因说得更清楚", text: "成员没启动或中途退出时，会用日常的话说明；总指挥也会知道原因。" },
-  { title: "没测完不算通过", text: "测试还在运行时，成员窗口不再提前显示全部通过。" },
-  { title: "菜单里能搜索项目", text: "在总览打开左上角的应用菜单，就能搜索项目。" },
-  { title: "服务器项目更好用", text: "添加服务器项目时按钮不再被挤出窗口；断开后按钮写明重新连接。" },
+  { title: "问题逐条列出来", text: "点标题栏的“问题”，所有项目里等你回答的问题和要你批准的命令会逐条列出，可以直接在那里回答。", highlight: true },
+  { title: "答完一条少一条", text: "回答后只有这一条离开列表，其余的留着；重开软件也还在。" },
+  { title: "一键回到原话", text: "每条问题都能跳回对话里提问的位置；不想回答的，点“不用回答”。" },
 ];

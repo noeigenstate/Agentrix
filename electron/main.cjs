@@ -574,6 +574,7 @@ app.whenReady()
     startupRestores = createStartupRestores(store);
     // While the project list cannot be read, no pane is known, so the record is neither read nor written.
     if (isWorkspaceLoaded(store)) ownerDecisionsOf(sessions).keepIn({ file: path.join(app.getPath('userData'), 'owner-questions.json'),
+      listFile: path.join(app.getPath('userData'), 'owner-question-list.json'),
       has: id => !!store.findTerminal(id), closing: () => quitting, report: error => console.error('Owner questions:', error) });
     if (abnormalExit.notice) store.warnings.push(abnormalExit.notice);
     void host.warmRoleNotices();

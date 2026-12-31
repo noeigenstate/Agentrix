@@ -381,6 +381,8 @@ function createPublicState(host) {
           action: terminals.find(item => item.action)?.action || null,
         };
       }),
+      // What waits for the owner's answer in all projects, the newest first.
+      ownerQuestions: decisions?.questions.of(store.projects) ?? [],
       settings: store.settings,
       // Why starts wait or the system is slow; null while there is room.
       systemLoad: host.processBudget?.load() ?? null,

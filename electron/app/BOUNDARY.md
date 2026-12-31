@@ -22,6 +22,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/app/window-host.cjs`
 - `electron/app/window-startup.cjs`
 - `electron/app/owner-decisions.cjs`
+- `electron/app/owner-question-list.cjs`
 - `electron/app/typed-drafts.cjs`
 - `electron/features/agents/usage-host.cjs`
 
@@ -41,7 +42,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `createRunFacts` (`electron/app/run-facts.cjs`) — combine recent authenticated facts with the bounded project record lookup and read known role sessions.
 
 - `createCodexServices` (`electron/features/agents/usage-host.cjs`) — Codex usage meters and account watchers; `createClaudeAccountService`, `createCliChecks` and `createModelProbes` from the same file give the Claude account, CLI checks and model probes
-- `ownerDecisionsOf` (`electron/app/owner-decisions.cjs`) — per-pane awaiting-decision state and waiting-owner notification helper; open questions outlast a restart (`owner-questions.json`) and are shown and counted, but only one asked in this run holds an update or a conversation that goes on after it
+- `ownerDecisionsOf` (`electron/app/owner-decisions.cjs`) — per-pane awaiting-decision state and waiting-owner notification helper; open questions outlast a restart (`owner-questions.json`) and are shown and counted, but only one asked in this run holds an update or a conversation that goes on after it. Its `questions` (`electron/app/owner-question-list.cjs`, kept in `owner-question-list.json`) lists each question by itself, also those a ??word?? marks, and `createOwnerAnswers` sends the owner's answer to who asked (`owner-questions:answer`, `owner-questions:settle`)
 
 ## May import
 - `electron/features/routing/store.cjs` (remote guide payload)

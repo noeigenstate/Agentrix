@@ -404,6 +404,13 @@ function liveEntries(room, stored, roomRecent) {
   }));
 }
 
+// What a member's entry says to the owner, whole, under the key its mark goes by (room-entries.cjs ownerMention); null for any other entry.
+function saidByMember({ at, speaker, blocks: [block] }, source) {
+  if (speaker.kind !== 'agent' || speaker.role !== 'role') return null;
+  if (block?.kind === 'handback') return { key: `role:handback:${block.runId}`, at, text: block.summary, speaker };
+  return block?.kind === 'text' && source?.kind === 'owner-reply' ? { key: source.decisionKey ?? `role:message:${source.id}`, at, text: block.text, speaker } : null;
+}
+
 function createRoomStorage(history, memory, send, { say, stageReply }, getObserver) {
   const recent = new Map(), recentByRoom = new Map(), roomsByTerminal = new Map();
   function rememberRecent(key, item) {
@@ -508,6 +515,8 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
       if (!await write(room, row, ...updates)) return false;
       if (original) rememberRecent(entryKey(room, original.id), { projectId: room.project.id, recordId: updates[0].id, entry: original });
       rememberRecent(key, { projectId: room.project.id, recordId: row.id, entry, replyDecisionKey: source?.decisionKey });
+      const said = saidByMember(entry, source);
+      if (said && currentConversation(history, room.project.id, room.terminalId, entry.segmentId)) getObserver()?.hear?.(room.terminalId, said);
       return { accepted: true, changed: true };
     },
     load, currentConversation: (room, segmentId) => currentConversation(history, room.project.id, room.terminalId, segmentId),
@@ -1055,7 +1064,7 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
       finally { if (!saved) release?.(); }
       if (!saved) return false;
       remember(room, entry);
-      getObserver()?.clear?.(room.terminalId, { withLead: entry.withLead === true });
+      getObserver()?.clear?.(room.terminalId, { withLead: entry.withLead === true }, entry.id);
       return true;
     },
     async completeTargets(room, entry, deliveries) {
@@ -1362,6 +1371,13 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     teamHolds: (projectId, terminalId, segmentId) => !!currentConversation(history, projectId, terminalId, segmentId),
     teamChange: (projectId, terminalId, { segmentId, ...change }) => feed.teamChange({ ...context(projectId, terminalId), segmentId }, change),
     claimNote: (projectId, terminalId) => combineNotes(claimModeNote?.(projectId, terminalId) ?? null, notes.claimNote(projectId, terminalId)),
+    // Where the owner's answer to a member goes: the run that asked while several copies of the member work, else the member; null for one that is gone.
+    async answerTarget(projectId, terminalId, { seatId, runId }) {
+      const room = context(projectId, terminalId), seat = seatId && seatOf(seatId, room.roles.map(role => role.id));
+      if (!room.conductor || !seat || seatRefusal(room, seat)) return null;
+      const { running = [] } = (await api.members(projectId, terminalId)).find(member => member.seat === seat) ?? {};
+      return running.length > 1 && running.some(run => run.runId === runId) ? { runId } : { seat };
+    },
     isOwnerRun: (id, session) => !!ownerRun(id, session),
     isPassThrough: (id, session) => !ownerRun(id, session) && !!passThroughBinding(session, id),
     setOwnerDecisionObserver(next) { decisionObserver = next; },

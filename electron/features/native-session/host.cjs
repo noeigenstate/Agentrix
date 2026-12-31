@@ -1962,7 +1962,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.
       if (!validateOnly && spec && deps.startupErrors?.delete(id)) deps.broadcast?.();
       // The owner starts a new conversation there: what the one before it asked is over. A pane at work refuses the start and keeps its own.
-      if (!validateOnly && spec && !resume && !deps.sessions.has(id)) ownerDecisionsOf(deps.sessions)?.clear(id);
+      if (!validateOnly && spec && !resume && !deps.sessions.has(id)) ownerDecisionsOf(deps.sessions)?.clear(id, { questions: 'drop' });
       return spec;
     },
     conversationChanged(id, { thread }) {
@@ -1984,7 +1984,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
     rooms: deps.rooms, roomError: deps.report, claimRoomNote, bindRouting,
     observeSubagents: (spec, nativePolicy) => nativePolicy.observeSubagents?.(spec, nativeSubagent.bind(null, deps)),
-    onOwnerReply: (id, info) => ownerDecisionsOf(deps.sessions)?.clear(id, { forget: info?.forget === true }),
+    // An answer from the list of questions settles its own; any other message of the owner is a word on all that waits there.
+    onOwnerReply(id, info) {
+      const decisions = ownerDecisionsOf(deps.sessions);
+      if (!decisions?.answered(info?.clientMessageId)) decisions?.clear(id, { forget: info?.forget === true });
+    },
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
     // A lead's notice journal is keyed by its provider session; typed notice batches read as Agentrix's own words.
     roomNoticeSender: deps.roleNoticeSender
@@ -2173,14 +2177,14 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
           return;
         }
         if (event.type === 'item.upsert' && ['agent-message', 'plan'].includes(event.payload?.kind)
-          && event.payload.status === 'completed' && event.payload.content?.mentionsOwner === true) {
-          const project = deps.store?.findTerminal?.(id)?.project;
-          const session = deps.sessions.get(id);
-          decisions.observe(project, id, {
+          && event.payload.status === 'completed' && event.payload.content && event.payload.content.discarded !== true) {
+          const session = deps.sessions.get(id), said = {
             key: `native:${event.runtimeSessionId}:${event.itemId}`, at: event.occurredAtMs ?? event.receivedAtMs,
             text: event.payload.content.text,
             speaker: { kind: 'agent', role: 'lead', agent: event.provider, model: session?.nativeObservedModel ?? session?.agentSettings?.model ?? null },
-          });
+          };
+          decisions.questions.hear(id, said);
+          if (event.payload.content.mentionsOwner === true) decisions.observe(deps.store?.findTerminal?.(id)?.project, id, said);
         }
       };
       const previous = deps.sessions.get(id);
@@ -2195,7 +2199,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       try {
         // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
         if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId) {
-          if (switching && event.payload.fromAgent && event.payload.phase !== 'stable') ownerDecisionsOf(deps.sessions)?.clear(id, { leadOnly: true });
+          if (switching && event.payload.fromAgent && event.payload.phase !== 'stable') ownerDecisionsOf(deps.sessions)?.clear(id, { leadOnly: true, questions: 'keep' });
           if (event.providerSessionId) {
             lowered.bind(id, event.runtimeSessionId, event.providerSessionId);
             bindSessionThread(current, id, event.providerSessionId, event.type === 'item.delta');

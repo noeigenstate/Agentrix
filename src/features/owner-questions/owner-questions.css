@@ -1,0 +1,44 @@
+/* The list of questions that wait for the owner: a panel at the right, over the page and under its dialogs (from 60 up). Its cards part by space. */
+.owner-questions { position: absolute; z-index: 55; inset: 0 0 0 auto; display: flex; flex-direction: column; width: min(420px, 100%); border-left: 1px solid var(--hairline);
+  background: var(--bg-sidebar); box-shadow: var(--shadow-dialog); outline: 0; animation: owner-questions-in var(--motion-enter) var(--ease-out); }
+.owner-questions[hidden] { display: none; }
+@keyframes owner-questions-in { from { opacity: 0; transform: translate3d(16px, 0, 0); } }
+@media (max-width: 700px) { .owner-questions { width: 100%; border-left: 0; } }
+.owner-questions-head { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-3) var(--space-6); }
+.owner-questions-head h2 { margin: 0; font-size: var(--fs-verdict); font-weight: var(--fw-strong); line-height: 24px; }
+.owner-questions-head > span { color: var(--text-2); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.owner-questions-head .icon-button { margin-left: auto; }
+.owner-questions-list { display: flex; flex: 1; flex-direction: column; gap: var(--space-6); min-height: 0; padding: var(--space-1) var(--space-6) var(--space-8); overflow-y: auto;
+  overscroll-behavior: contain; }
+.owner-questions-empty { margin: auto; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; text-align: center; }
+.owner-questions-written { margin: var(--space-2) 0 calc(-1 * var(--space-2)); color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
+
+.owner-question { flex: none; min-width: 0; padding: var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--bg-card); scroll-margin: var(--space-4);
+  transition: opacity var(--motion-enter) var(--ease-out); }
+.owner-question:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.owner-question.is-leaving { opacity: 0; }
+.owner-question-head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
+.owner-question-head > div { min-width: 0; }
+.owner-question-mark { display: grid; flex: none; place-items: center; width: var(--avatar); height: var(--avatar); border-radius: 50%; background: var(--bg-hover); color: var(--text-1); }
+.owner-question-mark.is-claude { color: var(--agent-claude); }
+.owner-question-head h3 { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-strong); line-height: 20px; overflow-wrap: anywhere; }
+.owner-question-head small { margin-left: var(--space-2); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); }
+.owner-question-head p { display: flex; flex-wrap: wrap; column-gap: var(--space-2); margin: 0; color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; overflow-wrap: anywhere; }
+.owner-question-head time { font-variant-numeric: tabular-nums; }
+.owner-question-answer .owner-question-text { font-size: var(--fs-body); }
+.owner-question-answer > textarea { display: block; width: 100%; min-height: 40px; max-height: 240px; margin-top: var(--space-4); padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-control); outline: 0; field-sizing: content; resize: none; overscroll-behavior: contain; background: var(--bg-input); color: var(--text-1);
+  font: var(--fw-regular) var(--fs-body)/22px var(--font-ui); }
+.owner-question-answer > textarea::placeholder { color: var(--text-3); }
+.owner-question-answer > textarea:focus-visible { outline: 2px solid transparent; border-color: transparent; box-shadow: var(--focus-soft); }
+.owner-question-answer > textarea:read-only { color: var(--text-2); }
+.owner-question-answer > .form-error { margin: var(--space-2) 0 0; }
+.owner-question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-3); }
+.owner-question-actions .button { margin-right: var(--space-1); }
+.owner-question-actions .text-button { min-height: var(--h-control); padding: 0 var(--space-2); border-radius: var(--radius-control); }
+.owner-question-actions .text-button:first-child { margin-left: calc(-1 * var(--space-2)); }
+.owner-question-actions .text-button:hover:not(:disabled) { background: var(--bg-hover); }
+.owner-question.is-written { background: none; }
+.owner-question.is-written .owner-question-text, .owner-question.is-written h3 { color: var(--text-2); }
+/* A session's request stands in the card without an edge of its own, whole. */
+.owner-question .native-request { max-height: none; padding: 0; border: 0; background: none; box-shadow: none; overflow: visible; }

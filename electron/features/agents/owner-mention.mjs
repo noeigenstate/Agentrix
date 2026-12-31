@@ -13,6 +13,18 @@ function isFenceClose(match, fence) {
   return match[1][0] === fence[0] && match[1].length >= fence.length && !match[2].trim();
 }
 
+// Says of each line in turn whether it is fenced code, the fences themselves included.
+function createFenceReader() {
+  let fence = null;
+  return line => {
+    const match = FENCE.exec(line);
+    if (!match) return !!fence;
+    if (!fence) { if (isFenceOpen(match)) fence = match[1]; }
+    else if (isFenceClose(match, fence)) fence = null;
+    return true;
+  };
+}
+
 function paragraphExcerpt(lines, start) {
   const parts = [];
   let length = 0;
@@ -31,17 +43,10 @@ function paragraphExcerpt(lines, start) {
 
 function detectOwnerMention(text) {
   if (typeof text !== 'string' || !text.includes('@')) return null;
-  const lines = text.split(/\r?\n/);
-  let fence = null;
+  const lines = text.split(/\r?\n/), inFence = createFenceReader();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fenceMatch = FENCE.exec(line);
-    if (fenceMatch) {
-      if (!fence) { if (isFenceOpen(fenceMatch)) fence = fenceMatch[1]; }
-      else if (isFenceClose(fenceMatch, fence)) fence = null;
-      continue;
-    }
-    if (fence || /^(?: {4}|\t)/.test(line) || /^ {0,3}>/.test(line)) continue;
+    if (inFence(line) || /^(?: {4}|\t)/.test(line) || /^ {0,3}>/.test(line)) continue;
     const match = OWNER_LINE.exec(line);
     if (match) return { matched: true, token: match[1], excerpt: paragraphExcerpt(lines, i) };
   }
@@ -69,4 +74,4 @@ function annotateRoomEntry(entry) {
   return Array.isArray(entry.blocks) && entry.blocks.some(roomBlockMentionsOwner) ? { ...entry, mentionsOwner: true } : entry;
 }
 
-export { OWNER_MENTIONS, detectOwnerMention, hasOwnerMention, annotateConversationEntry, annotateRoomEntry };
+export { OWNER_MENTIONS, OWNER_LINE, createFenceReader, detectOwnerMention, hasOwnerMention, annotateConversationEntry, annotateRoomEntry };

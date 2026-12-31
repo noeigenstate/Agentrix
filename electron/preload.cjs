@@ -215,6 +215,10 @@ contextBridge.exposeInMainWorld('agentrix', {
     entries: (projectId, terminalId) => ipcRenderer.invoke('room:entries', projectId, terminalId),
     onEntries: callback => listen('room:entries', callback),
   },
+  ownerQuestions: {
+    answer: (id, text) => ipcRenderer.invoke('owner-questions:answer', id, text),
+    settle: id => ipcRenderer.invoke('owner-questions:settle', id),
+  },
   // The owner is about to write in this pane: main wakes its session if it is parked, else does nothing.
   native: { warm: terminalId => ipcRenderer.send('native:warm', terminalId) },
   nativeSession: {

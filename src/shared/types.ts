@@ -33,6 +33,10 @@ export type Project = {
 // sets it only for a live message, never for history, and clears it once the owner replies. It is no input prompt: the message box stays open.
 export type OwnerDecision = { id: string; at: number; excerpt: string;
   speaker?: { kind: 'agent'; role: string; seatId?: string | null; seatName?: string | null; agent?: string | null; model?: string | null; runId?: string | null } };
+// One question that waits for the owner, for the list of all projects (electron/app/owner-question-list.cjs): a paragraph of an agent's message that calls the
+// owner or holds a ??word??, with the list under it, as Markdown without the @ word. messageId: as OwnerDecision.id. written: the owner has written in that
+// conversation since; it stays a day and does not count.
+export type OwnerQuestion = { id: string; projectId: string; terminalId: string; at: number; text: string; messageId: string; speaker?: OwnerDecision['speaker']; written: boolean };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };
 // The model, effort, fast mode and Ultracode an agent's records show (electron/features/agents/agent-settings.cjs); null: not shown yet.
@@ -189,7 +193,7 @@ export type RecentProject = { path: string; name: string; lastOpenedAt: number; 
 export type RecentSSH = { host: string; path: string; name: string; lastOpenedAt: number };
 export type SSHInfo = { hosts: string[]; configFile: string; configExists: boolean; sshPath: string; source: string };
 export type SSHAuthPrompt = { id: string; host: string; message: string; kind: 'secret' | 'confirm' };
-export type Workspace = { projects: Project[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
+export type Workspace = { projects: Project[]; ownerQuestions: OwnerQuestion[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
   rolePermissionsNotice?: RolePermissionsNotice | null;
   systemLoad: SystemLoad | null;
   // macOS: the native title-bar buttons 决策 / 工作台 are attached, so the page draws no copies of them.
@@ -741,6 +745,11 @@ type Bridge = {
   onState(callback: (state: Workspace) => void): () => void;
   // Whether anyone can see this window: false while it is hidden or minimized (seen.ts).
   onSeen(callback: (seen: boolean) => void): () => void;
+  // The owner's answer to a question of the list, sent to who asked it; once it is taken the question leaves. settle: it needs no answer.
+  ownerQuestions: {
+    answer(id: string, text: string): Promise<{ ok: true; value: null } | { ok: false; error: string }>;
+    settle(id: string): Promise<{ ok: true; value: null } | { ok: false; error: string }>;
+  };
   // The owner is about to write in this pane: main wakes its session if its process was released, else does nothing.
   native: { warm(terminalId: string): void };
   // only: hand the callback the packets of that terminal's session alone; without it, every terminal's.

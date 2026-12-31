@@ -102,6 +102,14 @@ function outgrows(node: HTMLElement, answer: HTMLElement) {
   return answer.getBoundingClientRect().height > view;
 }
 
+// How far above its end a jump leaves the view, the message in its middle (jumpToMessage); a conversation that fits its view goes nowhere.
+function leftBelow(node: HTMLElement, message: Element) {
+  const view = node.getBoundingClientRect(), at = message.getBoundingClientRect(), now = metrics(node);
+  // An opening card is drawn scaled, its scroll is not.
+  const up = (view.top + view.height / 2 - at.top - at.height / 2) / (view.height / node.offsetHeight);
+  return Math.min(now.scrollHeight - now.clientHeight, bottomDistance(now) + up);
+}
+
 // Puts the answer's first line at the view's top and keeps it there while what is above it changes its height (a picture, a drawing, the room's history),
 // until the returned function is called. atEnd: what is left under it fits the view.
 function standAt(node: HTMLElement, answer: HTMLElement, atEnd: () => void) {
@@ -268,7 +276,12 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       scroll.touchY = y ?? null;
     };
     const endTouch = () => { recent(); scroll.touchY = null; };
-    const onJump = () => userInput(true);
+    // The end is let go of before the glide has moved the view: a card still opening changes its size first, and pin would take the glide's place.
+    const onJump = (event: Event) => {
+      const message = event.target as Element | null;
+      userInput(true);
+      if (message && leftBelow(node, message) > 40) holdPosition();
+    };
     // In the frame that shows the window again, after what came meanwhile is drawn.
     const onSeen = () => { if (isSeen()) requestAnimationFrame(meet); else scroll.away = true; };
     // Our own pin ends in this event too, in every frame of a reply being written: it is at the end already, and reading that lays the page out.
@@ -313,7 +326,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       window.removeEventListener('pointercancel', endPointer);
       page?.removeEventListener?.('visibilitychange', onSeen);
     };
-  }, [container, content, conversation, leave, meet, pin, update]);
+  }, [container, content, conversation, holdPosition, leave, meet, pin, update]);
 
   // What grows after the first layout is pinned by the ResizeObserver before paint; only the first layout of a conversation's entries pins here,
   // before it is revealed, so a change to the list never forces a layout of its own.

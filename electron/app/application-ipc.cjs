@@ -1,4 +1,5 @@
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { createOwnerAnswers } = require('./owner-question-list.cjs');
 const { createTypedDrafts, createHeldMessages, savedDrafts } = require('./typed-drafts.cjs');
 const { createCarryOn } = require('./carry-on.cjs');
 const { projectTerminalIds } = require('./public-state.cjs');
@@ -18,7 +19,9 @@ function registerApplicationIpc(host) {
   decisions?.bindHost(host);
   host.roomHost?.setOwnerDecisionObserver?.({
     observe: (project, terminalId, info) => decisions?.observe(project, terminalId, info),
-    clear: (terminalId, { withLead = true } = {}) => decisions?.clear(terminalId, { rolesOnly: !withLead }),
+    hear: (terminalId, message) => decisions?.questions.hear(terminalId, message),
+    // An answer from the list settles its own question, once a member has it.
+    clear: (terminalId, { withLead = true } = {}, messageId) => decisions?.questions.answerOf(messageId) || decisions?.clear(terminalId, { rolesOnly: !withLead }),
   });
   const adapter = createIpcAdapter({ ipcMain, getWindow: () => host.window, devUrl, t, report }), { listen } = adapter;
   const { handle, waiting } = countRequests(adapter.handle);
@@ -30,6 +33,11 @@ function registerApplicationIpc(host) {
     handle('room:withdraw', host.roomHost.withdraw);
     handle('room:stop-and-resume', host.roomHost.stopAndResume);
     handle('room:entries', host.roomHost.entries);
+  }
+  if (decisions) {
+    const answers = createOwnerAnswers(host, decisions);
+    handle('owner-questions:answer', answers.answer);
+    handle('owner-questions:settle', answers.settle);
   }
   registerNativeRequests(host, handle);
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);

@@ -63,6 +63,13 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .titlebar-tools { display: flex; align-items: center; gap: 6px; margin-right: 8px; -webkit-app-region: no-drag; }
 .titlebar-tools input { -webkit-app-region: no-drag; }
 @media (max-width: 1000px) { .titlebar-tools .activity-toggle { display: none; } }
+/* The way to the questions that wait for the owner: quiet without any, with their number in the primary fill otherwise. */
+.questions-toggle { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
+  background: none; color: var(--text-2); font: var(--fw-regular) var(--fs-ui) var(--font-ui); white-space: nowrap; }
+.questions-toggle:hover { background: var(--bg-hover); color: var(--text-1); }
+.questions-toggle[aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
+.questions-count { min-width: 18px; padding: 0 4px; border-radius: var(--radius-pill); background: var(--button-primary); color: var(--button-primary-text); font-size: var(--fs-meta);
+  font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; line-height: 18px; text-align: center; }
 .window-actions { flex-shrink: 0; display: flex; height: 100%; }
 .window-actions .icon-button { width: 42px; height: 100%; border-radius: 0; color: var(--text-1); }
 .window-actions .icon-button:hover { background: var(--bg-hover); }

@@ -104,6 +104,7 @@
     "tests/message-diagnostics.test.cjs",
     "tests/message-files.test.cjs",
     "tests/message-focus.test.cjs",
+    "tests/message-jump.test.cjs",
     "tests/missing-folder-words.test.cjs",
     "tests/mode-speed-check.test.cjs",
     "tests/model-list-after-update.test.cjs",
@@ -114,6 +115,9 @@
     "tests/native-titlebar-style.test.cjs",
     "tests/newcomer-words.test.cjs",
     "tests/oversized-record.test.cjs",
+    "tests/owner-question-answer.test.cjs",
+    "tests/owner-question-list.test.cjs",
+    "tests/owner-question-panel.test.cjs",
     "tests/owner-question-restart.test.cjs",
     "tests/permission-kept.test.cjs",
     "tests/plan-limits-page.test.cjs",
@@ -660,7 +664,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "e9f76882c5d9903297f9084fbc8cd3822f29c4833f2fe7749d2bf99bcc049376",
+      "digest": "f7c59be4af86011d4e2af64bc62c2a1d4458fe2b136351e2e17ad23537330f11",
       "targets": [
         "integration/dispatch.cjs"
       ],
