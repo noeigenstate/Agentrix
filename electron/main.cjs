@@ -171,7 +171,7 @@ const memberAvailability = createMemberAvailability({
   getProjectAccounts: () => projectAccounts, getClaudeAccounts: () => claudeAccounts, getCodexAccounts: () => codexAccounts,
   readSubscriptionLimits: projectId => readNativeSubscriptionLimits(projectId), adapterOf, onAvailabilityChange: refreshMemberPresence,
 });
-const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
+const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)), log: line => host.diagnosticLog?.record(line) });
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
   findTerminal: id => store?.findTerminal(id), loaded: () => host.workspaceLoaded, getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });

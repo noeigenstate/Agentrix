@@ -2700,7 +2700,6 @@
   "有些项目记录未能保存。磁盘为只读，请恢复写入后重试。": "Some project records could not be saved. The disk is read-only. Restore write access and try again.",
   "有些项目记录未能保存。请检查记录目录的写入权限。": "Some project records could not be saved. Check write permissions for the records directory.",
   "有些项目记录未能保存。记录文件正被占用或系统阻止了写入，请稍后重试。": "Some project records could not be saved. A records file is in use or the system blocked the write. Try again shortly.",
-  "有些项目记录未能保存。请重新打开项目，若仍出现请联系支持。": "Some project records could not be saved. Reopen the project and contact support if this continues.",
   "项目记录库已损坏。Kapelo 会尝试从备份恢复，请保留现有的记录和备份文件。": "The project records database is damaged. Kapelo will try to recover it from backup. Keep the current database and backup files.",
   "有些待写的项目记录未能补上。请保留待写目录（{path}）和隔离目录（{quarantine}）中的文件。": "Some queued project records could not be saved. Keep files in the pending writes folder ({path}) and quarantine folder ({quarantine}).",
   "项目记录库已恢复，可以继续使用。": "The project records database has been recovered. You can use it again.",
@@ -5149,5 +5148,9 @@
   "Claude Code 的程序还在，但没能启动（{code}），尚未发送消息。对话所在的文件夹可能已被移动或删除。请检查后再发送一次。": "The Claude Code program is there but did not start ({code}); nothing was sent. This conversation's folder may have been moved or deleted. Check it, then send again.",
   "服务器不允许运行 Claude Code，或不允许打开对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者的权限，然后再发送一次。": "The server does not allow running Claude Code or opening this conversation's folder ({code}); nothing was sent. Check the permissions of both on the server, then send again.",
   "服务器上没有找到 Claude Code 的程序，或对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者是否还在，缺少程序时重新安装，然后再发送一次。": "The Claude Code program or this conversation's folder was not found on the server ({code}); nothing was sent. Check on the server that both are there, install the program again if it is missing, then send again.",
-  "服务器上 Claude Code 的程序文件无法运行（{code}），尚未发送消息。文件可能已损坏。请在服务器上重新安装，然后再发送一次。": "The Claude Code program file on the server cannot be run ({code}); nothing was sent. It may be damaged. Install it again on the server, then send again."
+  "服务器上 Claude Code 的程序文件无法运行（{code}），尚未发送消息。文件可能已损坏。请在服务器上重新安装，然后再发送一次。": "The Claude Code program file on the server cannot be run ({code}); nothing was sent. It may be damaged. Install it again on the server, then send again.",
+  "有些项目记录未能保存。没能从 Git 得知此项目的记录位置，Git 可能没有及时回应。对话不受影响；若仍出现，请确认 Git 能在此项目文件夹中运行。": "Some project records could not be saved. Git did not say where this project's records belong; it may not have answered in time. The conversation is not affected. If this continues, check that Git runs in this project folder.",
+  "有些项目记录可能未能保存。保存记录的后台程序意外停止，下一条记录会重新启动它。对话不受影响。": "Some project records may not have been saved. The background process that saves them stopped unexpectedly; the next record starts it again. The conversation is not affected.",
+  "有些项目记录未能保存。其中有内容不符合记录的格式要求，已被拒绝。对话不受影响；若仍出现请联系支持。": "Some project records could not be saved. Part of their content does not fit the record format and was refused. The conversation is not affected; contact support if this continues.",
+  "有些项目记录未能保存（原因：{cause}）。请重新打开项目，若仍出现请联系支持。": "Some project records could not be saved (reason: {cause}). Reopen the project and contact support if this continues."
 }

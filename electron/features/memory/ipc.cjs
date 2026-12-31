@@ -29,6 +29,7 @@ const systemClock = { now: () => Date.now(), setTimeout: (...args) => setTimeout
 // The end reason of a run whose helper was found gone while its row was still open.
 const ORPHAN_END_REASON = 'no_living_worker';
 const RESTART_END_REASON = 'restart-interrupted';
+const WRITER_STOPPED = 'memory_writer_stopped';
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
 // The owner's writes. Each takes the proof the main process made for that one call; the writer checks it names the action.
 const owner = evidence => ({ kind: 'owner', evidence });
@@ -59,9 +60,19 @@ const controlWarning = '项目记录写入失败。插话或停止请求仍会�
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] }
   : { available: false, reason: 'memory_unavailable', ...(op === 'used-seats' && { seats: [] }) };
+// Without its place a write has no queue to wait in either: what it carried is lost.
+const withoutPlace = (op, data) => op !== 'write' ? unavailable(op)
+  : { available: false, ...((data.entries?.length || data.facts?.length || data.change) && { reason: 'memory_location_unknown' }) };
 const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(Object.hasOwn(runReads, op) && { view: null }) });
 
-function writeWarning({ code, reason, errcode, syscall } = {}) {
+// What a failure is called in the diagnostic log and to the owner: codes and an error's name. Its message can quote a record or a path.
+function failureCause({ code, reason, name, errcode, syscall, cause } = {}) {
+  const known = typeof code === 'string' && code || reason || name || 'unknown';
+  return [known, errcode && `sqlite ${errcode}`, syscall, cause && failureCause(cause)].filter(Boolean).join(', ');
+}
+
+// The notice for a cause the owner can do something about; null for any other.
+function knownWarning({ code, reason, errcode, syscall } = {}) {
   const sqlite = Number(errcode) & 255;
   const windowsRename = process.platform === 'win32' && syscall === 'rename';
   if ((code ?? reason) === 'memory_db_self_guard') return '源码运行的 Kapelo 已保护此项目的记录库。请用安装版打开此项目。';
@@ -71,7 +82,23 @@ function writeWarning({ code, reason, errcode, syscall } = {}) {
   if (code === 'EROFS') return '有些项目记录未能保存。磁盘为只读，请恢复写入后重试。';
   if (code === 'EACCES' && !windowsRename || sqlite === 3 || sqlite === 8) return '有些项目记录未能保存。请检查记录目录的写入权限。';
   if (['EBUSY', 'EPERM', 'EACCES'].includes(code) || sqlite === 5 || sqlite === 6) return '有些项目记录未能保存。记录文件正被占用或系统阻止了写入，请稍后重试。';
-  return '有些项目记录未能保存。请重新打开项目，若仍出现请联系支持。';
+  return null;
+}
+
+// The notice for records that were not saved and that nothing tries again.
+function writeWarning(error) {
+  const known = knownWarning(error);
+  if (known) return known;
+  const { code, reason, name, errcode } = error;
+  if (reason === 'memory_location_unknown') {
+    return '有些项目记录未能保存。没能从 Git 得知此项目的记录位置，Git 可能没有及时回应。对话不受影响；若仍出现，请确认 Git 能在此项目文件夹中运行。';
+  }
+  if (code === WRITER_STOPPED) return '有些项目记录可能未能保存。保存记录的后台程序意外停止，下一条记录会重新启动它。对话不受影响。';
+  // SQLite: too big, a constraint, a wrong type.
+  if (/^(?:memory\.|ERR_INVALID_ARG)/.test(code) || name === 'DataCloneError' || [18, 19, 20].includes(Number(errcode) & 255)) {
+    return '有些项目记录未能保存。其中有内容不符合记录的格式要求，已被拒绝。对话不受影响；若仍出现请联系支持。';
+  }
+  return `有些项目记录未能保存（原因：${failureCause(error)}）。请重新打开项目，若仍出现请联系支持。`;
 }
 
 function sendMemoryRequest(thread, message) {
@@ -433,7 +460,7 @@ function requestAfterClose(userData, scope, op, data) {
   if (op !== 'write') return unavailable(op);
   try {
     const storage = require('./db.cjs'), location = resolveMemoryLocation(storage, userData, scope);
-    if (!location) return unavailable(op);
+    if (!location) return withoutPlace(op, data);
     const { runFactRow } = require('./write.cjs');
     return writeMemoryBatch(storage, null, runFactRow, { available: false, reason: 'memory_closing' }, spoolDirectory(scope, location), data);
   } catch { return { available: false, reason: 'memory_spool_failed', spooled: false }; }
@@ -449,7 +476,8 @@ async function commitControlFact(request, report) {
   return false;
 }
 
-function createMainMemory({ userData, report, startWorker, timers, storage }) {
+// `log` takes one line for the app's diagnostic log.
+function createMainMemory({ userData, report, log, startWorker, timers, storage }) {
   const pending = new Map();
   const controlLocations = createLocationCache(64);
   const setTimer = timers?.setTimeout ?? setTimeout;
@@ -457,9 +485,10 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
   const requestSignal = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
   const spawnWorker = startWorker ?? (() => new Worker(__filename, { workerData: { memoryHost: true, userData, requestSignal } }));
   let worker, id = 0, closing;
-  const fail = (thread, error) => {
+  const fail = (thread, cause) => {
     if (worker !== thread) return;
     worker = null;
+    const error = Object.assign(new Error('Memory writer stopped', { cause }), { code: WRITER_STOPPED });
     for (const task of pending.values()) task.reject(error);
     pending.clear();
   };
@@ -472,6 +501,7 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
       if (message.type === 'memory_idle_tick') return;
       const { id, result, error, warning } = message;
       if (warning) { report?.(warning); return; }
+      if (message.log) { log?.(message.log); return; }
       const task = pending.get(id);
       if (!task) return;
       pending.delete(id);
@@ -480,7 +510,7 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
       else task.resolve(result);
     });
     thread.on('error', error => fail(thread, error));
-    thread.on('exit', () => fail(thread, new Error('Memory writer stopped')));
+    thread.on('exit', () => fail(thread));
     return thread;
   }
   function request(op, data, scope) {
@@ -525,10 +555,14 @@ function createMainMemory({ userData, report, startWorker, timers, storage }) {
     }
   }
   const flush = (capMs = QUIT_LIMIT) => closing ||= close(capMs);
-  const warnIfOpen = cause => { if (!closing) report?.(writeWarning(cause)); };
+  // An app that closes has no window left for the notice; the log still tells what was not saved.
+  const notSaved = cause => {
+    log?.({ event: 'memory_write_failed', reason: failureCause(cause) });
+    if (!closing) report?.(writeWarning(cause));
+  };
   const record = (project, cwd, data, folder) => void openProjectMemory(project, 'write', data, cwd, folder).then(result => {
-    if (result.reason && !result.available && !result.spooled) warnIfOpen(result);
-  }, warnIfOpen);
+    if (result.reason && !result.available && !result.spooled) notSaved(result);
+  }, notSaved);
   const pendingSync = new Map();
   const sync = (project, cwd) => {
     if (project?.kind !== 'local' || !(cwd || project.path) || closing) return;
@@ -1283,16 +1317,18 @@ function createQueueProbe(storage) {
 
 const BACKUP_ERROR_THROTTLE_MS = 5 * 60_000;
 
-function createBackupErrorReporter(report, { now = Date.now, throttleMs = BACKUP_ERROR_THROTTLE_MS, warn = message => console.warn(message) } = {}) {
+// A failed backup loses no record and is tried again, so the owner hears only of a cause to act on; the log has every one.
+function createBackupErrorReporter(report, { now = Date.now, throttleMs = BACKUP_ERROR_THROTTLE_MS, warn = message => console.warn(message), log } = {}) {
   const reported = new Map();
   return {
     onError(id, error) {
-      const message = writeWarning(error), key = id + '\0' + message, at = now();
+      const message = knownWarning(error), reason = failureCause(error), key = id + '\0' + (message ?? reason), at = now();
       const previous = reported.get(key);
       if (previous != null && at - previous < throttleMs) return;
       reported.set(key, at);
       warn(`Memory backup failed (${id}): ${error?.code ?? error?.message ?? error}`);
-      report?.(message);
+      log?.({ event: 'memory_backup_failed', reason });
+      if (message) report?.(message);
     },
     forget(id) {
       const prefix = id + '\0';
@@ -1307,7 +1343,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     rebuildFromBackup: rebuild, appendRunSteps } = modules;
   const dbs = new Map();
   const backupErrors = createBackupErrorReporter(report, {
-    now: options.clock?.now, throttleMs: options.backupErrorThrottleMs, warn: options.warn,
+    now: options.clock?.now, throttleMs: options.backupErrorThrottleMs, warn: options.warn, log: options.log,
   });
   const onBackupError = (id, error) => {
     // A project recovered via direct reads may have no open writer in dbs when release flushes its dirty flag.
@@ -1437,7 +1473,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
   async function execute(op, data, scope) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
-    if (!opened) return unavailable(op);
+    if (!opened) return withoutPlace(op, data);
     if (opened.db.reason === 'memory_db_recovering' && op !== 'write') return recovering(op);
     const done = hold(opened.db.dbPath);
     try { return await serve(op, data, scope, opened, waits); }
@@ -1650,7 +1686,7 @@ if (!isMainThread && workerData?.memoryHost) {
     ...require('./write.cjs'), ...require('./query.cjs'), ...require('./backup.cjs'), ...require('./import-legacy.cjs'),
     ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs') },
     warning => parentPort.postMessage({ warning }), {
-      idleMs: workerData.idleCheckMs,
+      idleMs: workerData.idleCheckMs, log: line => parentPort.postMessage({ log: line }),
       onTick: workerData.notifyIdleTick ? info => parentPort.postMessage({ type: 'memory_idle_tick', ...info }) : null,
       hasIncoming: () => Boolean(signal && Atomics.load(signal, 0) > seenRequests),
     });
@@ -1660,8 +1696,8 @@ if (!isMainThread && workerData?.memoryHost) {
     const { id, op, data, scope } = message;
     try { parentPort.postMessage({ id, result: await operate(op, data, scope) }); }
     catch (error) {
-      const { code, errcode, syscall } = error;
-      parentPort.postMessage({ id, error: { code, errcode, syscall, message: code === 'owner_evidence_required' ? error.message : '协作记忆操作未能完成。' } });
+      const { code, name, errcode, syscall } = error;
+      parentPort.postMessage({ id, error: { code, name, errcode, syscall, message: code === 'owner_evidence_required' ? error.message : '协作记忆操作未能完成。' } });
     }
   });
 }
