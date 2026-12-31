@@ -172,8 +172,9 @@ test('a role report keeps its width at every list depth and a table breaks no st
   const errors = [];
   page.on('pageerror', error => errors.push(error.stack));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-  await page.addInitScript(() => { window.agentrix = new Proxy({}, { get: (_, name) => String(name).startsWith('on') ? () => () => {} : async () => null }); });
   await page.setContent('<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div></body></html>');
+  // The bridge every page of the app has. The page is open already, so an init script would come too late for it.
+  await page.evaluate(() => { window.agentrix = new Proxy({}, { get: (_, name) => String(name).startsWith('on') ? () => () => {} : async () => null }); });
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: js, type: 'module' });
   await page.waitForFunction(() => typeof window.renderFixture === 'function');
