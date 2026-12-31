@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { bindRoleConversation, leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
+const { bindRoleConversation, isNoticeText, leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { COALESCE_MS, HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
@@ -150,6 +150,43 @@ test('an urgent handback includes its whole batch when the other receipts or the
   }
 });
 
+test('an end of its own that comes while its batch is already on the way to the lead is not told apart from it', async t => {
+  for (const kind of ['batch', 'discussion']) {
+    const h = nativeLead(t, 'claude'), ids = [randomUUID(), randomUUID(), randomUUID()], [a, b, c] = ids, released = [];
+    await h.batch(ids, kind === 'discussion' ? { discussion: ids } : {});
+    h.restart();
+    for (const id of ids) h.receipts.set(id, { ended: { agent: 'claude', reason: 'exit', exitCode: 0 } });
+    // The first end finds the others in their receipts. Their own ends come while the notice reads its last handback.
+    const reading = Promise.withResolvers(), go = Promise.withResolvers();
+    let looks = 0;
+    h.deps.readLeadHandback = async (_s, _project, id) => { if (id === c && ++looks === 2) { reading.resolve(); await go.promise; } return null; };
+    const first = h.ended(c);
+    await reading.promise;
+    for (const id of [a, b]) await h.ended(id, {}, h.s, replay => released.push(replay));
+    assert.deepEqual(h.sent, [], kind);
+    go.resolve();
+    await first;
+    assert.deepEqual([h.texts(), released], [[told([a], [b], [c])], [true, true]], kind);
+  }
+});
+
+test('ends held one by one and as the batch their receipts gave go out as the one batch', async t => {
+  for (const kind of ['batch', 'discussion']) for (const early of [true, false]) {
+    const h = nativeLead(t, 'claude'), ids = [randomUUID(), randomUUID(), randomUUID()];
+    await h.batch(ids, kind === 'discussion' ? { discussion: ids } : {});
+    h.restart();
+    h.state.phase = 'preparing';
+    for (const id of ids) h.receipts.set(id, { ended: { agent: 'claude', reason: 'exit', exitCode: 0 } });
+    const ends = async () => { for (const id of ids) await h.ended(id); };
+    if (early) await ends();
+    await h.deps.resumeRoleBatches(h.s, h.project);
+    if (!early) await ends();
+    h.state.phase = 'stable';
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual(h.texts(), [told(...ids.map(id => [id]))], `${kind}, ${early ? 'ends first' : 'receipts first'}`);
+  }
+});
+
 test('a restarted batch keeps the interruption reason from a receipt settled without a provider', async t => {
   const h = nativeLead(t, 'codex'), id = randomUUID();
   await h.batch([id]);
@@ -159,6 +196,16 @@ test('a restarted batch keeps the interruption reason from a receipt settled wit
   await h.deps.resumeRoleBatches(h.s, h.project);
   await h.deps.resumeRoleBatches(h.s, h.project);
   assert.deepEqual(h.texts(), [told([id, end])]);
+});
+
+test('a member cut off as the app closed reaches the lead as that, not as failed, with or without words of its own', () => {
+  const id = randomUUID(), event = end(id, { reason: 'restart-interrupted', exitCode: 1, detail: '应用重启时中断' });
+  const why = 'Reason: the app was closed while it worked.';
+  for (const text of [roleEndText(event), roleEndText(event, { seat: 'qa', answer: 'Reading the log.' })]) {
+    assert.ok(text.includes(why) && !text.includes('failed'), text);
+    assert.ok(isNoticeText(text), text);
+  }
+  assert.match(roleEndText({ ...event, reason: 'error', detail: 'rate_limited' }), /Outcome: failed\. Reason: the provider refused/);
 });
 
 test('a lead restarted or switching while its batch runs is woken once, by its current session', async t => {

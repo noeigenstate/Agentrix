@@ -691,7 +691,7 @@ const leadDiscussion = run => run?.origin !== 'owner' && runId(run?.route?.discu
 
 // Why a run that failed mid-work ended, in fixed words by what its end's detail says; the first match wins. A detail no row knows
 // is left out and never quoted: it may hold the member's own text. The details are the codes and sentences of the three runtimes,
-// also in English where main translated them.
+// also in English where main translated them. A member the closing app cut off is known by its end's reason alone.
 const FAILURES = [
   [/用量(?:已达上限|限制)|花费上限|预算已用完|余额|\bspend_limit\b|\bcredits_exhausted\b|\b(?:usage|spend(?:ing)?) limit|hit your limit|credit balance/i, 'the usage or spending limit was reached.'],
   [/限流|速率限制|请求(?:过于|太)频繁|\brate_limited\b|\brate.limit|too frequent/i, 'the provider refused it for too many requests.'],
@@ -704,13 +704,16 @@ const FAILURES = [
   [/最大执行次数|执行次数上限|\bmax_turn/i, 'it reached the most steps one turn may take.'],
   [/^(?:disconnected|closed|write_failed|process_(?:exited|failed)|worker_ended|signal SIG[A-Z]+)$|意外退出|连接(?:已)?断开|worker is gone/i, "the member's program ended unexpectedly."],
 ];
-const failureReason = ({ reason, detail }) => reason === 'error' && detail ? FAILURES.find(([said]) => said.test(detail))?.[1] : undefined;
+const failureReason = ({ reason, detail }) => reason === 'restart-interrupted' ? 'the app was closed while it worked.' : reason === 'error' && detail ? FAILURES.find(([said]) => said.test(detail))?.[1] : undefined;
+
+// A member the closing app cut off did not fail: the notice says stopped, and its reason why.
+const noticeOutcome = end => end.reason === 'restart-interrupted' ? 'stopped' : roleOutcome(end);
 
 // The outcome follows the instruction, so the notice still starts as terminal leads already match it.
 const roleEndNotice = ({ id, reason, exitCode, stoppedBy, answer, detail }) => reason === 'lost'
   ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
   : `[Agentrix] Role run ${id} has ended (${reason}${exitCode == null ? '' : `, exit ${exitCode}`}). Read it with role_result and report to the owner.`
-    + ` Outcome: ${roleOutcome({ reason, stoppedBy, answer })}.`
+    + ` Outcome: ${noticeOutcome({ reason, stoppedBy, answer })}.`
     // Only a start that failed gives its detail, one scrubbed line (dispatch.cjs helperExit).
     + (reason === 'unconfirmed' && detail ? ` Reason: ${detail.replaceAll('[Agentrix]', 'Agentrix')}`
       : failureReason({ reason, detail }) ? ` Reason: ${failureReason({ reason, detail })}` : '');
@@ -737,7 +740,7 @@ function roleNotes(id, result, limit = NOTES_LIMIT) {
 
 function roleEndText(event, result, limit = Infinity) {
   if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
-  const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`];
+  const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${noticeOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`];
   if (failureReason(event)) parts.push(`Reason: ${failureReason(event)}`);
   if (result.route) parts.push(`Model: ${event.model && event.model !== 'unreported' ? event.model : result.route.model} · ${event.effort ?? result.route.effort}`);
   parts.push(result.answer);

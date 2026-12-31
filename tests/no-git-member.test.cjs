@@ -270,6 +270,16 @@ test('the member list reads the end of a member also once the lead’s terminal 
   assert.deepEqual(listed.map(run => [run.state, run.endedAt]), [['done', 5], ['done', 5]]);
 });
 
+test('the member list says that a member the closed app cut off was interrupted, and that one lost since is lost', async t => {
+  const f = folder(t), started = Date.now() - process.uptime() * 1000;
+  for (const [createdAt, reason] of [[started - 60_000, 'restart-interrupted'], [Date.now(), 'lost']]) for (const store of places(f)) {
+    const id = randomUUID();
+    store().create({ id, argv: [], cwd: f.project, createdAt, admitted: true, helperPid: 2 ** 30, launchRuntime: 'runtime-old', out: null });
+    const [listed] = await inspectRoomRoster(path.resolve(__dirname, '../integration'), [{ id, cwd: f.project, state: 'running' }]);
+    assert.deepEqual([listed.state, store().read(id).ended.reason], ['failed', reason]);
+  }
+});
+
 test('a member that writes some files can be ended to go on with them, also once the lead’s terminal is closed', async t => {
   const f = folder(t), check = createCarryOnCheck({ integrationDir: path.resolve(__dirname, '../integration'), tempRoot: f.other });
   const argv = ['codex', '--role', 'exec', '--allow', 'src/**', '--no-auto-tests'], room = { project: { kind: 'local' }, session: { bootstrapFile: f.bootstrap } };

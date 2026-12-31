@@ -65,6 +65,15 @@ function readOnlyStart(role) {
   return { ...role, readOnly: true, allow: [] };
 }
 
+// Each tool takes its own form alone, so what starts is what was looked at here.
+function readOnlyStarts(name, args) {
+  if (name === 'start_role' ? 'roles' in args : !Array.isArray(args.roles)) throw new Error('Start one member with start_role, or several with start_roles and its list.');
+  if (name === 'start_role') return readOnlyStart(args);
+  const { roles, ...shared } = args;
+  readOnlyStart(shared);
+  return { ...args, roles: roles.map(readOnlyStart) };
+}
+
 // roles: the lead's tools of today. A project with one lead keeps them and never loads this file.
 function positionTools(roles, { position, bootstrap, cwd, conductor, control, definition, validInput }) {
   const researcher = position === 'researcher';
@@ -80,14 +89,13 @@ function positionTools(roles, { position, bootstrap, cwd, conductor, control, de
     const letter = { inputs, link: task && { ownerTask: task } };
     return Array.isArray(args.roles) ? { ...args, roles: args.roles.map(role => ({ ...role, [LETTER]: letter })) } : { ...args, [LETTER]: letter };
   }
-  const starts = researcher
-    ? args => Array.isArray(args.roles) ? { ...args, roles: args.roles.map(readOnlyStart) } : 'roles' in args ? args : readOnlyStart(args) : managerStart;
+  const starts = (name, args) => researcher ? readOnlyStarts(name, args) : managerStart(args);
   const own = letterTools(definition)[position];
   const tools = Object.fromEntries(Object.entries(roles.tools).map(([name, run]) => {
     if (researcher && !RESEARCHER.has(name)) {
       return [name, async () => { throw new Error(`The Researcher has no ${name}: this work is the Engineering Manager's. Hand it over with hand_over.`); }];
     }
-    return [name, ['start_role', 'start_roles'].includes(name) ? async (args = {}, signal) => run(await starts(args), signal) : run];
+    return [name, ['start_role', 'start_roles'].includes(name) ? async (args = {}, signal) => run(await starts(name, args), signal) : run];
   }));
   for (const [{ name, inputSchema }, request] of own) {
     tools[name] = async (args = {}) => {

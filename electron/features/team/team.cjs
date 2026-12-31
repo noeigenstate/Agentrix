@@ -141,6 +141,16 @@ function paneBootstrap(env) {
   try { return JSON.parse(read(env.AGENTRIX_BOOTSTRAP).replace(/^\uFEFF/, '')); } catch { return null; }
 }
 
+// Whether a brokered role ended because the app closed: `said` is what its end says when its channel or its CLI went away, and main,
+// which runs both, no longer listens at the address its bootstrap named.
+async function endedWithApp(said, bootstrap) {
+  if (!bootstrap?.controlAddress || !/^(?:(?:control_)?disconnected|closed|write_failed|process_(?:exited|failed))$/.test(said)) return false;
+  const socket = net.connect(bootstrap.controlAddress);
+  try { await once(socket, 'connect', { signal: AbortSignal.timeout(1000) }); return false; }
+  catch (error) { return error.code === 'ENOENT' || error.code === 'ECONNREFUSED'; }
+  finally { socket.on('error', () => {}).destroy(); }
+}
+
 // Main's ways to the private folder with a run's receipt, without asking Git: the one the pane's bootstrap names, or by the run's id the one
 // main's own list tells (createTeamFolders). A helper has no such list. Null: the receipt, if any, lies in the temporary folder.
 const paneReceipts = (env, cwd) => paneTeam(paneBootstrap(env) ?? {}, env.AGENTRIX_BOOTSTRAP, cwd, false).team;
@@ -438,5 +448,5 @@ async function callRoomRole(binding, name, args) {
 
 module.exports = {
   projectTeam, standaloneTeam, coordinationTeam, runTeam, paneReceipts, runReceipts, tellReceiptFolders, teamAt, recordFindings, FINDINGS, roleChanges,
-  createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole,
+  endedWithApp, createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole,
 };

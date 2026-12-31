@@ -257,6 +257,10 @@ test('the Researcher’s tools write letters and start only members that read', 
   const role = { seat: 'developer', title: 'Look', brief: 'Look at it.' };
   for (const writes of [{ allow: ['src/**'] }, { readOnly: false }, { worktree: 'x' }]) await assert.rejects(tools.start_role({ ...role, ...writes }), /only members that read/);
   await assert.rejects(tools.start_roles({ roles: [role, { ...role, allow: ['**'] }] }), /only members that read/);
+  // A call of both forms at once: the rights would look at one of them, and the other would start.
+  for (const [name, args] of [['start_role', { ...role, allow: ['**'], roles: [role] }], ['start_role', { ...role, roles: [] }], ['start_roles', { roles: [role], allow: ['**'] }], ['start_roles', role]]) {
+    await assert.rejects(tools[name](args), /only members that read|one member with start_role/, name);
+  }
   assert.equal(h.started.length, 0);
   await assert.rejects(tools.start_role(role), /engine reached/);
   await tools.start_roles({ roles: [role] });

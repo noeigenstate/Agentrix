@@ -193,6 +193,8 @@ function createRoleBatches(deps, send) {
   // lanes: the end of each folder's last test run, so that two never run there at once.
   const panes = new Map(), passed = new Map(), batchHistory = new Map(), checks = new Map(), buckets = new Map();
   const lanes = new Map();
+  // The ends of each pane let go whose notice is not handed over yet: an end of their own that comes meanwhile is in that notice.
+  const leaving = new Map();
   const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
   const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   // Keep this map until discard so a lookup can tell whether its pane was closed while it read the batch.
@@ -204,6 +206,7 @@ function createRoleBatches(deps, send) {
   async function hold(s, notice) {
     const id = notice.event.id, note = noteOf([notice]);
     const alone = async () => {
+      if (!note && leaving.get(s.terminalId)?.has(id)) { notice.release?.(true); return true; }
       if (note) await send(s.terminalId, { ...notice, result: undefined, alone: true, note });
       return !!note;
     };
@@ -389,8 +392,10 @@ function createRoleBatches(deps, send) {
     const rank = notice => (order.indexOf(notice.event.id) + 1 || Infinity);
     const notices = [...entry.held.values()].sort((a, b) => rank(a) - rank(b)).map(notice => ({ ...notice, batch: entry.id, result: undefined }));
     const seen = passed.get(entry.terminalId) ?? passed.set(entry.terminalId, new Set()).get(entry.terminalId);
+    const going = leaving.get(entry.terminalId) ?? leaving.set(entry.terminalId, new Set()).get(entry.terminalId);
     for (const notice of notices) {
       seen.add(notice.event.id);
+      going.add(notice.event.id);
       // The host now owns the notice. If it lets go without delivery, the receipt can rebuild the batch.
       notice.onUndelivered = () => seen.delete(notice.event.id);
       if (seen.size > PASSED_LIMIT) seen.delete(seen.values().next().value);
@@ -412,7 +417,7 @@ function createRoleBatches(deps, send) {
         ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...noted([notice], index ? [] : last) })))
         : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...noted(notices, last),
           release: replay => { for (const notice of notices) notice.release?.(replay); } });
-    });
+    }).finally(() => { for (const notice of notices) going.delete(notice.event.id); });
     // A member left running may never begin, and then only main's look ends it: the rest of the batch is watched anew.
     const rest = missing?.[0];
     return rest ? Promise.all([sending, watchRest(entry, project, rest.id)]) : sending;
@@ -543,6 +548,7 @@ function createRoleBatches(deps, send) {
       checks.delete(terminalId);
       panes.delete(terminalId);
       passed.delete(terminalId);
+      leaving.delete(terminalId);
       for (const key of batchHistory.keys()) if (key.startsWith(`${terminalId}\n`)) batchHistory.delete(key);
     },
     close() {

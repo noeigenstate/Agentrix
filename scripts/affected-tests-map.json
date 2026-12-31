@@ -670,7 +670,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "5d8c575b24494239937d0840102cafc66836bd3b36357b60a764c7fa8efd6c28",
+      "digest": "6877a4be8fea9f957d5e1daf23e30da7367151e9f3c5e2ec361d857324e1256f",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -760,7 +760,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "5c41b635af22585473b2bdc4bc0b248e63461e02dd1aad1a7d192ad2c0451a28",
+      "digest": "19afe5509b3f0b06ec317adc9b653e6779ecdda366f362f9724c9528b1507641",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",

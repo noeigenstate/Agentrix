@@ -548,6 +548,13 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
     if (notice.system) return holdSystem(id, notice);
     const pane = pendingFor(id), pending = pane.held, key = heldKey(notice), prior = pending.get(key);
     const remote = notice.project.kind === 'ssh';
+    // A run waits in one notice only: its own end gives way to the batch that has it, whichever is held first.
+    const single = end => end && !end.members && !end.alone;
+    if (!remote && single(notice) && heldFor(pending, key, notice.project)?.members) return notice.release?.(true);
+    for (const { event } of !remote && notice.members || []) {
+      const own = pending.get(event.id);
+      if (single(own)) { pending.delete(event.id); own.release?.(true); }
+    }
     if (prior && prior !== notice) notice = joinHeld(prior, notice);
     notice.seq ??= ++pane.order;
     if (remote) notice.receivedAt ??= Date.now();

@@ -611,6 +611,8 @@ function createRoomStartWaits(checkTarget) {
 const runNeedsReceipt = run => Boolean(run.cwd && (['starting', 'running', 'waiting'].includes(run.state) || !run.session));
 
 // Outside Git a receipt is found by its run's id: the lead's pane, whose bootstrap names the private folder too, may be closed.
+// That bootstrap also tells that the app started anew since a run began; without it the run's age does.
+const appStart = Date.now() - process.uptime() * 1000;
 function inspectRoomRoster(integrationDir, runs) {
   if (!runs.some(runNeedsReceipt)) return runs;
   let dispatch;
@@ -622,7 +624,7 @@ function inspectRoomRoster(integrationDir, runs) {
         if (!locations.has(run.cwd)) locations.set(run.cwd, locateTeam(run.cwd, { details: true }));
         const { status, team } = await locations.get(run.cwd);
         if (!['found', 'outside_git'].includes(status)) return null;
-        return await loadDispatch().readDetachedRun(loadDispatch().detachedRuns(run.cwd, false, team ?? runReceipts(run.id)), run.id);
+        return await loadDispatch().readDetachedRun(loadDispatch().detachedRuns(run.cwd, false, team ?? runReceipts(run.id)), run.id, { appStart });
       } catch { return null; }
     },
   });

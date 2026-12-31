@@ -20,6 +20,7 @@ const { createTeamFolders } = require('../electron/features/terminal-events/boot
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const dispatch = require('../integration/dispatch.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
+const { dispatchWithClaudeRole, finishRole, writeBootstrap } = require('./helpers/fake-claude-role.cjs');
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const SLOW = { timeout: 60000 };
@@ -454,6 +455,42 @@ test('only an explicit close stops roles: a restart, a switch of model or CLI, a
   await f.pane('a');
   f.host.disposeTerminal('a');
   assert.deepEqual(taken, ['a']);
+});
+
+// What the app hears of a role of the app's own Claude broker, and what its receipt says, as `work` ends it.
+async function brokered(t, { alive = false, work }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-app-closed-')), frames = [], events = [], brief = path.join(root, 'brief.md');
+  resources(t).defer('remove folder', () => removeTree(root));
+  const controlAddress = process.platform === 'win32' ? `\\\\.\\pipe\\agx-closed-${randomUUID()}` : path.join(root, 'c.sock');
+  if (alive) {
+    const server = net.createServer(socket => socket.destroy()).listen(controlAddress);
+    await once(server, 'listening');
+    t.after(() => server.close());
+  }
+  fs.writeFileSync(brief, 'Synthetic');
+  const code = await dispatchWithClaudeRole({ work, onFrame: frame => frames.push(frame) }).run(['claude', '--role', 'review', '--title', 'Synthetic', '--model', 'sonnet',
+    '--effort', 'high', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')], {
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: writeBootstrap(path.join(root, 'pane.json'), { controlAddress }) }, stdout: null, onEvent: event => events.push(event) });
+  const told = frames.find(({ type }) => type === 'dispatch-end'), kept = events.find(({ type }) => type === 'dispatch.ended');
+  assert.deepEqual([told.reason, told.detail, told.exitCode], [kept.reason, kept.detail, kept.exitCode], 'the app and the receipt hear the same');
+  return [told.reason, told.detail, code];
+}
+const says = role => role.record({ type: 'assistant', message: { model: 'claude-sonnet-5-6', content: [{ type: 'text', text: 'Reading.' }] } });
+const lose = () => { throw Object.assign(new Error('control_disconnected'), { uncertain: true }); };
+const processGone = () => { throw Object.assign(new Error('run_failed: process_exited'), { code: 'run_failed', reason: 'process_exited' }); };
+
+test('a member the closing app cut off says so, whichever went first, its channel or its process, and also before it had begun', SLOW, async t => {
+  for (const gone of [lose, processGone]) {
+    assert.deepEqual(await brokered(t, { work(role) { says(role); gone(); } }), ['restart-interrupted', '应用重启时中断', 1]);
+    assert.deepEqual(await brokered(t, { work: gone }), ['restart-interrupted', '应用重启时中断', 1]);
+  }
+});
+
+test('a member that failed by itself keeps its reason, and one that had handed back keeps its answer, as the app closes', SLOW, async t => {
+  assert.deepEqual(await brokered(t, { alive: true, work(role) { says(role); processGone(); } }), ['error', 'process_exited', 1]);
+  assert.deepEqual(await brokered(t, { alive: true, work(role) { says(role); lose(); } }), ['error', 'control_disconnected', 1]);
+  assert.deepEqual(await brokered(t, { work(role) { says(role); role.push('error', { code: 'usage_limit' }); lose(); } }), ['error', 'usage_limit', 1]);
+  assert.deepEqual(await brokered(t, { work(role) { says(role); finishRole(role, { answer: 'Done.' }); lose(); } }), ['exit', undefined, 0]);
 });
 
 test('the end of a role stopped with its conversation raises no alert and wakes no lead', async t => {

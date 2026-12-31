@@ -1346,7 +1346,8 @@ function receiptReader(store, emit) {
   };
 }
 
-async function reconcileDetachedRun(store, entry, { read, env, emit, alive = helperAlive, observing = () => true, requireSettlement = false }) {
+const CUT_OFF = '应用重启时中断';
+async function reconcileDetachedRun(store, entry, { read, env, emit, appStart, alive = helperAlive, observing = () => true, requireSettlement = false }) {
   if (!entry || entry.settled || !requireSettlement && store.isEnded(entry)) return entry;
   const { id, helperPid } = entry;
   const registered = entry.admitted || entry.started || legacyLine(entry, 'started');
@@ -1364,7 +1365,7 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   if (latest.helperPid !== helperPid || !registered && (latest.admitted || latest.started)) return latest;
   const endedAt = Date.now();
   const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
-  const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
+  const restarted = latest.launchRuntime && (currentRuntime ? currentRuntime !== latest.launchRuntime : latest.createdAt < appStart);
   const exit = liveState === false && !restarted && !(latest.started || legacyLine(latest, 'started') || latest.startFailed)
     && helperExit('helper ended before confirmation', null, latest, store, env);
   const lostStart = exit && { ...exit.receipt, ...receiptEvent('startFailed', { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }) };
@@ -1378,7 +1379,7 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   }
   if (liveState !== false) return entry;
   const reason = restarted ? 'restart-interrupted' : 'lost';
-  const ended = detachedEnd(id, { reason, out: latest.out, detail: restarted ? '应用重启时中断' : 'The registered worker is gone.',
+  const ended = detachedEnd(id, { reason, out: latest.out, detail: restarted ? CUT_OFF : 'The registered worker is gone.',
     warnings: [{ code: 'helper_lost' }] });
   const recovered = await store.update(id, { ...receiptEvent('ended', ended), endedAt, activityAt: endedAt, exitCode: 1, settled: true,
     ...receiptEvent('waiting', null), ...lostStart }, { unlessEnded: true });
@@ -1386,9 +1387,9 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   return recovered ?? latest;
 }
 
-function readDetachedRun(store, id, { env = process.env, emit = () => {} } = {}) {
+function readDetachedRun(store, id, { env = process.env, emit = () => {}, appStart } = {}) {
   const read = receiptReader(store, emit);
-  return reconcileDetachedRun(store, read(id), { read, env, emit });
+  return reconcileDetachedRun(store, read(id), { read, env, emit, appStart });
 }
 
 function hasHeading(answer, title) {
@@ -1920,12 +1921,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, ending = false;
   let controlFailure = 'bootstrap/missing_environment', lastControlFailure, lastControlNotice;
-  let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason, nativeFail = null;
+  let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason, nativeFail = null, appClosed = false;
   const noteFail = v => {
     const t = diagnosticLine(v, { limit: 300 });
     if (t && !/^(?:end_turn|cancelled|missing_stop_reason)$/.test(t)) nativeFail ??= t;
     return t || undefined;
   };
+  const checkApp = async said => { appClosed ||= worker.brokerMethod && !ssh && !stoppedOnRequest() && !unconfirmed
+    && await teams.endedWithApp(nativeFail ?? said, bootstrap); };
   let boardWatch, scopeRestoreBlocked = false, scopeRestoreReport;
   const roleReadOnly = () => options.readOnly || ['审查', '调查'].includes(options.role);
   const controlReceipts = new Map(), pendingRequests = new Set();
@@ -2044,7 +2047,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     send({ ...assignment(), model: 'unreported', effort: null, fast: null, declared: declared(), unconfirmed: true });
     // A real timed-out process is stopped next and reports its end after it exits.
     if (child?.pid && child.exitCode === null) return;
-    send({ type: 'dispatch-end', id, model: 'unreported', effort: null, fast: null, exitCode, reason: 'unconfirmed', ...(detail && { detail }),
+    send({ type: 'dispatch-end', id, model: 'unreported', effort: null, fast: null, exitCode, reason: appClosed ? 'restart-interrupted' : 'unconfirmed', ...(detail && { detail }),
       inputTokens: null, cachedTokens: null, reportedCostUsd: null, outputTokens: null, totalOutputTokens: null, activeMs: null, verdict: 'unverified', endedAt: Date.now() });
     endSent = true;
   };
@@ -2741,19 +2744,22 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const handedBack = roleResult?.source === 'finish-role';
       const finalAnswer = handedBack ? roleResult.answer : answer;
       const hasResult = handedBack || Boolean(finalAnswer.trim());
-      // A normal end_turn alone has no verdict; a saved handback confirms that the role finished.
-      if (result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && handedBack
-          && !unconfirmed && !stoppedOnRequest() && !spawnError && !output.failed && !output.capacity && !result.killedBy) result.code = 0;
+      await checkApp(result.detail);
+      const sound = !spawnError && !output.failed && !output.capacity;
+      // Neither end_turn nor a closed app is a verdict; a saved handback is.
+      if ((appClosed || result.outcome === 'unknown' && nativeTerminalReason === 'end_turn' && !result.killedBy) && handedBack
+          && !unconfirmed && !stoppedOnRequest() && sound) result.code = 0;
+      const cut = appClosed && sound && result.code !== 0;
       const approvalBlocked = handedBack
         ? roleResult.needsApproval.length > 0 : !send.conversation && hasApprovalHeading(finalAnswer);
       // A stop cuts off no completed turn, unless input was unread or the stop failed.
       const stopped = stoppedOnRequest() && (result.code !== 0 || unread || spawnError);
-      const reason = endReason({
+      const reason = cut ? 'restart-interrupted' : endReason({
         unconfirmed, stopped, spawnError, capacity: output.capacity,
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
         hasResult, approvalBlocked, handedBack,
       });
-      const detail = stopped && hungUp || (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
+      const detail = cut ? CUT_OFF : stopped && hungUp || (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
         : nativeFail ?? result.detail ?? (result.killedBy ? `signal ${result.killedBy}`
           : result.outcome === 'unknown' ? 'The provider ended the turn without confirming its outcome.'
             : result.outcome === 'interrupted' ? 'The provider interrupted the turn without a stop request.' : undefined));
@@ -3101,7 +3107,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; rollout?.close(); break; }
       await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; rollout?.close();
       finishingCodex = null;
-      if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
+      if (!started) {
+        await checkApp(result.detail);
+        failed(appClosed ? CUT_OFF : nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
+      }
       if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
         const { changed, outOfScope } = inspectScope();
         if (teamIsGit && checking && (changed === null || outOfScope.length && exclusiveScope())) break;

@@ -3,8 +3,8 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "研究员和工程经理", text: "一个项目可以有两个岗位：你和研究员谈，工程经理带团队干活。聊天不打断它；点停止，它和它的成员都停。在「团队与模型」里打开「两个岗位」，或者直接让总指挥分成两个。", highlight: true },
-  { title: "三栏工作台", text: "两个岗位的项目：左边是任务和进度，中间是你和研究员的对话，右边直接改成员和模型。" },
-  { title: "只问真正的问题", text: "「等你回答」只列需要你决定的事，每个选项一个按钮，推荐的排第一。成员之间的说明不再混进来。" },
-  { title: "只结束自己的程序", text: "停止任务时，软件只会结束自己启动的程序，不会碰到别的程序。" },
+  { title: "多人讨论", text: "请研究员找几个人一起回答同一个问题，比如「找五个人讨论，其中两个用 Opus」。每人单独作答，最后给你一份总结：哪些一致、哪些有分歧、建议怎么做。人数和模型说一声就行，也可以在「团队与模型」里设好。", highlight: true },
+  { title: "停止对谁都有效", text: "研究员派出的成员现在也能停止、能收到消息。以前会显示已结束，其实还在运行。" },
+  { title: "没有 Git 的项目", text: "成员窗口现在会显示每一步，运行记录也放进了项目自己的私有文件夹。" },
+  { title: "提示跟着语言走", text: "切换语言后，已经显示的提示和消息状态也会跟着换。" },
 ];

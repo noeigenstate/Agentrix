@@ -5113,5 +5113,13 @@
   "安排研究员讨论": "Starting a discussion",
   "{lead} 改了讨论的设置": "{lead} changed the discussion setting",
   "{lead} 想改讨论的设置": "{lead} wants to change the discussion setting",
-  "选中的成员比人数多。请加人数，或少选几个成员。": "More members are selected than researchers. Raise the number or select fewer members."
+  "选中的成员比人数多。请加人数，或少选几个成员。": "More members are selected than researchers. Raise the number or select fewer members.",
+  "多人讨论": "Discussions",
+  "请研究员找几个人一起回答同一个问题，比如「找五个人讨论，其中两个用 Opus」。每人单独作答，最后给你一份总结：哪些一致、哪些有分歧、建议怎么做。人数和模型说一声就行，也可以在「团队与模型」里设好。": "Ask for several researchers on one question, for example \"ask five researchers, two of them on Opus\". Each answers alone, then you get one summary: what they agree on, what they dispute and what to do. Name the number and models in your message, or set them in Team & models.",
+  "停止对谁都有效": "Stop works for everyone",
+  "研究员派出的成员现在也能停止、能收到消息。以前会显示已结束，其实还在运行。": "Stop and messages now also reach members the Researcher started. Before, one could read as ended while it still ran.",
+  "没有 Git 的项目": "Projects without Git",
+  "成员窗口现在会显示每一步，运行记录也放进了项目自己的私有文件夹。": "The member window now shows every step, and run records are kept in a private folder of the project.",
+  "提示跟着语言走": "Notices follow your language",
+  "切换语言后，已经显示的提示和消息状态也会跟着换。": "After you switch languages, notices and message states already on screen change too."
 }
