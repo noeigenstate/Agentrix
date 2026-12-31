@@ -109,11 +109,11 @@ function ModelSetting({ targets, choices, choose, close, open, setOpen, ...props
 }
 
 type Refusal = ModelPlan['skipped'][number]['refusal'];
-function refusalWords({ code, model, effort }: Refusal, label: BatchModelsProps['label']) {
+function refusalWords({ code, model, effort }: Refusal, label: BatchModelsProps['label'], catalog: TeamDraft['catalog']) {
   const name = model ? label(model) : '';
   switch (code) {
     case 'effort': return t('{model} 不支持强度「{effort}」', { model: name, effort: effortWord(effort, t) ?? '' });
-    case 'fast': return t('{model} 不能开快速', { model: name });
+    case 'fast': return t(model && rowFor(catalog, model)?.fastReason === 'unknown' ? '还不确定 {model} 是否支持快速' : '{model} 不能开快速', { model: name });
     case 'ultrafast': return t('{model} 不能开极速', { model: name });
     case 'ultracode': return t('{model} 不能开 Ultracode', { model: name });
     case 'lead': return t('{model} 现在不能用作总指挥', { model: name });
@@ -130,10 +130,10 @@ function fitWords({ code, effort }: Refusal, fit: Fit) {
 
 type Accept = (ids: SeatId[], fit: Fit) => void;
 // The roles left out, by reason, each group with the one change that would let it in.
-function Skipped({ skipped, label, accept }: { skipped: ModelPlan['skipped']; label: BatchModelsProps['label']; accept: Accept }) {
+function Skipped({ skipped, catalog, label, accept }: { skipped: ModelPlan['skipped']; catalog: TeamDraft['catalog']; label: BatchModelsProps['label']; accept: Accept }) {
   const groups = new Map<string, { why: string; refusal: Refusal; roles: TeamRole[] }>();
   for (const { role, refusal } of skipped) {
-    const why = refusalWords(refusal, label), key = why + JSON.stringify(refusal.fit), group = groups.get(key) ?? { why, refusal, roles: [] };
+    const why = refusalWords(refusal, label, catalog), key = why + JSON.stringify(refusal.fit), group = groups.get(key) ?? { why, refusal, roles: [] };
     group.roles.push(role); groups.set(key, group);
   }
   return <div className="seats-batch-skipped" data-batch-skipped><Warning size={16} aria-hidden="true" />
@@ -155,7 +155,7 @@ function Changes({ plan, team, label, idle, accept }: { plan: ModelPlan; team: T
     <b>{roleName(role)}</b><span>{words(before)} </span><span className="is-after">→ {words(after)}</span></li>)}</ul>;
   return <>
     <p role="status" data-batch-summary>{t('会改 {count} 个角色', { count: changed.length })}{skipped.length > 0 && ` · ${t('跳过 {count} 个', { count: skipped.length })}`}</p>
-    {skipped.length > 0 && <Skipped skipped={skipped} label={label} accept={accept} />}
+    {skipped.length > 0 && <Skipped skipped={skipped} catalog={team.catalog} label={label} accept={accept} />}
     {changed.length > 0 && list(changed)}
     {followers.length > 0 && <div data-batch-followers><p>{t('这些角色没有选中，但沿用上面角色的模型，会跟着变：')}</p>{list(followers)}</div>}
     {same.length > 0 && <p data-batch-same><span>{t('已经是这样，不用改：')}</span>{listed(same.map(roleName))}</p>}

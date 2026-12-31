@@ -53,3 +53,16 @@ test('hotwords typed while an earlier save is on its way stay in the box and are
   assert.equal(box('svg bug').value, 'svg bug');
   assert.equal(box('reset').value, 'reset', 'a box with nothing of the owner’s own follows the setting');
 });
+
+test('the list of recognizers has English brackets in English', t => {
+  const file = 'src/features/voice/VoiceSettings.tsx', words = { '（{reason}）': ' ({reason})', '标准 · 极速': 'Standard · very fast' };
+  const model = { models: [{ id: 'sensevoice', label: 'SenseVoice', downloadBytes: 240e6, phase: 'ready' }] };
+  const h = hookHarness(file, { '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './shortcuts': { shortcut: () => '' },
+    './i18n': { t: (text, values = {}) => Object.entries(values).reduce((all, [key, value]) => all.replace(`{${key}}`, value), words[text] ?? text) },
+    './Select': { Select: () => null }, './voice-input': { useVoice: pick => pick({ model }) } }, { memo: view => view });
+  t.after(() => h.dispose());
+  const row = elements(h.render('VoiceSettings', { settings: { voiceModel: 'sensevoice' }, update() {} }).result).find(node => node.type.name === 'VoiceModelRow');
+  h.load(file).Row = row.type;
+  const list = elements(h.render('Row', row.props).result).find(node => node.props.options);
+  assert.deepEqual(list.props.options.map(option => option.label), ['Standard · very fast (SenseVoice · 240 MB)']);
+});

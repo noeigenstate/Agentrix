@@ -449,7 +449,7 @@ export function App() {
           the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
       {searchShown && <div className="search-input"><MagnifyingGlass size={16} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={16} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
       <QuestionsButton questions={questions} />
-      {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量与模型路由')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
+      {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量、团队与模型')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
       {team && focusedId && !previewFile && <TeamColumnButton projectId={focusedId} open={columnOpen} toggle={toggleColumn} />}
     </div>
     <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={16} /></IconButton></div>

@@ -629,7 +629,6 @@
   "活动": "Activity",
   "失败": "Failed",
   "隐藏活动栏": "Hide the activity pane",
-  "显示活动栏：用量与模型路由": "Show the activity pane: usage and model routing",
   "外观": "Appearance",
   "提醒": "Notifications",
   "终端与编辑": "Terminal and editing",
@@ -5138,5 +5137,6 @@
   "成员在做什么": "See your members work",
   "研究员单独派出的成员，现在在对话里有一行状态。成员有一步等确认时也会直说，不再显示已完成。": "A member the Researcher starts alone now has a line in the conversation. One that waits for an approval says so instead of reading as finished.",
   "窄窗口和键盘": "Narrow windows and keyboard",
-  "窄窗口里项目菜单不再消失，按 Esc 或点旁边就能收起右栏。在编辑框里先按 Esc 再按 Tab 可以离开。": "The project menu no longer disappears in a narrow window, and Esc or a click outside closes the right column. In the editor, Esc and then Tab moves on."
+  "窄窗口里项目菜单不再消失，按 Esc 或点旁边就能收起右栏。在编辑框里先按 Esc 再按 Tab 可以离开。": "The project menu no longer disappears in a narrow window, and Esc or a click outside closes the right column. In the editor, Esc and then Tab moves on.",
+  "还不确定 {model} 是否支持快速": "It is not yet known whether {model} has a fast mode"
 }

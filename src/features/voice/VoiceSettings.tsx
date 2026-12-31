@@ -67,7 +67,7 @@ function VoiceModelRow({ voice, choice, onChoose }: { voice: VoiceState | null; 
     {words && <small className="voice-setting-note">{t(words.note)}</small>}</span></span>
     {chosen && voice && <span className="voice-model-setting">
       <Select label={t('语音识别模型')} value={chosen.id} onChange={onChoose} options={voice.models.map(model => ({ value: model.id,
-        label: `${MODEL_WORDS[model.id] ? t(MODEL_WORDS[model.id].kind) : model.label}（${model.label} · ${downloadSize(model.downloadBytes)}）` }))} />
+        label: `${MODEL_WORDS[model.id] ? t(MODEL_WORDS[model.id].kind) : model.label}${t('（{reason}）', { reason: `${model.label} · ${downloadSize(model.downloadBytes)}` })}` }))} />
       {status}
     </span>}
   </div>;

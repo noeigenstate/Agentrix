@@ -279,6 +279,13 @@ test('设置模型 tells who changes from what to what and who is skipped, and i
   assert.deepEqual(h.saves.map(([, , config]) => config.roles), [{ architect: seat, designer: seat, qa: { enabled: false } }]);
 });
 
+test('a model whose fast mode is not known yet is said to be so in both places, never to have none', async t => {
+  const h = open(t, { catalog: catalog.map(item => item.model === 'sonnet' ? { ...item, fastReason: 'unknown' } : item) });
+  setting(h, 'architect', 'developer');
+  h.press('data-batch-model'); h.press('data-assign', 'sonnet');
+  assert.match(h.words('data-batch-skipped'), /开发（还不确定 Sonnet 是否支持快速）也关掉它们的快速/);
+});
+
 test('a skipped group has a button that says what it changes; pressed, only those roles change and the preview follows', async t => {
   const h = open(t, { catalog });
   setting(h, 'architect', 'designer', 'developer');
