@@ -687,7 +687,7 @@
       "reason": "Reads and reconciles local role receipts through the dispatch helper in the installed integration directory."
     },
     "src/features/agents/SeatsHost.tsx": {
-      "digest": "0db19cd0661f08d440125f14dd0c04b6499078dfaa90f27fb1ad2ec52ac21473",
+      "digest": "7e50ff1152389bd9d63736440849543d38a8fb71612e7e326af3fe79a382435d",
       "targets": [
         "src/features/agents/SeatsDialog.tsx"
       ],

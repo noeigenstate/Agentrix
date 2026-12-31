@@ -5138,5 +5138,9 @@
   "研究员单独派出的成员，现在在对话里有一行状态。成员有一步等确认时也会直说，不再显示已完成。": "A member the Researcher starts alone now has a line in the conversation. One that waits for an approval says so instead of reading as finished.",
   "窄窗口和键盘": "Narrow windows and keyboard",
   "窄窗口里项目菜单不再消失，按 Esc 或点旁边就能收起右栏。在编辑框里先按 Esc 再按 Tab 可以离开。": "The project menu no longer disappears in a narrow window, and Esc or a click outside closes the right column. In the editor, Esc and then Tab moves on.",
-  "还不确定 {model} 是否支持快速": "It is not yet known whether {model} has a fast mode"
+  "还不确定 {model} 是否支持快速": "It is not yet known whether {model} has a fast mode",
+  "停止命令": "Stop the command",
+  "结束输入": "End input",
+  "暂停命令": "Suspend the command",
+  "「{action}」的 {key} 与「{use}」冲突，目前仍有效，建议换一个。": "{key} for “{action}” conflicts with “{use}”. It still works, but consider choosing another key."
 }

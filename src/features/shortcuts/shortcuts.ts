@@ -63,6 +63,10 @@ const SELECTING = new Set(['Ctrl+Shift+Left', 'Ctrl+Shift+Right', 'Ctrl+Shift+Up
 // The file editor's own keys (its text and its find box): saving and finding win over a shortcut given the same keys.
 // On macOS the editor answers ⌘ as well, which no shortcut can use.
 export const EDITOR_KEYS: Record<string, string> = { 'Ctrl+S': '保存', 'Ctrl+F': '查找' };
+// The keys a terminal needs: those the app answers there itself (TerminalPane.tsx) and those that reach the program in it.
+export const TERMINAL_KEYS: Record<string, string> = {
+  'Ctrl+C': '停止命令', 'Ctrl+D': '结束输入', 'Ctrl+Z': '暂停命令', 'Ctrl+V': '粘贴', 'Ctrl+Shift+C': '复制', 'Ctrl+Shift+V': '粘贴', 'Ctrl+Shift+A': '全选',
+};
 const EDITOR = '.file-text-editor, .editor-find';
 export function editingKeyInField(event: KeyboardEvent) {
   const target = event.target as Element | null;

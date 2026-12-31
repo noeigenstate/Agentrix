@@ -232,3 +232,15 @@ test('a setting shows its new value before it is saved, goes back when the save 
   h.failures[1]('denied');
   assert.equal(shown().avatar, '');
 });
+
+test('Escape on the thumbnails page closes the top layer only: an open image editor first, Settings with nothing over it', t => {
+  let closed = 0;
+  const h = settingsDialogFixture(t, { close: () => { closed++; } });
+  h.open();
+  const { onCancel } = h.find(node => node.type === 'dialog').props, dialog = {}, editor = {};
+  onCancel({ target: editor, currentTarget: dialog });
+  assert.equal(closed, 0, 'the editor over the page closes alone');
+  assert.equal(h.title(), '项目缩略图');
+  onCancel({ target: dialog, currentTarget: dialog });
+  assert.equal(closed, 1);
+});
