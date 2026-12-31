@@ -4,7 +4,7 @@ const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const { runReceipts } = require('../team/team.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
-const { readLeadRolesSync } = require('./lead-runs.cjs');
+const { leadDiscussion, listCutOffBatch, readLeadRoles, readLeadRolesSync, roleAnswerRead } = require('./lead-runs.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
@@ -470,6 +470,27 @@ function createDispatchIntake(deps) {
     return removals.length ? Promise.all(removals).then(() => {}) : Promise.resolve();
   }
 
+  // The members the closed app cut off wake the lead once, whichever turns started them. Before the outbox gives any end back they are
+  // listed as one batch, with the others of their turns or discussions that ended and are not told yet. One still at work is left out.
+  async function joinCutOff(s, delivery, current) {
+    const { terminalId, sessionKey, bootstrapFile } = s, ended = [], cut = new Set();
+    const groupOf = run => leadDiscussion(run) ?? run.batch?.id ?? run.id;
+    for (const run of await readLeadRoles(bootstrapFile, { terminalId, sessionKey })) {
+      if (run.origin === 'owner' || roleAnswerRead(run) || deps.hasRoleNotice?.(terminalId, { id: run.id, kind: 'finished' })) continue;
+      // The end a helper signed goes before its receipt, which the read below ends when the helper is gone.
+      let end = await delivery.pendingEnd(run.id);
+      try { end ??= (await deps.readRoleReceipt?.(run.cwd, run.id, bootstrapFile))?.ended; }
+      catch { /* The pane reads it again when it looks after its batches. */ }
+      if (!current()) return;
+      if (!end) continue;
+      ended.push(run);
+      if (end.reason === 'restart-interrupted') cut.add(groupOf(run));
+    }
+    if (cut.size < 2) return;
+    const members = ended.filter(run => cut.has(groupOf(run))).sort((a, b) => a.calledAt - b.calledAt);
+    await listCutOffBatch(bootstrapFile, members.map(run => run.id));
+  }
+
   function bindRoleDelivery(s, project, thread) {
     if (!project || project.kind === 'ssh' || !s.bootstrapFile || !thread) return;
     let entry = inboxes.get(s.terminalId);
@@ -506,6 +527,7 @@ function createDispatchIntake(deps) {
     // The first sweep can replay a missing end before it reaches an already delivered sibling.
     const current = () => !delivery.disposed && s.roleDeliveryId === channel.id;
     void delivery.enqueue(() => deps.restoreBatchNotices?.(s, id => delivery.scan(id, true), current)).catch(error => deps.report?.(error));
+    void delivery.enqueue(() => joinCutOff(s, delivery, current)).catch(error => deps.report?.(error));
     // Once the outbox gave back what it holds, the pane looks after its batches (native-session/host.cjs resumeRoleBatches).
     void delivery.sweep().then(() => {
       if (current()) return deps.resumeRoleBatches?.(s, project);

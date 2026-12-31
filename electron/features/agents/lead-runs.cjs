@@ -427,8 +427,11 @@ function latestLeadRun(old, next) {
 
 // A turn's batch member list, once written, stays: a copy of a run made before the list (its start, a reload, another tool
 // process) may be saved after it, and may win as the later or the ended copy. A start saved after its turn's list was written
-// without it joins no batch: its end wakes the lead on its own.
+// without it joins no batch: its end wakes the lead on its own. The list of the members a closing app cut off (listCutOffBatch) takes
+// the place of their turns' lists, so such a copy does not bring those back. The copy on disk goes first in `copies`.
 function keepBatchMembers(chosen, copies) {
+  const cutOff = copies.find(run => run?.id === chosen.id && run.batch?.cutOff)?.batch;
+  if (cutOff) return { ...chosen, batch: cutOff };
   const id = chosen.batch?.id;
   if (!id || Array.isArray(chosen.batch.members)) return chosen;
   const sealed = copies.find(run => run?.batch?.id === id && Array.isArray(run.batch.members))?.batch;
@@ -504,7 +507,7 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       const current = runs.get(entry.id);
       if (!current) runs.set(entry.id, entry);
       else if (current.out === entry.out && current.artifacts.token === entry.artifacts?.token && latestLeadRun(current, entry) === entry) {
-        Object.assign(current, keepBatchMembers(entry, [current]), { lost: entry.lost });
+        Object.assign(current, keepBatchMembers(entry, [entry, current]), { lost: entry.lost });
       }
     }
     if (saved.some(run => expired(run, now()))) await save([]);
@@ -524,6 +527,17 @@ function sealLeadBatch(bootstrap, id, now = Date.now) {
     if (!runs.length || runs.some(run => Array.isArray(run.batch.members))) return false;
     const batch = { id, members: runs.sort((a, b) => a.calledAt - b.calledAt).map(run => run.id) };
     for (const run of runs) known.set(run.id, { ...run, batch });
+  });
+}
+
+// Lists the runs `ids`, in the lead's order, as one batch: the members the closing app cut off, whichever turns started them, and what
+// ended beside them untold (dispatch-intake.cjs joinCutOff). Each has ended, so their ends are read together, as a discussion's are.
+function listCutOffBatch(bootstrap, ids, now = Date.now) {
+  const session = manifestSession(bootstrap);
+  if (!session) return Promise.resolve();
+  return leadRunWriter(bootstrap, session, now).update(known => {
+    const members = ids.filter(id => known.has(id)), batch = { id: randomUUID(), members, cutOff: true };
+    for (const id of members) known.set(id, { ...known.get(id), batch });
   });
 }
 
@@ -586,6 +600,18 @@ async function findLeadRun(bootstrap, id, session) {
   return runs.find(run => run.id === id && (run.leadScope ?? null) === leadScope);
 }
 const isLeadRun = async (bootstrap, id) => !!await findLeadRun(bootstrap, id);
+
+// What a run said last whose helper went before it saved a result: its answer file, taken as that helper would have
+// (integration/role-artifacts.cjs settleRoleResult). Null when it said nothing.
+async function lastWords(folder) {
+  try {
+    const answer = await readPrivateTextAsync(path.join(folder, 'answer.md'), LEAD_RUN_LIMIT);
+    if (answer === undefined) throw new Error('Unreadable role answer');
+    return answer.trim() ? { source: 'final-text', answer } : null;
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+// `unreadable`: a file of the run could not be read, also when tried again. The end is told all the same, and says so.
 async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
   if (!s?.bootstrapFile || !project || project.kind === 'ssh' || !runId(id)) return null;
   const session = await leadRunSessionAsync(s.bootstrapFile);
@@ -595,15 +621,14 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
   const ran = entry?.route && { route: { ...entry.route, ...(entry.routing?.observed?.model && { model: entry.routing.observed.model }) } };
   const stored = channel && await readStored(project, { id, leadId: channel.id }, entry?.cwd ?? project.path);
   const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? { ...stored, ...ran } : null;
-  if (entry && hasArtifactStamp(entry)) {
-    // Memory owns the saved answer, but only the run's own result file holds its risk declaration.
-    let result;
-    try { result = await readArtifact(entry.artifacts.folder, id); }
-    catch (error) { if (saved?.answer == null) throw error; }
-    if (saved?.answer != null) return Array.isArray(result?.risks) ? { ...saved, risks: result.risks } : saved;
-    if (result) return { ...saved, ...result, seat: entry.seat, ...ran };
-  }
-  return saved;
+  if (!entry) return saved;
+  const stamp = checkArtifactStamp(entry), folder = entry.artifacts?.folder;
+  let unreadable = stamp === 'unknown';
+  const read = action => stamp === 'present' ? retryLeadFile(action).catch(() => { unreadable = true; }) : null;
+  // Memory owns the saved answer, but only the run's own result file holds its risk declaration.
+  const result = await read(() => readArtifact(folder, id));
+  if (saved?.answer != null) return Array.isArray(result?.risks) ? { ...saved, risks: result.risks } : saved;
+  return { ...saved, ...(result ?? await read(() => lastWords(folder))), seat: entry.seat, title: entry.title, ...ran, ...(unreadable && { unreadable }) };
 }
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
@@ -666,13 +691,14 @@ async function supersededLeadFailure(s, project, event, result, deps) {
 // members in the lead's order, each with its folder, whether the lead read it, whether the list still holds it (`gone`) and whether
 // the lead's tools found its receipt lost (`lost`). Null when the run has no batch or the list cannot be read: its end then wakes
 // the lead on its own. The researchers of a discussion are a batch apart from the turn's others: its id is the discussion's, `turn` the
-// turn's, and `discussion` its members known so far, also before the list, with the runs that carry one of them on.
+// turn's, and `discussion` its members known so far, also before the list, with the runs that carry one of them on. The members a closing
+// app cut off (listCutOffBatch) are told together in the same way, those of a discussion among them.
 async function leadBatch(bootstrap, id) {
   const session = await manifestSessionAsync(bootstrap);
   if (!session) return null;
   const { file, projectId, sign, leadScope } = session;
   const runs = (await retryLeadFile(() => readLeadRunsAsync(file, projectId, sign)).catch(() => [])).filter(run => (run.leadScope ?? null) === leadScope);
-  const own = runs.find(run => run.id === id), batch = own?.batch, discussion = leadDiscussion(own);
+  const own = runs.find(run => run.id === id), batch = own?.batch, discussion = !batch?.cutOff && leadDiscussion(own);
   const member = (id, run) => ({ id, cwd: run?.cwd ?? null, gone: !run, read: !!run && answerRead(run), lost: run?.lost === true });
   if (discussion) {
     const group = runs.filter(run => leadDiscussion(run) === discussion).sort((a, b) => a.calledAt - b.calledAt);
@@ -683,6 +709,10 @@ async function leadBatch(bootstrap, id) {
   if (!runId(batch?.id)) return null;
   const listed = Array.isArray(batch.members) && batch.members.length <= 64 && batch.members.every(runId) ? batch.members : null;
   const entry = member => runs.find(run => run.id === member && run.batch?.id === batch.id);
+  if (batch.cutOff && listed) {
+    const members = listed.map(id => member(id, entry(id)));
+    return { id: batch.id, members, discussion: members };
+  }
   return { id: batch.id, members: listed?.filter(id => !leadDiscussion(entry(id))).map(id => member(id, entry(id))) ?? null };
 }
 
@@ -742,13 +772,18 @@ function roleNotes(id, result, limit = NOTES_LIMIT) {
 // from those that answered.
 const researcherAsks = ({ route, needsDecision, needsApproval }) => !!route?.discussion && [needsDecision, needsApproval].some(list => list?.length > 0);
 
+// A cut-off member is named with its task and its last words, or said to have left none; so is one whose answer cannot be read.
 function roleEndText(event, result, limit = Infinity) {
-  if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
+  const said = typeof result?.answer === 'string' && !!result.answer.trim(), cutOff = event.reason === 'restart-interrupted';
+  if (!said && !(result && (cutOff || result.unreadable))) return roleEndNotice(event);
   const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${noticeOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`];
+  if (cutOff && result.title) parts.push(`Task: ${oneLine(result.title).replaceAll('[Agentrix]', 'Agentrix')}`);
   if (failureReason(event)) parts.push(`Reason: ${failureReason(event)}`);
   if (result.route) parts.push(`Model: ${event.model && event.model !== 'unreported' ? event.model : result.route.model} · ${event.effort ?? result.route.effort}`);
   if (researcherAsks(result)) parts.push('Asked: this researcher ended with a question or an approval, so its words below may be no answer to the discussion.');
-  parts.push(result.answer);
+  if (said) parts.push(result.answer);
+  else if (!result.unreadable) parts.push('It left no last words.');
+  if (result.unreadable) parts.push(`A file with its answer could not be read. Try again with role_result, run ${event.id}.`);
   for (const item of Array.isArray(result.needsDecision) ? result.needsDecision : []) {
     parts.push([`Decision: ${item.question}`, ...(item.options ?? []).map(option => `- ${option.label}: ${option.effect}`),
       `Recommendation: ${item.recommendation}`].join('\n'));
@@ -955,7 +990,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, retireRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, sealLeadBatch, listCutOffBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, isLetterText, roleAnswerRead: answerRead,
   rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile, writeLeadPosition, readLeadPosition };
 

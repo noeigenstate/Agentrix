@@ -33,6 +33,8 @@ const { resolveDbPath, openMemoryDb } = require('../memory/db.cjs');
 const CHECK_MS = 10_000;
 // How long a listed batch's end waits for the ends that come with it before it wakes the lead.
 const COALESCE_MS = 1500;
+// How long a look waits for one read of the records. One with no answer by then counts as failed, and its late answer changes nothing.
+const READ_MS = 10_000;
 const SEAL_MS = 120_000;
 const HOLD_MS = 5 * 60_000;
 // The longest an end waits for a batch its turn never listed, whatever the turn file says: a turn's end can be lost (one the router
@@ -198,7 +200,7 @@ function createRoleBatches(deps, send) {
   const lanes = new Map();
   // The ends of each pane let go whose notice is not handed over yet: an end of their own that comes meanwhile is in that notice.
   const leaving = new Map();
-  const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
+  const coalesceMs = deps.coalesceMs ?? COALESCE_MS, batchPollMs = Math.min(CHECK_MS, Math.max(100, coalesceMs));
   const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   // Keep this map until discard so a lookup can tell whether its pane was closed while it read the batch.
   const pane = id => panes.get(id) ?? panes.set(id, new Map()).get(id);
@@ -259,7 +261,7 @@ function createRoleBatches(deps, send) {
       const due = batch.discussion ? discussionDue(entry, running, stuck) : stuck.size || deps.now() - entry.since >= coalesceMs;
       if (due) return letGo(entry, batch, false, runningNote(running, stuck), stuck);
     }
-    poll(entry, batch.members && !batch.discussion ? Math.min(CHECK_MS, Math.max(100, coalesceMs)) : CHECK_MS);
+    poll(entry, batch.members && !batch.discussion ? batchPollMs : CHECK_MS);
   }
 
   // Whether a discussion's ends go before its last: with a member newly found stuck, or with none left worth the wait.
@@ -269,32 +271,47 @@ function createRoleBatches(deps, send) {
       || running.every(({ id }) => stuck.has(id) || deps.now() - entry.unread?.get(id) >= HOLD_MS);
   }
 
-  function unpoll(entry) {
-    const ms = entry.every;
-    if (ms === undefined) return;
-    entry.every = undefined;
-    const bucket = buckets.get(ms);
-    if (!bucket || !bucket.entries.delete(entry) || bucket.entries.size) return;
-    buckets.delete(ms);
-    bucket.stop?.();
-  }
-
-  // Shares one timer per poll interval across waiting batches; moves the entry when its interval changes.
-  function poll(entry, ms = entry.every ?? CHECK_MS) {
-    if (entry.every === ms && buckets.get(ms)?.entries.has(entry)) return;
-    unpoll(entry);
-    entry.every = ms;
+  // Calls `tick` every `ms` on the one timer all ticks of that interval share. Returns what ends it.
+  function repeat(tick, ms) {
     let bucket = buckets.get(ms);
     if (!bucket) {
-      bucket = { entries: new Set(), stop: null };
-      bucket.stop = deps.every(() => Promise.all([...bucket.entries].map(item => check(item).catch(deps.report))), ms);
+      bucket = { ticks: new Set(), stop: null };
+      bucket.stop = deps.every(() => Promise.all([...bucket.ticks].map(call => call())), ms);
       buckets.set(ms, bucket);
     }
-    bucket.entries.add(entry);
+    bucket.ticks.add(tick);
+    return () => {
+      if (!bucket.ticks.delete(tick) || bucket.ticks.size) return;
+      buckets.delete(ms);
+      bucket.stop?.();
+    };
+  }
+
+  function unpoll(entry) {
+    entry.stopPoll?.();
+    entry.every = entry.stopPoll = undefined;
+  }
+
+  // Looks at the entry every `ms`; moves it when its interval changes. A tick during a look asks for no other: with a read that
+  // never answers each look would bring the next, and whoever waits for the look would wait on.
+  function poll(entry, ms = entry.every ?? CHECK_MS) {
+    if (entry.every === ms) return;
+    unpoll(entry);
+    entry.every = ms;
+    entry.stopPoll = repeat(() => (entry.checking ?? check(entry)).catch(deps.report), ms);
+  }
+
+  // The answer of a look's `reading`, or `failed` once READ_MS passed or the wait is over.
+  function answerOf(entry, reading, failed) {
+    const { promise, resolve, reject } = Promise.withResolvers(), since = deps.now();
+    const stop = repeat(() => { if (deps.now() - since >= READ_MS) entry.giveUp(); }, batchPollMs);
+    entry.giveUp = () => { stop(); resolve(failed); };
+    Promise.resolve(reading).then(resolve, reject).finally(stop);
+    return promise;
   }
 
   // One look of a wait at a time: a call while one runs asks for one more look after it and shares its end, so a slow receipt
-  // read never piles up looks from the timer, the turn's end and the first hold.
+  // read never piles up looks from the turn's end, a flush and the first hold.
   function check(entry) {
     if (entry.checking) { entry.again = true; return entry.checking; }
     entry.checking = (async () => {
@@ -323,26 +340,29 @@ function createRoleBatches(deps, send) {
     entry.awaySince = null;
     // A receipt belongs to the conversation whose signed list we read, even if the pane changes before the result arrives.
     const binding = deps.bindingOf?.(entry.terminalId);
-    const batch = listed(entry, await deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null));
+    const batch = listed(entry, await answerOf(entry, deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null), null));
     if (entry.released) return;
     const project = entry.project ?? entry.held.values().next().value.project;
     let pressing = false, unbegun = false, members = batch?.members;
     for (const member of members ?? []) {
       if (finished(entry, member) || !member.cwd) continue;
       // Nothing (undefined) when it could not be read now; null when it has none.
-      const receipt = deps.readReceipt ? await Promise.resolve(deps.readReceipt(member.cwd, member.id, bootstrap)).catch(() => undefined) : null;
+      const asked = deps.now();
+      const receipt = deps.readReceipt
+        ? await answerOf(entry, Promise.resolve(deps.readReceipt(member.cwd, member.id, bootstrap)).catch(() => undefined)) : null;
       if (entry.released) return;
       if (finished(entry, member)) continue;
       if (receipt?.waiting && entry.held.size && !(batch.discussion && receipt.waiting.kind === 'resources')) return letGo(entry, batch);
       if (receipt) entry.unread?.delete(member.id);
-      else if (entry.held.size && !entry.unread?.has(member.id)) (entry.unread ??= new Map()).set(member.id, deps.now());
+      else if (entry.held.size && !entry.unread?.has(member.id)) (entry.unread ??= new Map()).set(member.id, asked);
       const event = receiptEnd(member.id, receipt);
       // A member not known to have begun keeps the watch, its receipt unread included: only a begun one ends through the app.
       unbegun ||= !event && receipt !== null && !receipt?.admitted && !receipt?.started;
       if (!event) continue;
-      const result = await Promise.resolve(deps.readResult?.(entry.terminalId, project, member.id, binding)).catch(() => null) ?? null;
-      // A receipt cannot settle which conversation owns a pending signed end. The inbox will release it.
-      const deferred = await deps.awaitingVerification?.(entry.terminalId, member.id);
+      const result = await answerOf(entry, Promise.resolve(deps.readResult?.(entry.terminalId, project, member.id, binding)).catch(() => null), null) ?? null;
+      if (entry.released) return;
+      // A receipt cannot settle which conversation owns a pending signed end. The inbox will release it. No answer leaves that open too.
+      const deferred = await answerOf(entry, deps.awaitingVerification?.(entry.terminalId, member.id), true);
       if (entry.released) return;
       if (finished(entry, member)) continue;
       if (deferred) {
@@ -369,10 +389,15 @@ function createRoleBatches(deps, send) {
     await (pressing ? letGo(entry, batch) : settle(entry, batch, members));
   }
 
-  // Ends a wait: a later end of its batch waits anew.
-  function forget(entry) {
+  function endWait(entry) {
     entry.released = true;
     unpoll(entry);
+    entry.giveUp?.();
+  }
+
+  // Ends a wait: a later end of its batch waits anew.
+  function forget(entry) {
+    endWait(entry);
     const entries = panes.get(entry.terminalId);
     if (entries?.get(entry.id) === entry) entries.delete(entry.id);
   }
@@ -531,9 +556,10 @@ function createRoleBatches(deps, send) {
     },
     // Lets every wait of the pane that holds an end go now, naming the members still running. A watch that holds none keeps
     // watching: only its look ends a member that never begins. A discussion's wait only looks: nothing but its own rules splits it.
+    // So does a wait whose records are being read now: the ends that read finds go with it.
     flush(terminalId) {
       return Promise.all([...panes.get(terminalId)?.values() ?? []].filter(entry => entry.held.size).map(entry => {
-        if (entry.batch?.discussion) return check(entry).catch(deps.report);
+        if (entry.checking || entry.batch?.discussion) return check(entry).catch(deps.report);
         const running = entry.batch?.members?.filter(member => !finished(entry, member)) ?? [];
         return letGo(entry, entry.batch, !entry.batch?.members, runningNote(running, new Map()));
       }));
@@ -543,8 +569,7 @@ function createRoleBatches(deps, send) {
     },
     discard(terminalId) {
       for (const entry of panes.get(terminalId)?.values() ?? []) {
-        entry.released = true;
-        unpoll(entry);
+        endWait(entry);
         for (const notice of entry.held.values()) notice.release?.(false);
       }
       for (const controller of checks.get(terminalId) ?? []) controller.abort();
