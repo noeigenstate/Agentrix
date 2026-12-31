@@ -16,9 +16,10 @@ const risksOf = state => state.rounds.flatMap(round => round.risks);
 // A reminder's key stands for exactly the runs its text names, so one that was refused can never hold back a later one.
 const keyOf = ids => `risk-${createHash('sha256').update(ids.join()).digest('hex')}`;
 const readable = round => Array.isArray(round?.risks) && round.risks.every(risk => typeof risk?.id === 'string');
+const valid = data => data?.version === 1 && Array.isArray(data.rounds);
 // A damaged round or named check is skipped, so it cannot stop the reminders of the others.
 function load(file) {
-  const state = readJson(file, { version: 1, rounds: [] }, { validate: data => data?.version === 1 && Array.isArray(data.rounds) });
+  const state = readJson(file, { version: 1, rounds: [] }, { validate: valid });
   const named = [state.named ?? []].flat().filter(run => Array.isArray(run?.runIds));
   return { ...state, rounds: state.rounds.filter(readable), named };
 }
@@ -29,10 +30,10 @@ function prompt(ids, seats) {
     + (seats.length ? `For what the runs' own tests show or the task does not ask for, call ${waive} Give the rest now, without waiting for other parts, to a readOnly check by ${seats.join(' or ')}.`
       : `This team has no seat that checks: name these ids in full in another readOnly role's brief, or record another review with ${waive}`);
 }
+const deliveryFile = (session, name) => path.join(path.dirname(path.dirname(session.bootstrapFile)), 'role-delivery', session.roleDeliveryId, name);
 function hasFile(session, name) {
   if (!session?.bootstrapFile || !CHANNEL_ID.test(session.roleDeliveryId)) return false;
-  const file = path.join(path.dirname(path.dirname(session.bootstrapFile)), 'role-delivery', session.roleDeliveryId, name);
-  return !!fs.lstatSync(file, { throwIfNoEntry: false });
+  return !!fs.lstatSync(deliveryFile(session, name), { throwIfNoEntry: false });
 }
 const hasRiskFile = session => hasFile(session, 'risk-checks.json');
 
@@ -48,7 +49,7 @@ function settle(state) {
   }
 }
 
-function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky, allow, title }) {
+function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky, allow, title, seat }) {
   let round = state.rounds.find(row => row.id === roundId), changed = false;
   if (!round) state.rounds.push(round = { id: roundId, risks: [] });
   // A second notice of a check may no longer find its brief: what the first one recorded stays.
@@ -62,7 +63,7 @@ function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, r
     changed = true;
   }
   if (risky && !round.risks.some(item => item.id === id)) {
-    round.risks.push({ id, endedAt, allow, title });
+    round.risks.push({ id, endedAt, allow, title, seat });
     changed = true;
   }
   if (changed) settle(state);
@@ -228,7 +229,7 @@ function createRiskChecks(deps, running) {
     state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? lastRounds.get(s.roleDeliveryId) ?? run.leadTurn ?? event.id;
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
-    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky, allow: run.allow, title: run.title };
+    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky, allow: run.allow, title: run.title, seat: run.seat };
     if (recordEnd(state, id, end)) writeJson(ctx.file, state);
     return risky ? () => mark(ctx.file, [event.id], 'sent') : undefined;
   }
@@ -254,6 +255,16 @@ function createRiskChecks(deps, running) {
     writeJson(ctx.file, ctx.state);
     const waived = waivable.map(risk => risk.id), left = [...selected].filter(id => !waived.includes(id));
     return { available: true, runIds: waived, ...(left.length && { notPending: left }) };
+  }
+
+  // The risks of the project's open conversations that nobody checked or waived, each with the seat as it was called, null where an older version
+  // recorded none. A record that cannot be read, or a damaged round, may hold one: it throws and leaves the file, where `load` goes on without them.
+  function pendingChecks(projectId) {
+    return [...deps.sessions.values()].filter(s => s.projectId === projectId && s.nativeStructured && hasRiskFile(s)).flatMap(s => {
+      const state = JSON.parse(fs.readFileSync(deliveryFile(s, 'risk-checks.json'), 'utf8'));
+      if (!valid(state) || !state.rounds.every(readable)) throw new Error('A risk check record is damaged.');
+      return risksOf(state).filter(pending).map(({ id, seat }) => ({ id, seat: seat ?? null }));
+    });
   }
 
   // The open risks of every round whose handbacks have all reached the lead.
@@ -324,7 +335,7 @@ function createRiskChecks(deps, running) {
       { itemId: `notice:risk-${unwarned[0].id}` });
   }
 
-  return { observe, lines, waiveCheck, turnEnded, resume };
+  return { observe, lines, waiveCheck, pendingChecks, turnEnded, resume };
 }
 
 module.exports = { createRiskChecks };

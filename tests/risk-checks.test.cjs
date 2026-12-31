@@ -18,6 +18,9 @@ const { createRoleTools } = require('../integration/role-tools.cjs');
 const { readRoleResultFile } = require('../integration/role-artifacts.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { RoutingStore } = require('../electron/features/routing/store.cjs');
+const { createTeamEdits } = require('../electron/features/routing/team-edit.cjs');
+const { updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
@@ -56,7 +59,7 @@ async function pane(t, readRoleReceipt) {
     return result;
   } });
   const { address } = await control.listen();
-  t.after(async () => { control.close(); await router?.close(); s?.completionWork.reset(); host.discardRoleEnds('pane'); fs.rmSync(directory, { recursive: true, force: true }); });
+  t.after(async () => { control.close(); await router?.close(); s?.completionWork.reset(); host.discardRoleEnds('pane'); host.routing.close?.(); fs.rmSync(directory, { recursive: true, force: true }); });
   async function restart(thread = 'thread', source) {
     await router?.close();
     const bootstrapFile = path.join(fs.mkdtempSync(path.join(directory, 'runtime-')), 'pane.json');
@@ -924,4 +927,73 @@ test('a damaged round or named check of the record is skipped and the other chan
     await h.begin(); await h.end();
     assert.equal(h.shown.length, 1);
   }
+});
+
+// The pane's lead with a real team and edit_team behind it, whose pending checks come from the conversation's own record.
+async function team(t) {
+  const h = await pane(t), { host, project } = h, dataDir = path.join(host.directory, 'profile'), errors = [];
+  const store = host.routing = new RoutingStore({ dataDir, guideFile: require.resolve('../resources/routing/model-routing.md'), getProjects: () => [project],
+    getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }), report: assert.ifError, changed() {} });
+  const roles = { developer: { ...seat, enabled: true }, qa: { ...seat, enabled: true },
+    'x-role-1': { ...seat, name: '翻译', definition: { description: 'Translate.', access: 'scoped' }, enabled: true } };
+  assert.equal(store.setRouting('project', project.id, { conductor: true, roles }, store.seatsInfo(project.id).routing.digest).ok, true);
+  const seats = () => updateDispatchSeats(h.s.bootstrapFile, store.dispatchSeats(project.id));
+  const edits = createTeamEdits({ dataDir, routing: () => store, calls: () => [], pendingChecks: id => host.pendingChecks(id), report: error => errors.push(error),
+    decisions: { stand() {}, clear() {} }, sessionOf: id => host.sessions.get(id), wakeLead() {},
+    rooms: { teamOrigin: () => ({ segmentId: 's', speaker: { kind: 'agent', role: 'lead' } }), teamHolds: () => true, teamChange: async () => true } });
+  seats();
+  await h.begin('owner');
+  return { h, errors, edit: (action, role) => edits.edit(h.s, project, { action, role }),
+    async restart() { await h.restart(); seats(); },
+    async run(name, value, options) {
+      const id = await h.launch(name, true, options);
+      await h.finish(id, value);
+      await h.tools.role_result({ id });
+      return id;
+    } };
+}
+
+test('a member whose handback waits for its risk check is neither switched off nor removed; its check or a waiver frees it, also after a restart', async t => {
+  for (const settled of ['check', 'waiver']) for (const again of [false, true]) {
+    const { h, edit, restart, run } = await team(t), first = await h.launch('x-role-1'), id = await run('x-role-1');
+    assert.equal(h.state().rounds[0].risks[0].seat, 'x-role-1#2', 'a copy at work beside the first');
+    await h.finish(first, []);
+    await h.tools.role_result({ id: first });
+    if (again) await restart();
+    for (const action of ['disable', 'remove']) assert.match((await edit(action, 'x-role-1')).refused, new RegExp(`risk check of what x-role-1 .*${id}.*waive_check`));
+    assert.match((await edit('disable', 'qa')).refused, /last role that checks/);
+    if (settled === 'check') await run('qa', [], { readOnly: true });
+    else assert.equal((await h.tools.waive_check({ runIds: [id], reason: 'Covered' })).available, true);
+    if (again) await restart();
+    for (const [action, role] of [['disable', 'x-role-1'], ['remove', 'x-role-1'], ['disable', 'qa']]) assert.equal((await edit(action, role)).state, 'done', `${settled} ${action}`);
+  }
+});
+
+test('a pending check of a record without seats holds back every member until it is waived, and one of another project none', async t => {
+  const { h, edit, run } = await team(t), id = await run('x-role-1'), state = h.state();
+  delete state.rounds[0].risks[0].seat;
+  h.saveState(state);
+  assert.deepEqual([h.host.pendingChecks('project'), h.host.pendingChecks('other')], [[{ id, seat: null }], []]);
+  assert.match((await edit('disable', 'developer')).refused, new RegExp(id));
+  await h.tools.waive_check({ runIds: [id], reason: 'Covered' });
+  assert.equal((await edit('disable', 'developer')).state, 'done');
+});
+
+test('a damaged or unreadable risk record refuses to switch off or remove in words and is left as it is', async t => {
+  const { h, errors, edit, run } = await team(t);
+  await run('x-role-1');
+  const good = h.state();
+  for (const damaged of ['text', { version: 1 }, { ...good, rounds: [{ id: 'x' }, ...good.rounds] }]) {
+    h.saveState(damaged);
+    for (const action of ['disable', 'remove']) assert.match((await edit(action, 'x-role-1')).refused, /risk checks cannot be read now\. Nothing was changed/);
+    assert.deepEqual(h.state(), damaged);
+  }
+  h.saveState(good);
+  const { readFileSync } = fs;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (String(file).endsWith('risk-checks.json')) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+    return readFileSync(file, ...rest);
+  });
+  assert.match((await edit('disable', 'x-role-1')).refused, /risk checks cannot be read now/);
+  assert.equal(errors.length, 7);
 });

@@ -1158,6 +1158,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           await bind(id);
           const run = register(id, store && { receipts: { directory: path.dirname(store.directory), board: store.board, cwd: fs.realpathSync.native(work) } });
           await launchRegistry?.save([run]);
+          // Listed first, then the team once more: main takes a role off and then reads the list (routing/team-edit.cjs giveWay).
+          if (!Object.hasOwn(liveSeatMap(bootstrap) ?? {}, launchSeat(seat, enabled))) throw new Error(`Seat ${seat} is no longer an enabled role on this team.`);
         },
         ...(launched && { onLaunched: launched.resolve }),
         onTiming: status => {

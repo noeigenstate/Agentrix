@@ -994,7 +994,7 @@ function createRoleDelivery(deps) {
     return gate.promise;
   }
   return {
-    waiveCheck: risks.waiveCheck,
+    waiveCheck: risks.waiveCheck, pendingChecks: risks.pendingChecks,
     stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts. `sent` runs as it is handed over
     // and may return what follows its receipt; `taken` runs once the lead has it. `lasts`: its sender does not tell it again after an app restart.

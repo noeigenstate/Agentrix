@@ -13,7 +13,7 @@ Apply these as they stand; do not weigh them again. For anything not listed, dec
 - **Look:** one dark theme, no choice of theme.
 - **Animations** follow the screen's own rate, without an upper limit.
 - **More members than the computer has room for:** the extra ones wait, say so, and start when there is room.
-- **Team:** every member can be trusted: right answers come first, then speed, then token use. Work too complex for one model in one go is solved step by step, with checks the team builds for it. Members can be made by asking the lead; the form shows the same.
+- **Team:** every member can be trusted: right answers come first, then speed, then token use. Work too complex for one model in one go is solved step by step, with checks the team builds for it. Methods from other people or products are ideas to screen, never rules to follow: one stays only if our own test results get better, whoever recommends it. Members can be made by asking the lead; the form shows the same.
 - **Ideas from outside** are written down and discussed with the owner before any is built, small ones too.
 - **Functions for testing or tuning** are not shown to users.
 - **After an unexpected exit** the app opens again by itself, and the cause is still looked for.

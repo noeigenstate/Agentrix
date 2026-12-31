@@ -4937,5 +4937,6 @@
   "成员窗口更宽敞": "A roomier member window",
   "窗口够宽时，左边看步骤，右边看最近说的话或汇报；停止按钮写明了文字。": "In a wide window, steps stand at the left and the latest words or the report at the right. The Stop button now has a label.",
   "附件不见了会提醒": "Missing attachments are caught",
-  "附加的文件已经不在时，消息不会发出，并告诉你是哪个文件。": "If an attached file no longer exists, the message is held back and you are told which file is missing."
+  "附加的文件已经不在时，消息不会发出，并告诉你是哪个文件。": "If an attached file no longer exists, the message is held back and you are told which file is missing.",
+  "请先撤销新建的角色“{name}”，它占着这个角色原来的位置。": "First undo creating the role “{name}”: it has taken this role's place."
 }

@@ -21,7 +21,7 @@ const { registerApplicationIpc, runningWork, createTurnHold, createTypedDrafts, 
 const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { ownerDecisionsOf } = require('./app/owner-decisions.cjs');
-const { readLeadRoles, readLeadTurn } = require('./features/agents/lead-runs.cjs');
+const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
 const { createPublicState, createStateBroadcaster, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
@@ -607,7 +607,6 @@ app.whenReady()
       getProjects: () => store.projects, loaded: () => isWorkspaceLoaded(store), getAgents: () => agents.cliStates(), getUsedSeats: runFacts.readUsedSeats, getUsedSeatsAsync: runFacts.readUsedSeatsAsync,
       changed: (leadMoves, savedProjectId) => {
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
-        teamEdits?.settingsChanged();
         send('routing:changed');
         // A mode switch changes which sub-agents are listed as members.
         scheduleState();
@@ -616,7 +615,7 @@ app.whenReady()
       routingNote: () => routingNote(app.getPath('userData')) });
     routing.syncWatchers();
     teamEdits = createTeamEdits({ dataDir: app.getPath('userData'), routing: () => routing, rooms: roomHost, translate: t, report,
-      ownerTurn: session => readLeadTurn(session.bootstrapFile)?.state === 'owner',
+      pendingChecks: host.pendingChecks,
       calls: projectId => [...sessions.values()].filter(s => s.projectId === projectId).flatMap(s => [...s.calls?.calls.values() ?? []]),
       decisions: ownerDecisionsOf(sessions), sessionOf: id => sessions.get(id), wakeLead });
     Object.assign(host, { editTeam: teamEdits.edit, showTeamQuestions: teamEdits.showQuestions, tellTeam: teamEdits.tell });

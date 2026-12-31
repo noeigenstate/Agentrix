@@ -12,7 +12,7 @@ const { updateBootstrapMode, updateDispatchSeats } = require('../electron/featur
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { createOwnerDecisions } = require('../electron/app/owner-decisions.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
-const { isNoticeText, readLeadTurn, rememberOwnerInput, trackLeadTurn, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
+const { isNoticeText } = require('../electron/features/agents/lead-runs.cjs');
 const { editTeamTool } = require('../electron/features/team/edit-team.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
@@ -22,16 +22,16 @@ function setup(t, roles = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-team-edit-'))), dataDir = path.join(root, 'profile');
   const project = { id: 'p', name: 'Local', kind: 'local', path: path.join(root, 'project'), terminals: [{ id: 'pane' }] }, ssh = { id: 'ssh', kind: 'ssh', name: 'Remote', path: '/srv/app' };
   fs.mkdirSync(project.path);
-  const h = { root, project, ssh, session: { terminalId: 'pane' }, owner: true, open: true, shows: true, calls: [], lines: new Map(), errors: [], published: () => {},
-    segments: ['s'], sessions: new Map(), wakes: [], flashes: 0 };
+  const h = { root, project, ssh, session: { terminalId: 'pane' }, open: true, shows: true, calls: [], lines: new Map(), errors: [], published: () => {},
+    segments: ['s'], sessions: new Map(), wakes: [], flashes: 0, checks: [] };
   h.wake = (_terminal, _project, notice) => { h.wakes.push(notice); };
   h.openStore = () => { h.store?.close(); h.store = new RoutingStore({ dataDir, guideFile: path.join(__dirname, '../resources/routing/model-routing.md'), getProjects: () => [project, ssh],
     getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }), report: error => h.errors.push(error),
-    changed: () => { h.edits?.settingsChanged(); h.published(); } }); };
+    changed: () => h.published() }); };
   h.openStore();
   h.restart = () => {
     h.decisions = createOwnerDecisions({ window: { isDestroyed: () => false, isFocused: () => false, flashFrame: on => { if (on) h.flashes++; } } });
-    h.edits = createTeamEdits({ dataDir, routing: () => h.store, ownerTurn: () => h.owner, calls: () => h.calls, translate: text => 'T:' + text,
+    h.edits = createTeamEdits({ dataDir, routing: () => h.store, calls: () => h.calls, pendingChecks: () => h.checks, translate: text => 'T:' + text,
     decisions: h.decisions, sessionOf: id => h.sessions.get(id), wakeLead: (...args) => h.wake(...args),
     report: error => h.errors.push(error), rooms: {
       teamOrigin() { if (!h.open) throw new Error('项目或窗格已关闭。'); return { segmentId: 's', speaker: { kind: 'agent', role: 'lead' } }; },
@@ -87,23 +87,66 @@ function setup(t, roles = {}) {
 const developer = { enabled: true, model: 'sonnet', effort: 'high' };
 const create = { action: 'create', name: '翻译', description: 'Translate the texts.' };
 
-test('create, change and remove need a message of the owner in the turn; enable, and disable of the lead’s own enable, do not', async t => {
+test('the lead creates, changes, enables, switches off and removes roles in a turn without a message of the owner, and each can be undone after a restart', async t => {
   const h = setup(t);
-  const { role } = await h.edit(create);
-  h.owner = false;
-  for (const payload of [create, { action: 'change', role: role.seat, access: 'scoped' }, { action: 'remove', role: role.seat }]) {
-    assert.match((await h.edit(payload)).refused, /needs a message of the owner in this turn/);
-  }
-  assert.match((await h.edit({ action: 'disable', role: 'developer' })).refused, /only a role you switched on yourself/);
-  assert.equal((await h.edit({ action: 'enable', role: 'qa' })).state, 'done');
-  assert.equal((await h.edit({ action: 'disable', role: 'qa' })).role.enabled, false);
-  // The owner switched it off and on again: it is theirs now.
-  await h.edit({ action: 'enable', role: 'qa' });
-  const on = h.roles();
-  h.save({ ...on, qa: { ...on.qa, enabled: false } });
-  h.save(on);
-  assert.match((await h.edit({ action: 'disable', role: 'qa' })).refused, /only a role you switched on yourself/);
-  assert.equal(h.role('qa').enabled, true);
+  const made = await h.edit(create), seat = made.role.seat;
+  const changed = await h.edit({ action: 'change', role: seat, description: 'Translate all texts.' });
+  const gone = await h.edit({ action: 'remove', role: seat }), on = await h.edit({ action: 'enable', role: 'qa' });
+  const off = await h.edit({ action: 'disable', role: 'developer' });
+  assert.deepEqual([made, changed, gone, on, off].map(({ state, changeId }) => [state, h.lines.get(changeId)?.undoable]), Array(5).fill(['done', true]));
+  assert.equal(h.role('developer').enabled, false, 'one the owner switched on');
+  h.restart();
+  for (const { changeId } of [gone, off]) await h.answer(changeId, 'undo');
+  assert.deepEqual([h.role(seat).name, h.role('developer').enabled, h.lines.get(off.changeId).state], ['翻译', true, 'undone']);
+  assert.match((await h.edit({ action: 'disable', role: 'orchestrator' })).refused, /lead's own seat/);
+  const { description } = editTeamTool((name, text, properties) => ({ name, description: text, inputSchema: { properties } }), () => true).tool;
+  assert.match(description, /Works in any turn\. .*\(new: scoped\)/);
+  assert.doesNotMatch(description, /disable only/);
+});
+
+test('a brand-new role may change files without asking; a copy has what its source has now: more waits for the owner', async t => {
+  const h = setup(t);
+  const state = async payload => (await h.edit(payload)).state;
+  const fresh = await h.edit({ ...create, access: 'scoped' });
+  assert.deepEqual([fresh.state, h.access(fresh.role.seat)], ['done', 'scoped']);
+  assert.equal((await h.edit({ ...create, name: '校对' })).role.access, 'read', 'unless asked for');
+  assert.equal(await state({ ...create, name: '全能', access: 'all' }), 'asking');
+  assert.equal(await state({ action: 'change', role: 'x-role-2', access: 'scoped' }), 'asking', 'an existing one');
+  const copy = await h.edit({ action: 'create', name: '开发二', from: 'developer' }), { seat } = copy.role;
+  assert.deepEqual([copy.state, copy.role.access], ['done', 'scoped']);
+  assert.equal(await state({ action: 'change', role: seat, access: 'read' }), 'done');
+  assert.equal((await h.edit({ action: 'create', name: '开发三', from: seat })).role.access, 'read', 'what the source has now');
+  assert.equal(await state({ action: 'create', name: '开发四', from: seat, access: 'scoped' }), 'asking', 'a copy of a reader');
+  assert.equal(await state({ action: 'create', name: '开发五', from: 'developer', access: 'all' }), 'asking');
+  assert.equal(await state({ action: 'remove', role: seat }), 'done');
+  const again = await h.edit({ action: 'create', name: '开发二', from: 'developer' });
+  assert.deepEqual([again.state, again.role.seat, h.access(seat)], ['done', seat, 'scoped'], 'new, though a reader had its name and seat id');
+});
+
+test('full access for a new role always waits for the owner, also under a removed one’s name or seat id and after a restart', async t => {
+  const h = setup(t), all = { ...create, access: 'all' }, first = await h.edit(all), { seat } = first.role;
+  await h.answer(first.changeId, 'allow');
+  assert.equal((await h.edit({ action: 'create', name: '翻译二', from: seat })).state, 'asking', 'a copy of one that has it');
+  assert.equal((await h.edit({ action: 'remove', role: seat })).state, 'done');
+  h.restart();
+  const byId = await h.edit({ ...all, name: '校对' }), byName = await h.edit({ ...all, from: 'developer' });
+  h.restart();
+  assert.deepEqual([byId, byName].map(({ state, role }) => [state, role.seat, h.role(role.seat)]), [['asking', seat, undefined], ['asking', 'x-developer-1', undefined]]);
+  await h.answer(byId.changeId, 'allow');
+  await h.answer(byName.changeId, 'decline');
+  assert.deepEqual([h.role(seat).name, h.access(seat), h.role('x-developer-1')], ['校对', 'all', undefined]);
+});
+
+test('an undo of a removal restores the role exactly, and while a new one has its seat id says which to undo first', async t => {
+  const h = setup(t), config = () => h.store.seatsInfo('p').config, { role: { seat } } = await h.edit({ ...create, access: 'scoped', model: 'opus' });
+  await h.edit({ ...create, name: '后来' });
+  const whole = config(), gone = await h.edit({ action: 'remove', role: seat }), next = await h.edit({ ...create, name: '校对' });
+  assert.equal(next.role.seat, seat);
+  h.restart();
+  await assert.rejects(h.answer(gone.changeId, 'undo'), /^Error: 请先撤销新建的角色“校对”/);
+  assert.deepEqual([h.role(seat).name, h.lines.get(gone.changeId).state], ['校对', 'done']);
+  for (const { changeId } of [next, gone]) await h.answer(changeId, 'undo');
+  assert.deepEqual(config(), whole);
 });
 
 test('access to everything, or wider than before, waits for the owner; narrower does not', async t => {
@@ -119,7 +162,6 @@ test('access to everything, or wider than before, waits for the owner; narrower 
   assert.deepEqual([h.lines.get(wider.changeId).state, h.role(all.role.seat).definition.access], ['declined', 'read']);
   await assert.rejects(h.answer(wider.changeId, 'allow'), /已经处理过/);
   h.save({ 'x-boss-1': { name: '全能', definition: { description: 'All.', access: 'all' }, enabled: false } });
-  h.owner = false;
   assert.equal((await h.edit({ action: 'enable', role: 'x-boss-1' })).state, 'asking', 'switching on a role with full access asks too');
 });
 
@@ -232,26 +274,34 @@ test('a closed conversation gets no answer applied, and a change it cannot show 
   assert.deepEqual([h.role(role.seat), h.role('qa').enabled], [undefined, false]);
 });
 
-test('edit_team reaches main over the lead’s own channel, and the role it enabled starts in the same turn', async t => {
-  const h = setup(t), bootstrap = path.join(h.root, 'pane.json'), started = [];
-  const session = Object.assign(h.session, { projectId: 'p', agent: 'claude', cliActive: true, sessionKey: randomUUID(), controlCapability: randomUUID() });
+// The lead's real tools over the real control channel, in a pane whose signed run list main reads. engine: what start_role launches with.
+async function connect(t, h, engine) {
+  const bootstrap = path.join(h.root, 'pane.json');
+  const session = Object.assign(h.session, { projectId: 'p', agent: 'claude', cliActive: true, sessionKey: randomUUID(), controlCapability: randomUUID(), bootstrapFile: bootstrap });
+  h.sessions.set('pane', session);
   const control = createDispatchControl({ async resolveRun(registration) {
-    const result = await resolveRegistration({ sessions: new Map([['pane', session]]), store: { findTerminal: () => ({ project: h.project }) },
+    const result = await resolveRegistration({ sessions: h.sessions, store: { findTerminal: () => ({ project: h.project }) },
       routing: h.store, locateTeam: async () => ({ status: 'outside_git' }) }, registration);
     if (result.lead) result.lead.editTeam = payload => h.edits.edit(session, result.lead.project, payload);
     return result;
   } });
   t.after(() => control.close());
   const { address } = await control.listen();
-  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'pane', projectPath: h.project.path, sessionKey: session.sessionKey, controlAddress: address,
-    controlCapability: session.controlCapability }), { mode: 0o600 });
+  const endpoint = { projectId: 'pane', projectPath: h.project.path, sessionKey: session.sessionKey, controlAddress: address, controlCapability: session.controlCapability };
+  fs.writeFileSync(bootstrap, JSON.stringify(endpoint), { mode: 0o600 });
   updateBootstrapMode(bootstrap, true);
   // What main does on every publication (session-presentation.cjs refreshRoutingNotes).
   h.published = () => updateDispatchSeats(bootstrap, h.store.dispatchSeats('p'));
   h.published();
-  const open = ssh => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: h.project.path, tempRoot: h.root, projectFacts: () => '', ssh,
-    async engine(args) { started.push(args[args.indexOf('--seat') + 1]); throw new Error('engine reached'); } });
-  const { tools, list } = open(false), task = seat => ({ seat, title: 'Check', brief: 'Check it.', readOnly: true });
+  return { bootstrap, endpoint, runs: path.join(h.root, 'lead-runs-pane.json'),
+    open: ({ ssh = false, env } = {}) => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap, ...env }, cwd: h.project.path, tempRoot: h.root, projectFacts: () => '', ssh, engine }) };
+}
+const task = seat => ({ seat, title: 'Check', brief: 'Check it.', readOnly: true });
+
+test('edit_team reaches main over the lead’s own channel, and the role it enabled starts in the same turn', async t => {
+  const h = setup(t), started = [];
+  const { bootstrap, open } = await connect(t, h, async args => { started.push(args[args.indexOf('--seat') + 1]); throw new Error('engine reached'); });
+  const { tools, list } = open();
   assert.ok(list().some(tool => tool.name === 'edit_team'));
   await assert.rejects(tools.start_role(task('qa')), /not an enabled role/);
   const { state, role } = await tools.edit_team({ action: 'enable', role: 'qa' });
@@ -259,10 +309,73 @@ test('edit_team reaches main over the lead’s own channel, and the role it enab
   await assert.rejects(tools.start_role(task('qa')), /engine reached/);
   await assert.rejects(tools.edit_team({ action: 'change', role: 'orchestrator', effort: 'low' }), /lead's own seat/);
   await assert.rejects(tools.edit_team({ action: 'rename', role: 'qa' }), /Invalid edit_team arguments/);
-  assert.equal(open(true).tools.edit_team, undefined, 'a lead on a server has no such tool');
+  assert.equal(open({ ssh: true }).tools.edit_team, undefined, 'a lead on a server has no such tool');
   assert.deepEqual(started, ['qa']);
   updateBootstrapMode(bootstrap, false);
   await assert.rejects(tools.edit_team({ action: 'enable', role: 'qa' }), /Conductor mode is off/);
+});
+
+test('only the project’s own conductor conversation changes the team', async t => {
+  const h = setup(t), { bootstrap, endpoint, open } = await connect(t, h, async () => {});
+  await assert.rejects(open({ env: { AGENTRIX_RUN_ID: randomUUID() } }).tools.edit_team(create), /Conductor mode is off/, 'a role of the team');
+  const { tools } = open();
+  fs.writeFileSync(bootstrap, JSON.stringify({ ...endpoint, controlCapability: randomUUID() }), { mode: 0o600 });
+  assert.equal((await tools.edit_team(create)).available, false, 'another conversation');
+  fs.writeFileSync(bootstrap, JSON.stringify(endpoint), { mode: 0o600 });
+  const roles = h.roles();
+  assert.equal(h.store.setRouting('project', 'p', { conductor: false, roles }, h.store.seatsInfo('p').routing.digest).ok, true);
+  assert.equal((await tools.edit_team(create)).available, false, 'conductor mode is off in main');
+  assert.deepEqual([h.roles(), h.lines.size], [roles, 0]);
+});
+
+test('a start and a removal at the same moment never both win: the run list and the team decide', async t => {
+  const h = setup(t), id = randomUUID(), hooks = {};
+  const lead = await connect(t, h, async (args, { beforeLaunch, onEvent }) => {
+    await hooks.before?.();
+    await beforeLaunch(id, {});
+    onEvent({ type: 'dispatch.detached', id });
+  });
+  const off = () => h.edit({ action: 'disable', role: 'qa' }), { tools } = lead.open();
+  await h.edit({ action: 'enable', role: 'qa' });
+  // The removal is saved before the run is listed: the start gives way.
+  hooks.before = async () => assert.equal((await off()).state, 'done');
+  await assert.rejects(tools.start_role(task('qa')), /qa is no longer an enabled role/);
+  await h.edit({ action: 'enable', role: 'qa' });
+  delete hooks.before;
+  // Listed, and no call has reported in yet: starting or waiting for room.
+  const before = fs.readFileSync(lead.runs);
+  await tools.start_role(task('qa'));
+  const listed = fs.readFileSync(lead.runs), lines = h.lines.size;
+  assert.match((await off()).refused, /member at work/);
+  // Listed between the removal's look at the list and its save: the removal is taken back.
+  fs.writeFileSync(lead.runs, before);
+  const { setRouting } = h.store;
+  h.store.setRouting = function (...args) { if (!args[4]?.check) fs.writeFileSync(lead.runs, listed); return setRouting.apply(this, args); };
+  assert.match((await off()).refused, /at this moment/);
+  h.store.setRouting = setRouting;
+  assert.deepEqual([h.role('qa').enabled, h.lines.size, h.records().length], [true, lines, lines]);
+  // Its end reached main before the list says so.
+  h.calls = [{ id: `dispatch:${id}`, dispatch: true, seat: 'qa', done: true }];
+  assert.equal((await off()).state, 'done');
+});
+
+test('a member whose handback has a pending risk check stays, and so does the last checker while any is pending', async t => {
+  const h = setup(t, { qa: { enabled: true }, reviewer: { enabled: true } }), { role: { seat } } = await h.edit(create);
+  const refused = async (payload, words) => assert.match((await h.edit(payload)).refused, words);
+  h.checks = [{ id: 'run-1', seat: seat + '#2' }];
+  await refused({ action: 'remove', role: seat }, /risk check.*pending.*run-1.*waive_check/);
+  const checkers = h.store.seatsInfo('p').fresh;
+  assert.ok(checkers.includes('reviewer'));
+  for (const id of checkers.slice(1)) assert.equal((await h.edit({ action: 'disable', role: id })).state, 'done', 'another checker is left');
+  await refused({ action: 'disable', role: checkers[0] }, /last role that checks.*run-1/);
+  h.checks = [{ id: 'run-2', seat: null }];
+  await refused({ action: 'disable', role: 'developer' }, /risk check.*run-2/);
+  h.checks = null;
+  await refused({ action: 'disable', role: 'developer' }, /risk checks cannot be read/);
+  // The owner's own save in the team window is not held back.
+  h.checks = [{ id: 'run-1', seat }];
+  h.save({ developer });
+  assert.deepEqual([h.role(seat), h.store.seatsInfo('p').fresh], [undefined, []]);
 });
 
 const shownKey = h => h.decisions.get('pane')?.id ?? null, keyOf = ({ changeId }) => `terminal:team-change:${changeId}`;
@@ -307,7 +420,7 @@ test('an owner message, a stopped session and a lead switch leave the question u
   // The host's tracker is the one kept for its sessions.
   h.decisions = require('../electron/app/owner-decisions.cjs').ownerDecisionsOf(h.sessions);
   const { decisions } = h;
-  h.edits = createTeamEdits({ dataDir: path.join(h.root, 'profile'), routing: () => h.store, ownerTurn: () => true, calls: () => [], decisions,
+  h.edits = createTeamEdits({ dataDir: path.join(h.root, 'profile'), routing: () => h.store, calls: () => [], decisions,
     sessionOf: id => h.sessions.get(id), wakeLead() {}, rooms: { teamOrigin: () => ({ segmentId: 's', speaker: { kind: 'agent', role: 'lead' } }),
       teamHolds: () => h.open, teamChange: async () => true } });
   const asked = await h.edit({ ...create, access: 'all' }), router = host.nativeRouterOptions(null, {}, {});
@@ -430,19 +543,6 @@ test('a first role still brings the conductor its rules, and an undo before the 
   assert.equal(lead.owner(), undefined);
 });
 
-test('a message the owner writes into a turn Agentrix started allows create, change and remove from then on, and the words say so', async t => {
-  const h = setup(t), bootstrap = path.join(h.root, 'pane.json'), record = { spec: { sessionKey: 'k' } };
-  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'pane', projectPath: h.project.path, sessionKey: 'k' }), { mode: 0o600 });
-  const event = (type, payload) => { if (trackLeadTurn(record, { type, payload })) writeLeadTurn(bootstrap, record); h.owner = readLeadTurn(bootstrap)?.state === 'owner'; };
-  event('turn.started', { clientMessageId: 'wake', origin: 'automatic' });
-  assert.match((await h.edit(create)).refused, /^create needs a message of the owner in this turn, and none has come/);
-  rememberOwnerInput(record, { clientMessageId: 'said', text: '加一个安全角色' });
-  event('input.receipt', { clientMessageId: 'said', status: 'consumed' });
-  assert.equal((await h.edit(create)).state, 'done');
-  const { description } = editTeamTool((name, text, properties) => ({ name, description: text, inputSchema: { properties } }), () => true).tool;
-  assert.match(description, /create, change and remove need a message of the owner in this turn/);
-});
-
 test('a crash between the save and the record is settled from the settings: the line says it holds, and an undo works', async t => {
   const h = setup(t);
   for (const ask of [{ ...create, access: 'all' }, { action: 'change', role: 'developer', access: 'all' }]) {
@@ -514,13 +614,11 @@ test('a change of the lead that died before its save is no change, though the ow
     [{ action: 'enable', role: 'qa' }, { developer, qa: { enabled: true } }], [create, { developer, 'x-role-1': check }]]) {
     const h = setup(t);
     await h.dies(() => h.edit(payload));
-    const [{ id, role }] = h.records();
+    const [{ id }] = h.records();
     h.save(roles);
     const own = h.roles();
     h.edits.showQuestions();
     assert.deepEqual([h.lines.size, h.records()], [0, []]);
-    h.owner = false;
-    assert.match((await h.edit({ action: 'disable', role: role.seat })).refused, /only a role you switched on yourself/);
     await assert.rejects(h.answer(id, 'undo'), /找不到/);
     assert.deepEqual(h.roles(), own);
   }
@@ -557,11 +655,8 @@ test('a change that died after its save is made, and is the owner’s once they 
   assert.deepEqual([change, on].map(id => [h.lines.get(id).state, h.lines.get(id).undoable]), [['done', true], ['done', true]]);
   await assert.rejects(h.answer(change, 'undo'), /后来又改过/);
   assert.equal(h.roles().developer.model, 'opus');
-  h.owner = false;
-  assert.equal((await h.edit({ action: 'disable', role: 'qa' })).state, 'done', 'the owner edited other roles only');
-  await h.edit({ action: 'enable', role: 'qa' });
-  h.save({ ...h.roles(), qa: { enabled: true, model: 'opus', effort: 'high' } });
-  assert.match((await h.edit({ action: 'disable', role: 'qa' })).refused, /only a role you switched on yourself/);
+  await h.answer(on, 'undo');
+  assert.equal(h.role('qa').enabled, false, 'the owner edited other roles only');
 });
 
 test('a save that died between the trust and the project’s file is made where the trust alone holds it, and not where no file came to be', async t => {

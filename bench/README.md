@@ -197,3 +197,9 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - `messages` 只数写出文字的消息，不是模型请求的总次数。
 - 主模型和侧调小模型分不开：Claude 总指挥每轮的 `tokens` 是应用把本轮结果里所有模型（含 Claude Code 自己调用的小模型）加在一起的数，`turn.completed` 没有按模型分开，所以 `usage` 没有单独的 `primary` 口径。要分开需要应用在 `turn.completed` 里带上按模型的用量。
 - 超时后程序会停掉角色和总指挥；如果某个角色进程不受应用控制而继续运行，可能在评分前后改动项目。
+
+## 研究员讨论是否更好
+
+`node scripts/discussion-check.mjs [--researchers N] [--models <CLI:模型:强度>,...] [--cases 01,02,...] [--repeat N] [--out <目录>] [--dry-run]` 比较三种查错做法：A 一个研究员；B N 个各自研究再汇总；C 在 B 的同一批第一轮回答上互相反驳再汇总。每题每次 2N+3 次调用，`--dry-run` 只打印次数。A 和两次汇总用 `--models` 的第一项，不写时全部为 claude:claude-opus-5-6:high。CLI 只支持 claude 和 codex。
+
+题目和答案在 `bench/discussion/cases.cjs`，是题 17 的成品带 0–3 处已证明的错误；研究员只拿到题目原文和代码，没有测试和注释行。指认的例子在坏的和对的成品上结果不同就算找到；否则看文件、行（相差 3 行内）和规则编号，报告里单列。每次调用限 30 分钟；失败的调用使该做法记为失败，不进中位数。合计只算三种做法都完成的运行。Ctrl+C 按进程号结束调用及其子进程，已有结果保留。
