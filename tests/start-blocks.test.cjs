@@ -26,7 +26,8 @@ function project(t, { git = true } = {}) {
   if (git) execFileSync('git', ['init', '--quiet'], { cwd: root, windowsHide: true, stdio: 'ignore' });
   return root;
 }
-const sync = (root, options) => { const before = blocking, text = projectFacts(root, options); blocking = before; return text; };
+// The clock stands still for it, so a slow machine does not cut what it reads.
+const sync = (root, options) => { const before = blocking, text = projectFacts(root, { ...options, now: () => 0 }); blocking = before; return text; };
 
 test('main reads a project\'s facts off its own thread, byte for byte as the role helper reads them', async t => {
   const roots = [project(t), project(t, { git: false }), path.join(os.tmpdir(), 'agentrix-facts-missing')];

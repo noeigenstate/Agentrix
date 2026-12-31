@@ -16,7 +16,8 @@ const DROP = { 'filter.f.clean': 'sed /LOCAL/d', 'filter.f.smudge': 'cat' };
 
 // A repository with a.txt committed as base; config is set before that, and attributes are those of a.txt.
 function fixture(t, base, { config = {}, attributes } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-block-')), file = path.join(dir, 'a.txt');
+  // The real path, as Git names it: the tests that stand between two steps know the folder by it.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-block-'))), file = path.join(dir, 'a.txt');
   t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], { env: gitEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
   git('init', '-q');
