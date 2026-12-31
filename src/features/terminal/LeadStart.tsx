@@ -8,6 +8,7 @@ import { openSeats } from '../../shared/routing-command.ts';
 import { followSeats } from '../../shared/routing-store.ts';
 import { draftOf, heldFirstMessage, keepDraft, watchFirstMessage } from '../../shared/first-message.ts';
 import { terminalGone } from '../../shared/workspace-gone.ts';
+import { savedWords } from '../../shared/source-sentence.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
@@ -341,7 +342,7 @@ export function LeadStart({
       <div className="reading-ring" aria-hidden="true" />
     </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
-    {draft?.unread && <p className="form-error native-error" role="alert">{draft.unread}</p>}
+    {draft?.unread && <p className="form-error native-error" role="alert">{savedWords(draft.unread, t)}</p>}
     {chips}
     {unsentList(rows, t, Warning)}
     {!!notes?.length && <div className="reading-attachments" role="status">{notes.map(note => <span key={note as string}>{note}</span>)}</div>}

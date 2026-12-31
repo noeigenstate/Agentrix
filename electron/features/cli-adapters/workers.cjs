@@ -294,7 +294,8 @@ function workerRules(rules) {
       `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval, never work around them.',
       // Without it two of three products lost a save when a scanner held the file, and an export overwrote the program's own data.
-      ...(short || readOnly ? [] : ['Data files: write beside, rename over (retry EPERM/EACCES/EBUSY 1 s); refuse as output path.']),
+      // A retry that wrote the old text again took back what another process had saved meanwhile.
+      ...(short || readOnly ? [] : ['Data files: write beside, rename over (reread and retry EPERM/EACCES/EBUSY 1 s); refuse as output path.']),
       ...(short ? [] : ['Skip a named skill only if neither installed nor in skills/.']),
       'Code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');

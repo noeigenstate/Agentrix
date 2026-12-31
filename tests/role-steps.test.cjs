@@ -33,7 +33,7 @@ const lines = (tool, runs = new Map()) => roleLines(tool, names, runs, i18n.t);
 
 test('every CLI’s spelling of a role tool is recognised by its name, and no other MCP tool is', () => {
   for (const name of ['mcp__agentrix__start_role', 'agentrix.start_role', 'mcp_agentrix_start_role', 'mcp_agentrix_role_start_role']) assert.equal(roleToolOf(name), 'start_role', name);
-  for (const [name, expected] of [['mcp__agentrix__start_roles', 'start_roles'], ['mcp__agentrix__edit_team', 'edit_team'], ['mcp__agentrix__suggest_scope', 'suggest_scope'],
+  for (const [name, expected] of [['mcp__agentrix__start_roles', 'start_roles'], ['mcp__agentrix__discuss', 'discuss'], ['mcp__agentrix__edit_team', 'edit_team'], ['mcp__agentrix__suggest_scope', 'suggest_scope'],
     ['mcp__agentrix__waive_check', 'waive_check'], ['mcp__agentrix_role__long_wait', 'long_wait'], ['mcp_agentrix_role_reply_owner', 'reply_owner']]) {
     assert.equal(roleToolOf(name), expected, name);
   }
@@ -87,6 +87,7 @@ test('a step that kept only the tool’s name reads plainly with no role or task
   assert.deepEqual(lines(terminal('agentrix.wait_roles')), ['等待角色完成']);
   assert.deepEqual(lines(terminal('mcp__agentrix__stop_role', true)), ['角色 已停止']);
   assert.deepEqual(lines(step('start_roles', { roles: [{ seat: 'frontend', title: '改按钮' }] }, { started: [{ id: 'r8', seat: 'frontend', title: '改按钮' }], failed: [] })), ['同时安排角色']);
+  assert.deepEqual(lines(step('discuss', { question: '缓存放哪里？' }, { started: [], failed: [], researchers: [] })), ['安排研究员讨论']);
   assert.deepEqual(lines(step('suggest_scope', { title: '改按钮' }, { allow: ['src/**'] })), ['确认可改范围：改按钮']);
   assert.deepEqual(lines(terminal('mcp__agentrix__suggest_scope', true)), ['确认可改范围']);
   assert.deepEqual(lines(step('waive_check', { runIds: ['r1'], reason: '已覆盖' }, { available: true })), ['跳过该项检查']);

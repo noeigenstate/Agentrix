@@ -6,6 +6,7 @@ import { jsx, jsxs } from 'react/jsx-runtime';
 import type { MentionTarget } from '../reading/feed-parts';
 import type { Draft } from './draft-handoff.ts';
 import { readsOf, videoRead } from './draft-reads.ts';
+import { savedWords } from '../../shared/source-sentence.ts';
 
 type Translate = (text: string, values?: Record<string, string | number>) => string;
 // What a draft says of itself in the list and in the box alike, until main or the owner settles it: who it was for is not in the team any more, that nobody can
@@ -46,7 +47,7 @@ export function whyUnsent(draft: Draft, { t, lead, alerts, wayOf, reasonOf, miss
     const reason = name || kept ? reasonOf(kept, { name, lead: !way, unknown }) : null;
     return !reason ? null : name ? missed(name, target?.seat, unknown, reason) : t(unknown ? '送达状态未知：{reason}' : '未送达：{reason}', { reason });
   }).filter(Boolean).join(t('；'));
-  return [said, whyStands(draft, t), whomLost(draft, t), picturesLost(draft, t), !alerts && draft.unread, readsLost(draft, t)].filter(Boolean).join(' · ');
+  return [said, whyStands(draft, t), whomLost(draft, t), picturesLost(draft, t), !alerts && draft.unread && savedWords(draft.unread, t), readsLost(draft, t)].filter(Boolean).join(' · ');
 }
 
 // Where each list was left (its scroll), and whether the reader has scrolled it away from there since; taken back shorter, a list is left where it ends.

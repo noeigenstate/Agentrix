@@ -236,12 +236,12 @@ function dialogHarness(t, info, props = {}) {
   globalThis.window = { agentrix: api, innerWidth: 1280, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
   const listeners = [];
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener: (type, fn) => listeners.push([type, fn]), removeEventListener: (type, fn) => { const at = listeners.findIndex(entry => entry[0] === type && entry[1] === fn); if (at >= 0) listeners.splice(at, 1); } };
+  const stubs = { language: props.language, ...props.stubs };
   const h = mount(t, 'SeatsDialog.tsx', 'SeatsDialog',
-    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), ...props.dialog },
-    { language: props.language, ...props.stubs });
+    { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), ...props.dialog }, stubs);
   const outsideMouseDown = target => listeners.filter(entry => entry[0] === 'mousedown').forEach(entry => entry[1]({ target }));
   const fire = (type, event) => listeners.filter(entry => entry[0] === type).forEach(entry => entry[1](event));
-  return Object.assign(h, { calls, closed, refreshes, deliver: next => { current = next; changed?.(); }, outsideMouseDown, fire });
+  return Object.assign(h, { calls, closed, refreshes, speak: language => { stubs.language = language; }, deliver: next => { current = next; changed?.(); }, outsideMouseDown, fire });
 }
 const keyEvent = key => ({ key, stopPropagation() {}, preventDefault() {} });
 // The frames a drag asks for: they run only when a test says so.
@@ -2785,4 +2785,22 @@ test('a terminal read before its project was known is read again only when main 
     assert.deepEqual(seen, Array(2).fill(expected.at(-1)[0]), 'both views get the one answer that holds');
     stops.forEach(stop => stop());
   }
+});
+
+test('what the window says of a change is in the language of the moment, also when it was said before the language changed', async t => {
+  const h = dialogHarness(t, seatsInfo(), { language: 'zh' });
+  const said = tree => textOf(find(tree, node => node.props.className === 'seats-notice'));
+  const both = (view = h) => ['zh', 'en', 'zh'].map(language => { view.speak(language); return said(view.render()); });
+  h.render(); await settle();
+  byAttr(openMenu(h, 'designer'), 'data-assign', 'haiku').props.onClick();
+  const [picked, pickedEnglish, pickedAgain] = both();
+  assert.match(picked, /^草稿 · 设计.* 换成 Haiku/); assert.doesNotMatch(pickedEnglish, /[一-鿿]/); assert.equal(pickedAgain, picked);
+  h.deliver(seatsInfo({ project: { qa: { model: 'opus', effort: 'high' } }, routing: source({ digest: 'elsewhere' }) })); await settle(); h.render();
+  const [merged, mergedEnglish, mergedAgain] = both();
+  assert.match(merged, /^团队刚在别处改过，已并入：.*；你的改动还在，尚未保存$/);
+  assert.match(mergedEnglish, /^The team was just changed elsewhere\. Taken over: /); assert.doesNotMatch(mergedEnglish, /[一-鿿]/);
+  assert.equal(mergedAgain, merged);
+  const read = dialogHarness(t, seatsInfo(), { language: 'zh', refreshed: seatsInfo() });
+  read.render(); await settle(); byAttr(read.render(), 'data-refresh').props.onClick(); await settle();
+  assert.deepEqual(both(read), ['模型列表已刷新', en['模型列表已刷新'], '模型列表已刷新']);
 });

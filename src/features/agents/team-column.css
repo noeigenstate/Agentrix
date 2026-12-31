@@ -57,3 +57,19 @@
 .team-pane-save > span { flex: 1; color: var(--text-1); font-size: var(--fs-meta); }
 .team-pane-save i { margin-right: var(--space-1); font-style: normal; }
 .team-pane-saved { display: flex; flex: none; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--text-2); font-size: var(--fs-meta); }
+/* How researchers discuss (TeamDiscussion.tsx): one row under the members, each of its models with its depth and share in a line under it.
+   Every word is shown whole in either language: the summary and the note wrap, and a share with no room beside the depth takes the next line. */
+.team-pane-list .team-pane-discussion { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--divider); }
+.team-seat[data-team-discussion] > .team-seat-row { height: auto; }
+[data-team-discussion] .team-seat-run { height: auto; min-height: var(--h-control); padding-block: var(--space-1); text-align: left; }
+[data-team-discussion] .team-edit-row { grid-template-columns: 64px minmax(0, 1fr); }
+[data-team-discussion] .team-seat-run > span { white-space: normal; overflow-wrap: anywhere; }
+.team-edit-row.is-top { align-items: start; }
+.team-edit-row.is-top > span { line-height: var(--h-control); }
+.team-edit-row p { margin: 0; color: var(--text-2); padding-block: calc((var(--h-control) - var(--lh-ui)) / 2); font-size: var(--fs-ui); line-height: var(--lh-ui); }
+.team-discussion-models { display: grid; gap: var(--space-2); min-width: 0; }
+.team-discussion-model { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.team-discussion-model > .select-trigger { flex: 1 0 auto; gap: var(--space-1); max-width: 100%; padding: 0 var(--space-2); }
+.team-discussion-model > .team-model-select { flex: 1 1 calc(100% - var(--h-control) - var(--space-1)); max-width: calc(100% - var(--h-control) - var(--space-1)); }
+.team-discussion-model > .seats-btn { flex: none; width: var(--h-control); padding: 0; }
+.team-discussion-models > .team-pane-add { justify-self: start; margin-left: calc(-1 * var(--space-2)); }

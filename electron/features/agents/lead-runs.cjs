@@ -591,15 +591,17 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
   const session = await leadRunSessionAsync(s.bootstrapFile);
   const channel = await readRoleConversationAsync(s.bootstrapFile, project.path, session);
   const entry = await findLeadRun(s.bootstrapFile, id, session);
+  // Which model answered is told of a run that had one of its own.
+  const ran = entry?.route && { route: { ...entry.route, ...(entry.routing?.observed?.model && { model: entry.routing.observed.model }) } };
   const stored = channel && await readStored(project, { id, leadId: channel.id }, entry?.cwd ?? project.path);
-  const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? stored : null;
+  const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? { ...stored, ...ran } : null;
   if (entry && hasArtifactStamp(entry)) {
     // Memory owns the saved answer, but only the run's own result file holds its risk declaration.
     let result;
     try { result = await readArtifact(entry.artifacts.folder, id); }
     catch (error) { if (saved?.answer == null) throw error; }
     if (saved?.answer != null) return Array.isArray(result?.risks) ? { ...saved, risks: result.risks } : saved;
-    if (result) return { ...saved, ...result, seat: entry.seat };
+    if (result) return { ...saved, ...result, seat: entry.seat, ...ran };
   }
   return saved;
 }
@@ -663,19 +665,29 @@ async function supersededLeadFailure(s, project, event, result, deps) {
 // The batch of a lead's run, the turn that started it (role-tools.cjs start_role): its id, and once that turn has ended its
 // members in the lead's order, each with its folder, whether the lead read it, whether the list still holds it (`gone`) and whether
 // the lead's tools found its receipt lost (`lost`). Null when the run has no batch or the list cannot be read: its end then wakes
-// the lead on its own.
+// the lead on its own. The researchers of a discussion are a batch apart from the turn's others: its id is the discussion's, `turn` the
+// turn's, and `discussion` its members known so far, also before the list, with the runs that carry one of them on.
 async function leadBatch(bootstrap, id) {
   const session = await manifestSessionAsync(bootstrap);
   if (!session) return null;
   const { file, projectId, sign, leadScope } = session;
   const runs = (await retryLeadFile(() => readLeadRunsAsync(file, projectId, sign)).catch(() => [])).filter(run => (run.leadScope ?? null) === leadScope);
-  const batch = runs.find(run => run.id === id)?.batch;
+  const own = runs.find(run => run.id === id), batch = own?.batch, discussion = leadDiscussion(own);
+  const member = (id, run) => ({ id, cwd: run?.cwd ?? null, gone: !run, read: !!run && answerRead(run), lost: run?.lost === true });
+  if (discussion) {
+    const group = runs.filter(run => leadDiscussion(run) === discussion).sort((a, b) => a.calledAt - b.calledAt);
+    const known = group.map(run => member(run.id, run)), started = group.filter(run => run.batch);
+    const listed = !started.length || started.some(run => Array.isArray(run.batch.members));
+    return { id: discussion, turn: started[0]?.batch.id, members: listed ? known : null, discussion: known };
+  }
   if (!runId(batch?.id)) return null;
   const listed = Array.isArray(batch.members) && batch.members.length <= 64 && batch.members.every(runId) ? batch.members : null;
   const entry = member => runs.find(run => run.id === member && run.batch?.id === batch.id);
-  return { id: batch.id, members: listed?.map(member => ({ id: member, cwd: entry(member)?.cwd ?? null, gone: !entry(member),
-    read: !!entry(member) && answerRead(entry(member)), lost: entry(member)?.lost === true })) ?? null };
+  return { id: batch.id, members: listed?.filter(id => !leadDiscussion(entry(id))).map(id => member(id, entry(id))) ?? null };
 }
+
+// The id of the discussion a run of the lead's is a researcher of. A run the owner started has its end told to the owner, not the lead.
+const leadDiscussion = run => run?.origin !== 'owner' && runId(run?.route?.discussion?.id) ? run.route.discussion.id : undefined;
 
 // Why a run that failed mid-work ended, in fixed words by what its end's detail says; the first match wins. A detail no row knows
 // is left out and never quoted: it may hold the member's own text. The details are the codes and sentences of the three runtimes,
@@ -727,6 +739,7 @@ function roleEndText(event, result, limit = Infinity) {
   if (typeof result?.answer !== 'string' || !result.answer.trim()) return roleEndNotice(event);
   const parts = [`[Agentrix] ${result.seat || 'Role'} (${event.id}) · ${roleOutcome({ ...result, reason: event.reason, stoppedBy: event.stoppedBy })}`];
   if (failureReason(event)) parts.push(`Reason: ${failureReason(event)}`);
+  if (result.route) parts.push(`Model: ${event.model && event.model !== 'unreported' ? event.model : result.route.model} · ${event.effort ?? result.route.effort}`);
   parts.push(result.answer);
   for (const item of Array.isArray(result.needsDecision) ? result.needsDecision : []) {
     parts.push([`Decision: ${item.question}`, ...(item.options ?? []).map(option => `- ${option.label}: ${option.effect}`),
@@ -934,7 +947,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, retireRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, isLetterText, roleAnswerRead: answerRead,
   rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile, writeLeadPosition, readLeadPosition };
 

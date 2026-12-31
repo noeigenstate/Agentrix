@@ -12,6 +12,7 @@ import { omitted as omittedPicture, unavailable as unavailablePicture } from '..
 import { showPopup } from '../files/file-popup';
 import { t } from '../../shared/i18n';
 import { shownName } from '../../shared/app-name.ts';
+import { savedWords } from '../../shared/source-sentence.ts';
 import { dayClock } from '../../shared/time';
 import { resourceWords } from '../../shared/project-state.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
@@ -188,8 +189,8 @@ const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: rea
 const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
   const { status, reason: saved, expiresAt, blockedBy, accessNote, receiver, waitingFor } = note;
   const name = noteName({ ...note, name: receiver ?? note.name }), blocker = blockedBy ? blockerName(note, members) : '';
-  // A reason saved under the app's former name is no entry of main's dictionary any more, so it is told and translated here.
-  const told = saved && shownName(saved), reason = told === saved ? saved : t(told!);
+  // Main saves the reason as the source has it, and earlier versions in the language of that day, some under the app's former name.
+  const reason = saved && savedWords(shownName(saved), t);
   const missed = MISSED_WORDS[status], takesName = named || receiver && !RECEIVED_WORDS[status];
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : missed ? t(takesName ? reason ? missed.namedWhy : missed.named : reason ? missed.why : missed.plain, { name, reason: reason ?? '' })

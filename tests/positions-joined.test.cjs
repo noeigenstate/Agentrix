@@ -28,6 +28,7 @@ const { adapterOf, legacyRestoreAgent } = require('../electron/features/cli-adap
 const { POSITIONS, positionOf } = require('../electron/shared/positions.mjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { createRoleTools, TOOLS } = require('../integration/role-tools.cjs');
+const ONE_LEAD = [...TOOLS.map(tool => tool.name), 'discuss'];
 const { waitFor: poll } = require('../scripts/wait.mjs');
 
 // The harness below serves positions-stop.test.cjs too, which runs none of the tests here.
@@ -330,7 +331,7 @@ test('a join with letters under way: one lead with today’s tools gets each of 
   manager.finish();
   await waitFor(() => a.live(a.manager) !== manager && a.live(a.manager)?.sent.length, 'the renewed lead');
   const lead = a.live(a.manager);
-  assert.deepEqual([lead.lists, lead.spec.position, positionFile(a), a.live(researcher)], [TOOLS.map(tool => tool.name), null, false, undefined]);
+  assert.deepEqual([lead.lists, lead.spec.position, positionFile(a), a.live(researcher)], [ONE_LEAD, null, false, undefined]);
   lead.finish();
   await waitFor(() => a.letterOf(a.manager).length, 'what waited');
   lead.finish();
@@ -347,7 +348,7 @@ test('a project with one lead has no letters, no position file and today’s too
   a.live(a.project.id).finish();
   for (const again of [true, false]) {
     const lead = a.live(a.project.id);
-    assert.deepEqual([lead.lists, lead.spec.position, positionFile(a), a.feed(a.project.id)], [TOOLS.map(tool => tool.name), undefined, false, ['hello', 'hi']]);
+    assert.deepEqual([lead.lists, lead.spec.position, positionFile(a), a.feed(a.project.id)], [ONE_LEAD, undefined, false, ['hello', 'hi']]);
     assert.deepEqual([fs.existsSync(path.join(a.disk.dir, 'letters')), a.reports], [false, []]);
     await a.close();
     if (again) a = await app(t, a.disk);

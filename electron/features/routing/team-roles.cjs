@@ -10,6 +10,7 @@ const { adapterOfModel, agentOfModel, validModel } = require('./seat-rules.mjs')
 const { agentIds } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
 const { RESEARCH_LEAD, researchLead } = require('./position-seats.cjs');
+const { cleanDiscussion, keptDiscussion } = require('./discussion.cjs');
 
 const seatKeys = ['model', 'effort', 'fast', 'ultracode'];
 const positionKeys = ['model', 'effort', 'fast', 'enabled'];
@@ -151,11 +152,17 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
   if (!object(raw) || !object(raw.roles)) fail('bad-format');
   // Tolerate the legacy preset field and the retired services block (the memory model seat) on read: neither is checked,
   // reported or kept in the normalized config.
-  if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
+  if (unknownKey(raw, ['roles', 'conductor', 'order', 'discussion', 'services', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
   // `ignoredReasons` says why an ignored entry that has more to tell than its place is left out: in words, or
   // `{ noModel: role }` for a depth or speed without a model, which the window words.
   const ignored = stored && !rejectIgnored ? [] : null, ignoredReasons = {};
+  const { value: discussion, problem } = cleanDiscussion(raw.discussion);
+  if (problem) {
+    if (!ignored) fail('invalid-discussion', undefined, 'discussion', { message: problem });
+    ignored.push('discussion');
+    ignoredReasons.discussion = `discussion: ${problem}`;
+  }
   const names = Object.fromEntries(Object.entries(raw.roles)
     .flatMap(([id, value]) => validCustomRoleId(id) && typeof value?.name === 'string' && value.name.trim() ? [[id, value.name.trim()]] : []));
   const roles = Object.fromEntries(Object.entries(raw.roles).flatMap(([id, value]) => {
@@ -173,7 +180,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     }
     return [[id, fields]];
   }));
-  const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }) };
+  const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }), ...(discussion && { discussion }) };
   return { config, ignored: ignored?.slice(0, 16) ?? [], ...(Object.keys(ignoredReasons).length && { ignoredReasons }) };
 }
 
@@ -335,7 +342,8 @@ function compactConfig(entry, config, activeDefaults) {
   const order = Object.values(config.roles).some(value => retiredRole(value.from))
     ? compactOrder(resolveTeam(entry, { roles }, defaults).team.map(item => item.row), team.seats)
     : team.order;
-  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
+  const discussion = keptDiscussion(config.discussion, team.roles.map(row => row.id));
+  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }), ...(discussion && { discussion }) };
 }
 
 const dispatchChoice = (choice, catalog, remote, isLead = false) =>

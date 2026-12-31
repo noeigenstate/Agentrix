@@ -9,6 +9,7 @@ const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknow
 const SETTLED = ['delivered', 'consumed', 'rejected'];
 const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
 const NO_FACTS = { read: async () => [] };
+const NOT_READY = '角色还没准备好，请稍后再试。', STOP_UNCONFIRMED = '未能确认角色已经停止，请稍后重试。';
 const CHANNEL_GONE = '角色的消息通道不可用，消息没有送达，请稍后再发。';
 // A run in a folder outside Git whose helper opened no inbox, such as one an earlier version started.
 const NO_INBOX_SEND = '这个角色启动时没有接上消息通道（多半是更新 Kapelo 之前启动的），消息没有送达。请等它结束后再发。';
@@ -105,8 +106,15 @@ async function lostDelivery({ runId: id, cwd, ownerMessageId, local, disconnecte
 
 // `runEnded`: nothing was written, so the room may resume the role with the same message.
 const runEnded = stopping => Object.assign(new Error(stopping ? '角色已结束。' : '角色已结束，没有收到这条消息，请再发一次。'), { runEnded: true });
+// The board refused: only a run without a row there is over, and one that never opened an inbox may still begin. For a stop `runEnded` says
+// to ask again (close-roles.cjs): the inbox opens soon, or the run is finishing.
+function unreached({ closing, live, opened }, stopping) {
+  if (closing ? !stopping : !live && (opened || !stopping)) return runEnded(stopping);
+  if (!closing && opened) return new Error(noTeam('no_inbox', stopping));
+  return Object.assign(new Error(closing ? STOP_UNCONFIRMED : NOT_READY), { runEnded: stopping });
+}
 function admissionFailure(error, stopping) {
-  if (error.code === 'worker_unavailable') return runEnded(stopping);
+  if (error.code === 'worker_unavailable') return unreached(error, stopping);
   if (/收件箱已满/.test(error.message)) return new Error('角色的待处理消息已满，请等它处理一些后再发。', { cause: error });
   return /收件箱/.test(error.message) ? new Error(CHANNEL_GONE, { cause: error }) : error;
 }
@@ -184,7 +192,7 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       queued?.checkTarget?.();
       const target = await resolve(terminalId, callId);
       if (target?.done) throw runEnded(stopping);
-      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target)) throw new Error('角色还没准备好，请稍后再试。');
+      if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target)) throw new Error(NOT_READY);
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
       const imageIds = Array.isArray(options?.imageIds) && options.imageIds.length ? options.imageIds : null;
       const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }), ...(imageIds && { imageIds }) } : null;

@@ -238,17 +238,18 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
     const [words, ...messages] = [box, ...returned].map(draft => lacking(draft, pictures => pictures.filter(holds).map(({ name }) => ({ name }))));
     return { ...words, ...(messages.length && { returned: messages }) };
   }
-  function withData({ waited, doubt, ...draft }, t) {
+  function withData({ waited, doubt, ...draft }) {
     const own = namesIn(draft).length > 0 && isOwn();
     const whole = lacking(draft, pictures => pictures.flatMap(({ name }) => {
       let data;
       if (own) try { data = fs.readFileSync(path.join(folder, name), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') report(error); }
       return isPicture(data) ? [{ name, data }] : [];
     }));
-    const unsure = { ...(waited === 'unsure' && { '': UNSURE }), ...doubt }, said = Object.entries(unsure).map(([way, reason]) => [way, reason === UNSURE ? t(UNSURE) : reason]);
-    return said.length ? { ...whole, doubt: Object.fromEntries(said) } : whole;
+    // The page puts it into words, in the language it has then.
+    const unsure = { ...(waited === 'unsure' && { '': UNSURE }), ...doubt };
+    return Object.keys(unsure).length ? { ...whole, doubt: unsure } : whole;
   }
-  const back = ({ returned, ...typed }, t) => ({ ...withData(typed, t), ...(returned && { returned: returned.map(draft => withData(draft, t)) }) });
+  const back = ({ returned, ...typed }) => ({ ...withData(typed), ...(returned && { returned: returned.map(withData) }) });
   // typed: null once the box holds none. at: when they were kept, for the page to tell a message sent since; the page says it of words it only hands on.
   function keep(terminalId, typed) {
     const { returned: before = [] } = read().get(terminalId) ?? {}, was = new Map(before.map(draft => [draft.id, draft]));
@@ -267,8 +268,8 @@ function createTypedDrafts({ file, has, talked = () => false, loaded = () => tru
   return {
     // started: when this app did, so the page knows a message replayed without its own time, which has the one it was read at.
     // With a terminal, the names of the pictures kept of it: the page offers one there was no room for again once there may be (draft-keep.ts).
-    all: (terminalId, t = text => text) => terminalId !== undefined ? namesIn(read().get(terminalId) ?? {})
-      : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed, t), talked: talked(id) }]) }),
+    all: terminalId => terminalId !== undefined ? namesIn(read().get(terminalId) ?? {})
+      : ({ started: Date.now() - Math.ceil(process.uptime() * 1000), kept: [...read()].map(([id, typed]) => [id, { ...back(typed), talked: talked(id) }]) }),
     keep: keepOfPage,
     // Whether the end of the page would lose a picture of an unsent message. Another program may have removed or emptied one written here.
     unheld: () => stale || [...unheld].some(id => read().has(id)) || (read(), [...named()].some(name => files.has(name) && !isOnDisk(name))),

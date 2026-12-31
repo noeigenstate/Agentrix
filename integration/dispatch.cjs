@@ -201,6 +201,21 @@ function shortenRoleCard(card, maxChars, cardPath) {
 const seatUnavailable = (seat, { model, effort, unavailable, written }) =>
   `Seat ${seat} cannot start with ${written?.model ?? model} at ${written?.effort ?? effort}: ${oneLine(unavailable)}`;
 
+// A start of a discussion names its run's own model and depth (role-tools.cjs ROUTE). They stand in its seat's place for that run alone;
+// a speed, or a fault told of the seat's own model, goes with that model. `routed`: the run is told nothing of the others.
+function routedSeat(choice, { agent, model, effort }) {
+  const same = model === choice.model, fits = seats.seatExpectation({ model, effort }) && workers.agentOfModel(model) === agent;
+  return { ...choice, ...(!same && { fast: undefined, lowered: undefined }), model, effort, routed: true, written: undefined,
+    unavailable: !fits ? `that is no model and depth of ${agent}` : same && effort === choice.effort ? choice.unavailable : undefined };
+}
+
+// All a routed run's helper gets of the team: without the seat's own choice there is none to fall back to.
+function routedSeats(live, seat, route) {
+  const id = seats.launchSeat(seat, Object.keys(live ?? {}));
+  if (!id) throw new Error(`Seat ${seat} is not an enabled role on this team.`);
+  return { orchestrator: live.orchestrator, [id]: routedSeat(live[id], route) };
+}
+
 // A named seat runs as the owner set it, whatever model, depth or speed the caller names.
 function applySeatDefaults(options, env, pinnedLive) {
   if (!options.seat) return;
@@ -225,6 +240,7 @@ function applySeatDefaults(options, env, pinnedLive) {
   options.expectedSeat = { model: choice.model, effort: choice.effort, fast: choice.fast ?? false };
   Object.assign(options, options.expectedSeat);
   if (choice.fast !== undefined) options.fastFromSeat = true;
+  if (choice.routed) options.routed = true;
   if (choice.lowered?.fast) options.lowered = choice.lowered.fast;
 }
 
@@ -611,7 +627,7 @@ function briefSections(options, brief, team, { id, repo, before, memoryContext, 
   else {
     const handoff = !options.small && isSshDispatch(env) && readSshHandoff(env.AGENTRIX_SSH_HANDOFF_FILE);
     if (handoff && (!options.roleCard || Buffer.byteLength(handoff) <= contextBudget)) parts.push(`# Project background (from desktop handoff)\n\n${handoff}`);
-    if (team && git && !smallReadOnly) parts.push(...team.context(id, before));
+    if (team && git && !smallReadOnly) parts.push(...team.context(id, before).slice(options.routed ? 1 : 0));
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
@@ -1236,10 +1252,37 @@ function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
-function detachedRuns(cwd, create = false, team = teams.coordinationTeam(cwd, { create }).team) {
-  if (team && !team.apart) return new outbox.DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
-  // Standalone, non-Git helpers still need receipts that a later invocation can locate.
-  return new outbox.DetachedRuns(sessions.standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
+// Standalone, non-Git helpers still need receipts that a later invocation can locate.
+const temporaryRuns = (cwd, create) => new outbox.DetachedRuns(sessions.standaloneReceiptDirectory(cwd,
+  { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
+
+// The receipts in a project's private folder. A member begun before they were kept there, or from a shell that may not write there, has its own
+// in the temporary folder: a run the private folder does not hold is looked for there, and never one it holds.
+function privateRuns(directory, cwd) {
+  const store = new outbox.DetachedRuns(directory), file = store.file.bind(store), prune = store.prune.bind(store);
+  let earlier;
+  const temporary = () => {
+    if (earlier === undefined) try { earlier = temporaryRuns(cwd, false); } catch { earlier = null; }
+    return earlier;
+  };
+  return Object.assign(store, {
+    file(id) {
+      const own = file(id);
+      if (fs.existsSync(own)) return own;
+      const other = temporary()?.file(id);
+      return other && fs.existsSync(other) ? other : own;
+    },
+    prune(...args) { prune(...args); temporary()?.prune(...args); },
+  });
+}
+
+// `team`: null outside Git, and in a Git folder without a team yet, where the bootstrap `env` names tells the private folder.
+function detachedRuns(cwd, create = false, team, env) {
+  if (team === undefined) ({ team } = teams.coordinationTeam(cwd, { create, env }));
+  else if (!team && env) team = teams.paneReceipts(env, cwd);
+  if (!team) return temporaryRuns(cwd, create);
+  const directory = path.join(team.directory, 'detached');
+  return team.apart ? privateRuns(directory, cwd) : new outbox.DetachedRuns(directory, { board: team.board });
 }
 
 function reportDetachedTiming(onTiming, { id, startedAt, confirmedAt, settled, endedAt, waiting, refused, needsDecision, routing }) {
@@ -1420,11 +1463,12 @@ async function settleUnbegun(store, read, id, changes) {
   return { current, tell: written ? written.startFailed === changes.startFailed : !current?.settled };
 }
 
-async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming, signal,
+async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming, signal, route,
   roleArtifacts, beforeLaunch, onLaunched, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const hasSeat = argv.includes('--seat');
-  const seatSnapshot = hasSeat ? seats.liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
-  const launchSnapshot = hasSeat ? seats.parseSeatMap(env.AGENTRIX_SEATS) ?? seats.launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
+  const liveSeats = hasSeat ? seats.liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
+  const seatSnapshot = route ? routedSeats(liveSeats, argv[argv.indexOf('--seat') + 1], route) : liveSeats;
+  const launchSnapshot = route ? seatSnapshot : hasSeat ? seats.parseSeatMap(env.AGENTRIX_SEATS) ?? seats.launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   const cacheDir = !env.NODE_COMPILE_CACHE && ensureCompileCacheDir(compileCacheDir(env));
   env = { ...env, ...(cacheDir && { NODE_COMPILE_CACHE: cacheDir }),
     AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
@@ -1438,6 +1482,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const coord = teams.coordinationTeam(options.cwd, { create: true, env });
     if (options.reserveWriter && !(workers.isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = coord.team;
     store ||= detachedRuns(options.cwd, true, coord.team);
+    if (coord.closed) emit(dispatchEvent('notice', id, { code: 'inbox_unavailable', detail: coord.closed }));
     file = store.file(id);
     const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
@@ -1675,7 +1720,7 @@ function helperAlive(pid, entry) {
   });
 }
 
-async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd, false, teams.coordinationTeam(options.cwd, { env }).team), observe, onTiming,
+async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd, false, teams.coordinationTeam(options.cwd, { env }).team, env), observe, onTiming,
   alive = helperAlive, untilAny = false, signal, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const pending = new Set(options.ids); let unknown = false;
   let completed = false, observing = true;
@@ -1779,7 +1824,8 @@ async function run(argv, deps = {}) {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal, store: deps.store });
       // A role outlives the conversation that starts it.
       const outside = launch === spawn && require(controlFile).outsideLauncher(env, __dirname);
-      try { return await startDetached(argv, { env, emit, launch: outside.launch ?? launch, source, onTiming, signal, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched }); }
+      try { return await startDetached(argv, { env, emit, launch: outside.launch ?? launch, source, onTiming, signal, route: deps.route,
+        roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched }); }
       finally { outside.release?.(); }
     } catch (error) { return fail(error.message); }
   }
@@ -2499,7 +2545,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
-    if (narrowed) { await team?.locked(() => team.register(options, id)); compose(); }
+    if (narrowed) { await team?.locked(() => team.narrow(id)); compose(); }
     stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
     // Busy seats refuse new runs, including local Codex.
     if (!controlClient && (needsBroker || controlFailure === 'control_register/dispatch.seat_busy')) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
@@ -3149,8 +3195,8 @@ module.exports = { get PLAIN_REPLIES() { return roleDef.reportRules('en'); }, HA
   recordFindings: (...args) => teams.recordFindings(...args), WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart, loweredText,
-  run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, seatUnavailable, RATE_INTERVAL,
-  openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker, compileCacheDir };
+  run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, seatUnavailable, routedSeat,
+  RATE_INTERVAL,  openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker, compileCacheDir };
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }).catch(error => {
     console.error('[dispatch] ' + oneLine(error.message));

@@ -1465,7 +1465,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the briefs dropped what is said twice).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['b5f070b7da155e005bb8c99cf44f88ae0c58adea328c38d14b13216aab4e26a5', '68cdc7661261e23fded215ea748d2f8ef5a3d7576b37235701dfe0ad657a6f76']);
+    ['b5f070b7da155e005bb8c99cf44f88ae0c58adea328c38d14b13216aab4e26a5', '8fb4ffa8363316945324ad03f513adc13a539556a0aea345e811ec341b57b400']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1492,7 +1492,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Plain replies))/
     .exec(briefOf({ cwd: directory, allow: [], ...options }, Buffer.from('任务。')).toString())[0];
   const scoped = section({ allow: ['src/**'] });
-  assert.match(scoped, /^- Data files: write beside, rename over \(retry EPERM\/EACCES\/EBUSY 1 s\); refuse as output path\.$/m);
+  assert.match(scoped, /^- Data files: write beside, rename over \(reread and retry EPERM\/EACCES\/EBUSY 1 s\); refuse as output path\.$/m);
   for (const small of [false, true]) {
     const codex = section({ agent: 'codex', readOnly: true, small });
     const claude = section({ agent: 'claude', permission: 'plan', small });

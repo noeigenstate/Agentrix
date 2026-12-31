@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const net = require('node:net');
+const { once } = require('node:events');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
@@ -25,6 +26,29 @@ test('completion transport accepts fragmented UTF-8 JSON and isolates malformed 
   assert.equal(events[0].projectId, '中文');
 });
 
+// A sender is silent while it is busy, for example a role's helper reading its project right after it connected.
+test('a sender that writes only after a long silence is heard, and one that never closes is let go once it was heard', async t => {
+  const limits = [], seen = [], createServer = net.createServer;
+  let accepted;
+  t.mock.method(net, 'createServer', (...args) => { const server = createServer(...args); accepted = once(server, 'connection'); return server; });
+  // Every limit the app sets on a silence runs out exactly when the test says.
+  t.mock.method(net.Socket.prototype, 'setTimeout', function (_ms, expired) { if (expired) limits.push(expired); return this; });
+  const server = await createEventServer(event => seen.push(event.type));
+  t.after(() => server.close());
+  const socket = net.connect({ path: server.address, allowHalfOpen: true });
+  t.after(() => socket.destroy());
+  const [[peer]] = await Promise.all([accepted, once(socket, 'connect')]);
+  for (const expired of limits.splice(0)) expired();
+  await new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.write('{"projectId":"fixture","sessionKey":"key","type":"dispatch-declared"}\n', error => error ? reject(error) : resolve());
+  });
+  await once(socket.resume(), 'end');
+  assert.deepEqual(seen, ['dispatch-declared']);
+  assert.equal(limits.length, 1, 'a connection that was heard has a limit');
+  limits[0]();
+  assert.equal(peer.destroyed, true, 'a sender that never closes does not hold the pipe');
+});
 
 test('the local pipe drops unknown event versions before dispatch and the Bash helper sends only prompt reports', async t => {
   const seen = [];

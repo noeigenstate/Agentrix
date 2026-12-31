@@ -1,12 +1,12 @@
 // The unsaved team changes of a project with two positions: one draft for the right column and the team window, kept while neither shows, also once the
 // two are joined elsewhere. Any other project with one lead and the template keep theirs in the window (privateDraft). No React here: a view follows its store and draws itself again.
-import type { RoutingConfig, Seat, SeatId } from '../../shared/types';
+import type { DiscussionSetting, RoutingConfig, Seat, SeatId } from '../../shared/types';
 import type { Batch } from './seats-batch.ts';
 
 type Scope = 'template' | 'project';
 export type Snapshot = { config: RoutingConfig; digest: string | null };
-// reset: the batch is 恢复默认, which took every role's settings, the order and the conductor mode (`conductor`: whether it was on).
-export type DraftBatch = Batch & { reset?: boolean; conductor?: boolean };
+// reset: the batch is 恢复默认, which took every role's settings, the order, the conductor mode (`conductor`: whether it was on) and how researchers discuss.
+export type DraftBatch = Batch & { reset?: boolean; conductor?: boolean; discussion?: DiscussionSetting };
 // batch: the last roles added, removed or set together, which 撤回这批 takes back while they are not saved.
 export type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean; batch?: DraftBatch | null };
 export type Drafts = Partial<Record<Scope, ScopeDraft>>;

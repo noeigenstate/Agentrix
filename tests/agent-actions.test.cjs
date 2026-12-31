@@ -179,6 +179,7 @@ test('terminal actions recognize all role tools synced with role-steps and filte
   ]);
 
   const started = JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮', started: 'long' }], failed: [{ seat: 'qa' }] });
+  assert.equal(roleOutput(started, false, 'discuss'), roleOutput(started, false, 'start_roles'), 'the runs of a discussion are read like those of a batch');
   assert.equal(roleOutput(started, false, 'start_roles'), JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮' }] }));
   assert.equal(roleOutput(JSON.stringify({ content: [{ type: 'text', text: started }] }), false, 'start_roles'),
     JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮' }] }));

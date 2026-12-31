@@ -73,8 +73,13 @@ function recipientOf(room, target) {
   return seat ? `seat:${seat}` : `run:${target.runId}`;
 }
 
+// The CLI a run goes on with as itself: its own route's (a researcher on another model than its seat's), else its seat's.
+const resumedAgent = (run, role) => run.route?.agent ?? role.agent;
+// A seat's presence speaks of the seat's own CLI, never of another one a run of it goes on with.
+const awayFor = (role, agent) => role.presence?.state === 'offline' && agent === role.agent;
 const failed = (target, reason, runId = null) => ({ target, runId, status: 'failed', reason });
-const defaultTranslate = (text, values) => values
+// A receipt's reason is saved as the source has it: the page puts it into words, in the language it has then (source-sentence.ts).
+const fill = (text, values) => values
   ? text.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match))
   : text;
 
@@ -158,13 +163,13 @@ async function submitInbox({ intervene, noteControl }, room, runId, { text, mess
 // A role runs one task at a time: a message to a running role joins its run.
 // `runEnded` in the answer: the run is over or closing and nothing was written, so the message can go with a resume.
 async function joinRun(deps, room, run, target, message, batch, upload) {
-  const { authorize, revoke, awaitStart, translate, current, submissionRoom, checkTarget, saveFile } = deps;
+  const { authorize, revoke, awaitStart, current, submissionRoom, checkTarget, saveFile } = deps;
   const { messageId, images } = message;
   const { claim, item: retry } = batch;
   const proofRoom = room;
   const seat = seatIn(room, run.seat);
   const check = () => checkTarget?.(room, seat, run.id) ?? room;
-  const fail = (reason, values) => failed(target, translate(reason, values), run.id);
+  const fail = reason => failed(target, reason, run.id);
   // While several copies of the seat work, the receipt names the one that got the message.
   const copies = copiesAtWork(room, seat), one = copies.length > 1 && copies.find(copy => copy.id === run.id);
   const receiver = one ? { receiver: roomSeatName(room, one.seat) } : {};
@@ -236,25 +241,24 @@ async function joinRun(deps, room, run, target, message, batch, upload) {
 }
 
 function createRoomDelivery(deps) {
-  const { launch, uploadRemoteImages, now, translate, continued, conversationOf, saveFile } = deps;
-  const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
+  const { launch, uploadRemoteImages, now, continued, conversationOf, saveFile } = deps;
   return async function deliver(room, target, prior, text, messageId, images, batch = {}) {
     // The run the owner had stopped to go on with: its own conversation is resumed, beside the other copies at work, or nothing is.
     // Such a message never waits: whoever has the seat when its wait ends is at another task.
     const strictResume = batch.stopped;
-    const wait = reason => strictResume ? fail(target, reason, prior.id) : ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
+    const wait = reason => strictResume ? failed(target, reason, prior.id) : ({ target, runId: prior?.id ?? null, status: 'waiting', reason, expiresAt: now() + OFFLINE_TTL });
     if (!room.conductor) return batch.item ? null : wait(conductorOff);
-    if (!prior && target.runId) return fail(target, RUN_LOST);
+    if (!prior && target.runId) return failed(target, RUN_LOST);
     const seat = prior ? seatIn(room, prior.seat) : target.seat, refusal = seatRefusal(room, seat);
-    if (refusal) return fail(target, refusal);
+    if (refusal) return failed(target, refusal);
     const role = room.roles.find(role => role.id === seat);
     const running = prior && active(prior), ssh = room.project.kind === 'ssh';
     let message = { text: ownerText(messageId, text), messageId, images };
     try {
-      if (!running && role.presence?.state === 'offline') return wait(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
-      const agent = running ? prior.agent ?? role.agent : role.agent;
+      const agent = running ? prior.agent ?? role.agent : batch.ended || strictResume ? resumedAgent(prior, role) : role.agent;
+      if (!running && awayFor(role, agent)) return wait(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
       if (images.length && !workerOf(agent)?.roomImages) {
-        return fail(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
+        return failed(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
       }
       const shared = batch.shared ?? batch;
       if (ssh) {
@@ -267,12 +271,12 @@ function createRoomDelivery(deps) {
       if (upload) {
         const uploaded = await upload();
         if (uploaded?.status === 'offline') return wait(OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线');
-        if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', prior?.id);
+        if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return failed(target, '图片上传中断，消息未发出，请重连后再试。', prior?.id);
         message.imageIds = uploaded.imageIds;
       }
       const previous = prior?.session ? prior : null, { ended } = batch;
       // A message whose run ended under it goes on in that run's own conversation, with no more access than the run had, and a stopped run with just that.
-      if (ended && !previous) return fail(target, RESUME_GONE, prior?.id);
+      if (ended && !previous) return failed(target, RESUME_GONE, prior?.id);
       const request = { ...message, ...((ended || strictResume) && { sameAccess: true }),
         readOnly: strictResume ? prior.readOnly === true : role.access !== 'all' || !!ended && prior.readOnly === true, previous, includeBackground: !!prior && !previous,
         ...(strictResume && { stopped: strictResume }) };
@@ -283,7 +287,7 @@ function createRoomDelivery(deps) {
       const first = await begin(request);
       if (!first) return null;
       let result = first;
-      if (first.resumeUnavailable && (ended || strictResume)) return fail(target, RESUME_GONE, prior.id);
+      if (first.resumeUnavailable && (ended || strictResume)) return failed(target, RESUME_GONE, prior.id);
       if (first.resumeUnavailable && previous) {
         result = await begin({ ...request, previous: null, includeBackground: true });
         if (!result) return null;
@@ -292,22 +296,22 @@ function createRoomDelivery(deps) {
       // A resume continues its own conversation only: a message for it never lands in another task of the seat.
       // So does one whose run ended under it, or for a copy the owner chose, which ended meanwhile, unless the run at work goes on with that very conversation.
       const other = (target.runId || ended) && result.busyRun?.id !== prior.id && conversationOf(result.busyRun ?? prior) !== conversationOf(prior);
-      if (result.busyRun && (strictResume || other)) return fail(target, SEAT_TAKEN, prior?.id);
+      if (result.busyRun && (strictResume || other)) return failed(target, SEAT_TAKEN, prior?.id);
       if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch, upload);
-      if (result.blockedBy && strictResume) return failed(target, translate(FILES_TAKEN, { who: result.blockedBy.name }), prior.id);
-      if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
+      if (result.blockedBy && strictResume) return failed(target, fill(FILES_TAKEN, { who: result.blockedBy.name }), prior.id);
+      if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: fill('{who}正在改文件', { who: result.blockedBy.name }) };
       // The server may have started the role before its channel went: the message is not called unsent.
-      if (result.status === 'unknown') return { target, runId: null, status: 'unknown', reason: translate(result.reason) };
-      if (!result.runId) return fail(target, result.reason || '角色启动失败。', result.failedRunId);
+      if (result.status === 'unknown') return { target, runId: null, status: 'unknown', reason: result.reason };
+      if (!result.runId) return failed(target, result.reason || '角色启动失败。', result.failedRunId);
       if (prior) continued.set(result.runId, conversationOf(prior));
       // A start held until the computer has room has the message in its brief: settled like any start, never kept as waiting mail.
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
-        ...(result.status === 'waiting' && { reason: translate(result.reason) }),
+        ...(result.status === 'waiting' && { reason: result.reason }),
         ...(role.access === 'scoped' && !strictResume && { accessNote: 'scope_required' }) };
     } catch (error) {
       if (error?.conductorOff) return batch.item ? null : wait(conductorOff);
       if (error?.offline && !running) return wait(OFFLINE_WORDS[error.offline] ?? '角色离线');
-      return fail(target, /[\u4e00-\u9fff]/.test(error?.message) ? error.message : '角色未能收到消息。', error?.failedRunId ?? prior?.id);
+      return failed(target, /[\u4e00-\u9fff]/.test(error?.message) ? error.message : '角色未能收到消息。', error?.failedRunId ?? prior?.id);
     }
   };
 }
@@ -330,7 +334,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   saved = async () => undefined, latest, settled, recovered, revoke = () => {},
   authorize = () => true, awaitStart = () => true, awaitEnd = () => false, completeTargets = () => {}, previewImage = src => src, now = Date.now,
   pendingDirectory, scheduleTimer, report, blockedWriter = () => null, carryOnScope = async () => null, uploadRemoteImages = null, saveFile, roomClosed,
-  translate = defaultTranslate }) {
+  translate = fill }) {
   // By role, the queue of the copy that is being stopped and continued.
   const resuming = new Map(), sending = new Map(), sendingIds = new Map();
   // The conversation each run started here goes on with: the roster has its session only once the run has reported it.
@@ -363,10 +367,10 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     controls.set(runId + ':' + controlId, messageId);
     if (controls.size > 1024) controls.delete(controls.keys().next().value);
   }
-  const deliver = createRoomDelivery({ intervene, noteControl, launch, authorize, revoke, awaitStart, uploadRemoteImages, saveFile, now, translate, current, checkTarget, submissionRoom,
+  const deliver = createRoomDelivery({ intervene, noteControl, launch, authorize, revoke, awaitStart, uploadRemoteImages, saveFile, now, current, checkTarget, submissionRoom,
     continued, conversationOf });
   const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
-    report, translate, sent, saved, latest, settled, recovered, recipientOf,
+    report, sent, saved, latest, settled, recovered, recipientOf,
     validate({ entry, images }) {
       // A late receipt for a picture-only message keeps the picture count without the original files.
       checkSendBase({ text: entry.blocks[0].text, images, targets: entry.targets }, entry.blocks[1]?.count);
@@ -409,7 +413,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
           throw error;
         }
         if (blocker?.uncertain || blocker && blocker.seat === batch.item.blockedBy?.seat) return null;
-        if (blocker) return { status: 'queued', blockedBy: blocker, reason: translate('{who}正在改文件', { who: blocker.name }) };
+        if (blocker) return { status: 'queued', blockedBy: blocker, reason: fill('{who}正在改文件', { who: blocker.name }) };
       }
     }
     return deliver(room, target, prior, text, messageId, images, batch);
@@ -429,7 +433,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   async function deliverToRoom(room, target, prior, text, messageId, images, batch) {
-    const refused = () => batch.item ? null : failed(target, translate(RESUMING), prior?.id);
+    const refused = () => batch.item ? null : failed(target, RESUMING, prior?.id);
     if (heldBack(room, target, prior)) return refused();
     // What waits because its run ended keeps that run: whichever copy has the seat by then is not whom it was for.
     const attempt = async batch => {
@@ -441,7 +445,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     // A run can end while the message is on its way. The second and last try goes as to an idle member, with pictures of its own.
     const again = async batch => {
       const result = await attempt({ ...batch, shared: {} });
-      return result?.runEnded ? failed(target, translate(result.reason || '角色未能收到消息。'), batch.ended.runId) : result;
+      return result?.runEnded ? failed(target, result.reason || '角色未能收到消息。', batch.ended.runId) : result;
     };
     // Waits for the turn of `run`, the copy it is for as it is sent, or of a start. A turn that finds another copy, or none, moves on to that queue with nothing sent.
     const wait = async (run, ended) => {
@@ -465,9 +469,9 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     let closed = false;
     const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(error => { closed = error?.roomClosed === true; });
     if (!latest) {
-      return batch.item ? null : failed(target, translate(closed ? '这个对话已经关闭，消息没有发出。' : '暂时读不到团队信息，消息没有发出，请稍后再发。'));
+      return batch.item ? null : failed(target, closed ? '这个对话已经关闭，消息没有发出。' : '暂时读不到团队信息，消息没有发出，请稍后再发。');
     }
-    if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
+    if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, switched);
     if (ended) {
       // Only a run seen to have ended frees its seat. A closing one still has its process.
       const over = latest.runs.find(run => run.id === ended.runId);
@@ -497,7 +501,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
 
   async function submissionRoom(projectId, terminalId, submittedSegmentId) {
     const room = await latestRoom(projectId, terminalId, submittedSegmentId);
-    if (!hasSegment(room, submittedSegmentId)) throw new Error(translate(switched));
+    if (!hasSegment(room, submittedSegmentId)) throw new Error(switched);
     return room;
   }
 
@@ -597,9 +601,10 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     if (resuming.has(roleKey) || sending.has(key) || starting) throw new Error(RESUMING);
     // What already rules the resume out is said before anything is stopped. An earlier conversation of the role is another task.
     if (!room.conductor) throw new Error(conductorOff);
-    if (role.presence?.state === 'offline') throw new Error(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
+    const agent = resumedAgent(prior, role);
+    if (awayFor(role, agent)) throw new Error(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
     if (taken(others)) throw new Error(SEAT_TAKEN);
-    if (!prior.session || prior.agent !== role.agent) throw new Error(prior.state === 'starting' ? NEVER_BEGAN : nothing);
+    if (!prior.session || prior.agent !== agent) throw new Error(prior.state === 'starting' ? NEVER_BEGAN : nothing);
     resuming.set(roleKey, key);
     let settle, outcome = null;
     try {
@@ -646,12 +651,12 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     controlOwner: (runId, controlId) => controls.get(runId + ':' + controlId) ?? null,
     async refuseDelivery(projectId, terminalId, messageId, runId, reason) {
       const room = await getScope(projectId, terminalId);
-      return pending.refuse({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status: 'failed', reason: translate(reason) });
+      return pending.refuse({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status: 'failed', reason });
     },
     // A run was lost with a message it had not answered for. A word of the run itself, before or after this, wins.
     async loseDelivery(projectId, terminalId, messageId, runId, { status, reason }) {
       const room = await getScope(projectId, terminalId);
-      return pending.lose({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status, reason: translate(reason) });
+      return pending.lose({ ...room, terminalId }, messageId.toLowerCase(), runId, { runId, status, reason });
     },
     stopAndResume, carryOnOf: runId => outcomes.get(runId), hasPending: pending.has, hasWaitingMail: pending.hasWaiting, refreshRoom: pending.refreshRoom, dispose: pending.dispose,
     forgetTerminal(terminalId) {

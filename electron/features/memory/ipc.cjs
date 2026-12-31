@@ -7,7 +7,7 @@ const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
-const { standaloneReceiptDirectory } = require('../../session-files.cjs');
+const { standaloneReceiptDirectory, privateTeamDirectory } = require('../../session-files.cjs');
 const { syncNewCommits, syncGitHubCi, readHeadStateFromFiles, gitHeadKey } = require('./git-ci-sync.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads on a shared read-only connection beside the writer's (`createReadConnections`).
@@ -351,6 +351,13 @@ function captureStandaloneWatch(cwd, location, created, before) {
 function isStandaloneValid({ cwd, state, exclude }, create) {
   // Opening for a write puts back the rules that keep the records out of Git.
   return sameStandalone(state, standaloneState(cwd)) && (!create || sameStamp(excludeStamp(state.common), exclude));
+}
+
+// A run's receipt in its project's private folder outside Git; null when it is not there.
+function privateReceipt(userData, projectId, id) {
+  if (typeof projectId !== 'string' || typeof id !== 'string' || !/^[\w.-]{1,160}$/.test(id)) return null;
+  const file = path.join(privateTeamDirectory(userData, projectId), 'detached', id + '.json');
+  return fs.existsSync(file) ? file : null;
 }
 
 // Shared by the main thread and memory worker so control facts and worker reads/writes agree on repo identity.
@@ -734,7 +741,9 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     if (!busy) verified.delete(dbPath);
     if (db.reason === 'memory_db_corrupt') recover(scope, location);
     else if (db.reason !== 'memory_db_self_guard') {
-      Object.assign(remember(scope, location), { lastWriter: projectKey(scope), busy, recovering: false });
+      const state = remember(scope, location);
+      // A file that cannot be opened just now is still the damaged one.
+      Object.assign(state, { lastWriter: projectKey(scope), busy, recovering: !db.available && state.recovering === true });
       // A healthy open has nothing to retry: a write it queues is found by the queue probe after its request.
       if (fresh || busy || !db.available) touched.add(dbPath);
     }
@@ -791,7 +800,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     const entry = active.get(dbPath);
     if (!entry?.users.size) return null;
     const { scope, location } = currentProject(entry);
-    return { remote: Boolean(scope.remote), cwd: scope.cwd, teamDir: scope.remote ? null : location.teamDir ?? null, spoolDir: entry.spoolDir };
+    return { remote: Boolean(scope.remote), cwd: scope.cwd, privateReceipt: id => privateReceipt(userData, scope.projectId, id), teamDir: scope.remote ? null : location.teamDir ?? null, spoolDir: entry.spoolDir };
   }
   // The connection the idle check reads. One a replaced file or a recovery marker made unavailable, or that a failed reopen
   // left closed, is opened again once no recovery runs here, no marker remains and the file exists (the check never creates
@@ -1068,9 +1077,9 @@ function closeOrphanRuns(db, place, rows, now, { createMemoryWriter, isAlive = p
   for (const { id, started_at, cwd, helper_pid } of rows) {
     try {
       if (!/^[\w.-]{1,160}$/.test(id) || live?.has(id) || helper_pid && isAlive(helper_pid) !== false) continue;
-      const directory = teamDir ? path.join(teamDir, 'detached') : standaloneReceiptDirectory(place.cwd);
       if (!teamDir && cwd && path.relative(place.cwd, cwd)) continue;
-      const receiptFile = path.join(directory, id + '.json');
+      const receiptFile = !teamDir && place.privateReceipt(id)
+        || path.join(teamDir ? path.join(teamDir, 'detached') : standaloneReceiptDirectory(place.cwd), id + '.json');
       const stat = fs.lstatSync(receiptFile, { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) continue;
       const receipt = stat && JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
@@ -1524,6 +1533,16 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     return unavailable();
   }
 
+  // Outside Git the record of a run lies in the folder it works in, which its receipt names: a run the project's own folder does not hold is read there.
+  function readRunRecord(op, data, scope) {
+    const result = directRead(op, data, scope);
+    const file = !scope.remote && !result.view && privateReceipt(userData, scope.projectId, data?.runId);
+    if (!file) return result;
+    let cwd;
+    try { ({ cwd } = JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { /* The helper is just writing it: the window reads again. */ }
+    return typeof cwd === 'string' && path.isAbsolute(cwd) && path.relative(scope.cwd, cwd) ? directRead(op, data, { ...scope, cwd, folder: cwd }) : result;
+  }
+
   function directRead(op, data, scope) {
     if (op === 'room-handback') writeQueued(scope, true);
     const location = resolver.locate(scope, false);
@@ -1617,7 +1636,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (op === 'release') return release(scope);
     idle.beginRequest();
     try {
-      if (directReads.has(op)) return directRead(op, data, scope);
+      if (directReads.has(op)) return (Object.hasOwn(runReads, op) ? readRunRecord : directRead)(op, data, scope);
       try { return await (op === 'git' ? syncGit : execute)(op, data, scope); }
       finally { retry.sync(); }
     } finally { idle.endRequest(); }

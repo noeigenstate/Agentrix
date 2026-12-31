@@ -19,6 +19,9 @@ const { createRoleNotices } = require('../electron/features/terminal-events/role
 const { SILENCE_MS } = require('../electron/features/agents/member-stuck.cjs');
 
 const AGENTS = ['claude', 'codex', 'agy'];
+// What a run of a discussion keeps of it (discuss-tool.cjs); its first run's id stands for the discussion's.
+const researcher = first => ({ route: { agent: 'claude', model: 'sonnet', effort: 'medium', discussion: { id: first, of: 3, question: 'Which store?' } } });
+const AT_WORK = { admitted: true, started: {} };
 const end = (id, fields) => ({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0, ...fields });
 
 // A native lead whose host is the real one; `restart()` builds the host anew on the same notice journal, as an app restart does.
@@ -46,14 +49,16 @@ function nativeLead(t, agent, { kind = 'local' } = {}) {
     // The roles one turn of the lead started (role-tools.cjs start_role) while the router's turn file named it, listed as its batch
     // once the turn ended (router.cjs → host.cjs leadTurnEnded); `sealed: false` for a turn whose end never came, its file left on
     // disk with `running` (the end was lost before the router saw it) or cleared without it (the end reached no host).
-    batch: async (ids, { sealed = true, running = false } = {}) => {
+    batch: async (ids, { sealed = true, running = false, discussion } = {}) => {
       const turn = randomUUID(), record = { spec: { sessionKey: s.sessionKey }, ownerInputs: new Map(), leadTurn: { id: turn, state: 'automatic', inputs: [] } };
       writeLeadTurn(s.bootstrapFile, record);
-      await registry.save(ids.map(id => ({ id, cwd: projectPath, calledAt: 1, batch: { id: turn } })));
+      await registry.save(ids.map(id => ({ id, cwd: projectPath, calledAt: 1, batch: { id: turn }, ...(discussion?.includes(id) && researcher(discussion[0])) })));
       if (!running) writeLeadTurn(s.bootstrapFile, { ...record, leadTurn: null });
       if (sealed) await deps.leadTurnEnded({ terminalId: s.terminalId, bootstrapFile: s.bootstrapFile, kind }, turn);
       return { id: turn, ...(sealed && { members: ids }) };
     },
+    // The run that carries researcher `id` of the discussion of `first` on, as room-launch.cjs lists it.
+    carryOn: (id, first, origin = 'lead') => registry.save([{ id, cwd: projectPath, calledAt: 2, origin, ...researcher(first) }]),
     read: id => registry.save([{ id, cwd: projectPath, calledAt: 1, answerRead: true }]),
     // The lead's tools found the run's receipt lost (role-tools.cjs refreshGroup).
     lost: (id, batch) => registry.save([{ id, cwd: projectPath, calledAt: 1, batch, end: `lost: unknown run ${id}`, observedEndAt: 1, lost: true }]),
@@ -1117,4 +1122,119 @@ test('a batch of six or more is told whole; past the input limit each handback i
   }
   const at = large.map(id => text.indexOf(`(${id})`));
   assert.deepEqual(at.toSorted((x, y) => x - y), at, 'in the lead\'s order');
+});
+
+// A discussion of three whose members are at work by their receipts.
+async function discussing(t, { agent = 'claude', others = [], ...how } = {}) {
+  const h = nativeLead(t, agent), ids = [randomUUID(), randomUUID(), randomUUID()];
+  for (const id of ids) h.receipts.set(id, AT_WORK);
+  await h.batch([...others, ...ids], { ...how, discussion: ids });
+  return Object.assign(h, { ids, async later(ms) { h.state.clock += ms; await h.check(); } });
+}
+
+test('a discussion wakes its lead once with every answer however far apart they end, also across a restart, a flush, a failure and a stop', async t => {
+  for (const agent of AGENTS) {
+    const h = await discussing(t, { agent }), [a, b, c] = h.ids;
+    await h.ended(b, { reason: 'error', exitCode: 1 });
+    await h.later(COALESCE_MS);
+    await h.later(2 * HOLD_MS);
+    h.deps.closeRoleDelivery();
+    h.restart();
+    await h.ended(b, { reason: 'error', exitCode: 1 });
+    await h.later(2 * HOLD_MS);
+    await h.deps.flushRoleEnds('pane');
+    await h.ended(c, { reason: 'killed', exitCode: null, stoppedBy: 'owner' });
+    await h.later(2 * HOLD_MS);
+    assert.deepEqual(h.sent, [], `${agent}: a researcher at work is waited for`);
+    await h.ended(a);
+    assert.deepEqual(h.texts(), [told([a], [b, { reason: 'error', exitCode: 1 }], [c, { reason: 'killed', exitCode: null, stoppedBy: 'owner' }])]);
+    assert.equal(h.checks.size, 0);
+  }
+});
+
+test('a researcher that waits for the computer or never starts does not split a discussion; one that waits for a permission does', async t => {
+  const h = await discussing(t), [a, b, c] = h.ids;
+  h.receipts.set(b, { waiting: { kind: 'resources', message: 'waiting for Agentrix' } });
+  await h.ended(a);
+  await h.later(2 * HOLD_MS);
+  await h.ended(c);
+  await h.later(2 * HOLD_MS);
+  assert.deepEqual(h.sent, []);
+  h.receipts.set(b, { settled: true, exitCode: 1, startFailed: { type: 'dispatch.start-failed', id: b, code: 'spawn', message: 'spawn failed' } });
+  await h.check();
+  assert.deepEqual(h.texts(), [told([a], [b, { reason: 'error', exitCode: 1 }], [c])]);
+  const g = await discussing(t);
+  g.receipts.set(g.ids[1], { waiting: { kind: 'sandbox', message: 'waiting for sandbox permissions' } });
+  await g.ended(g.ids[0]);
+  assert.deepEqual(g.texts(), [told([g.ids[0]])]);
+});
+
+test('a question of a researcher goes at once and the rest of its discussion once; a stuck one is told once and then waited for no longer', async t => {
+  const h = await discussing(t), [a, b, c] = h.ids;
+  await h.ended(b, { needsDecision: true });
+  assert.deepEqual(h.texts(), [told([b, { needsDecision: true }])]);
+  await h.ended(a);
+  await h.later(HOLD_MS);
+  await h.ended(c);
+  assert.deepEqual(h.texts().slice(1), [told([a], [c])]);
+
+  const g = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), [d, e, f, i] = ids;
+  for (const id of ids) g.receipts.set(id, AT_WORK);
+  g.deps.roleWaits = { confirmedStuck: (_pane, id) => id === e ? { reason: 'silent' } : null };
+  await g.batch(ids, { discussion: ids });
+  await g.ended(d);
+  assert.deepEqual(g.texts(), [`${told([d])}\n\n${still([e, f, i], { [e]: 'silent' })}`]);
+  await g.ended(f);
+  g.state.clock += HOLD_MS;
+  await g.check();
+  assert.equal(g.sent.length, 1, 'the stuck one is no news twice');
+  await g.ended(i);
+  assert.deepEqual(g.texts().slice(1), [`${told([f], [i])}\n\n${still([e], { [e]: 'silent' })}`]);
+  await g.ended(e);
+  assert.deepEqual(g.texts().slice(2), [told([e])]);
+});
+
+test('a lost turn end or an unreadable receipt holds a discussion five minutes at most, and a researcher at work still does not split it', async t => {
+  const h = await discussing(t, { sealed: false, running: true }), [a, b, c] = h.ids;
+  await h.ended(a);
+  await h.later(UNSEALED_MS);
+  await h.ended(b);
+  await h.later(UNSEALED_MS);
+  assert.deepEqual(h.sent, []);
+  await h.ended(c);
+  assert.deepEqual(h.texts(), [told([a], [b], [c])]);
+  const g = await discussing(t), [d, e, f] = g.ids;
+  g.receipts.delete(e);
+  await g.ended(d);
+  await g.ended(f);
+  await g.later(HOLD_MS - 1);
+  assert.deepEqual(g.sent, []);
+  await g.later(1);
+  assert.deepEqual(g.texts(), [`${told([d], [f])}\n\n${still([e])}`]);
+});
+
+test('the run that carries a stopped researcher on belongs to its discussion, a run of the owner’s does not', async t => {
+  const h = await discussing(t), [a, b, c] = h.ids, next = randomUUID(), owners = randomUUID();
+  h.receipts.set(next, AT_WORK);
+  await h.carryOn(next, a);
+  await h.carryOn(owners, a, 'owner');
+  await h.ended(a, { reason: 'killed', exitCode: null, stoppedBy: 'owner', carriedOn: { runId: next } });
+  await h.ended(b);
+  await h.ended(c);
+  await h.later(HOLD_MS);
+  assert.deepEqual(h.sent, []);
+  await h.ended(next);
+  assert.equal(h.sent.length, 1);
+  for (const id of [...h.ids, next]) assert.ok(h.texts()[0].includes(`Role run ${id} has ended`), id);
+});
+
+test('a member started in the same turn as a discussion wakes the lead as before, and neither waits for the other', async t => {
+  const dev = randomUUID(), h = await discussing(t, { others: [dev] });
+  await h.ended(h.ids[0]);
+  await h.ended(dev);
+  assert.deepEqual(h.texts(), [told([dev])]);
+  await h.later(HOLD_MS);
+  await h.ended(h.ids[1]);
+  await h.ended(h.ids[2]);
+  assert.deepEqual(h.texts().slice(1), [told(...h.ids.map(id => [id]))]);
 });

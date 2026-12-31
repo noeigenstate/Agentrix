@@ -442,6 +442,7 @@ class AgentCalls {
         ...(call.dispatch || call.failure ? { failure: call.failure || null } : {}),
         ...(call.openStep ? { openStep: true } : {}), ...(call.earlier ? { earlier: true } : {}),
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
+        ...(call.discussion ? { discussion: call.discussion } : {}),
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
         ...(call.awaiting && !retired && state !== 'done' ? { awaiting: call.awaiting } : {}),

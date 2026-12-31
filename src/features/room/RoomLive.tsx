@@ -6,8 +6,8 @@
 // The roles' talk among themselves is in their member windows (RoomTalk.tsx);
 // only its words that call the owner (@主人) are said here, as the role's own message, and one quiet line when a role woke an idle colleague to ask it.
 // A small card shows only the newest item in progress, a role's answers to the owner, and the owner's messages to members with a failed run one started (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
-import { Bell, Robot, WarningCircle } from '@phosphor-icons/react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
+import { Bell, CaretRight, ChatsCircle, Robot, WarningCircle } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { copyTarget, deliveryTold, isPerson, isStart, isStranger, noteWay, personOf, ROOM_RETURNED, runOf, unlisted, wayTo,
   type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
@@ -31,8 +31,9 @@ import { AgentMark, attachedName, canWithdraw, DeliveryNotes, deliveryNote, Inse
 import { excerptShown, splitNotes } from '../../shared/message-notes.ts';
 import { videoLength } from '../../shared/message-video.ts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
-import { begunRuns, failureIn, ownerItems, paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
-  type TeamItem, type WakeItem } from './room-live';
+import { begunRuns, discussing, failureIn, inProgress, ownerItems,
+  paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
+  type DiscussionItem, type TeamItem, type WakeItem } from './room-live';
 import { isResearcher } from '../../shared/position-panes.ts';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, RoomReport } from './RoomReport';
@@ -41,6 +42,7 @@ import { TeamChange } from './TeamChange';
 import { useRunWait, useRunWaits } from './run-waits';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneEntries, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
+import './room-discuss.css';
 
 type Dispatch = Extract<LiveBlock, { kind: 'dispatch' }>;
 type Team = ReturnType<typeof useTeam>;
@@ -268,6 +270,39 @@ function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSign
   </>;
 }
 
+// How far one researcher is, in words. One at work or waiting says it as a role's line does; a failed one says why where main tells it.
+function researcherState({ question, dispatch }: RunItem, end: ReturnType<typeof useRunEnd>, wait: ReturnType<typeof useRunWait>, team: Team) {
+  if (dispatch?.state === 'waiting') return question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : t('等你确认');
+  if (dispatch?.state === 'running') return wait ? resourceWords(wait, t) : t('正在处理');
+  if (end.failed) return [t('失败'), end.why && failureText(end.why)].filter(Boolean).join(' · ');
+  return t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
+}
+
+// One researcher of a discussion: its name, model and state in one line. Its answer unfolds under it; with none yet, the line opens its member window.
+function Researcher({ item, team, projectId, onError, paused, pauseSignal }: { item: RunItem; team: Team; paused?: boolean; pauseSignal?: PauseSignal } & Omit<Props, 'terminalId'>) {
+  const held = usePaused(paused, pauseSignal), running = item.dispatch?.state === 'running', wait = useRunWait(item.runId, running && !held), end = useRunEnd(projectId, item);
+  const atWork = running && !wait, now = useNow(Date.now, atWork && !held), [open, setOpen] = useState(false), id = useId();
+  const name = nameOf(team, item.seat, item.speaker), model = verified(item.speaker), state = item.dispatch?.state ?? 'done', bad = end.failed;
+  const line = <><i className={`room-run-dot is-${running && wait ? 'held' : bad ? 'failed' : state}`} aria-hidden="true" /><b>{name}</b>
+    {model && <span className="room-discuss-model">{modelName(model)}</span>}<span className="room-discuss-state">{researcherState(item, end, wait, team)}</span>
+    {atWork && <time className="room-run-clock">{elapsedClock(now - item.dispatch!.startedAt)}</time>}</>;
+  if (!item.handback) return <li><button type="button" className="room-run-line" title={t(inProgress(item) ? '查看进度' : '查看过程')} onClick={openMember(projectId, item)}>{line}</button></li>;
+  return <li><button type="button" className="room-run-line" aria-expanded={open} aria-controls={open ? id : undefined} title={t(open ? '收起回答' : '展开回答')} onClick={() => setOpen(!open)}>
+    {line}<CaretRight className="room-discuss-caret" size={12} aria-hidden="true" /></button>
+    {open && <div className="room-discuss-answer" id={id}>{bad ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
+      : <RoomReport item={item} name={name} {...reportTo(item, team)} to={null} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />}</div>}</li>;
+}
+
+// Several researchers on one question: one quiet group with a line for each.
+function Discussion({ item, projectId, terminalId, onError, ...pause }: { item: DiscussionItem; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
+  const team = useTeam(projectId, terminalId), title = t('{count} 个研究员讨论：{question}', { count: item.of, question: item.question }), left = discussing(item) ? item.of - item.runs.length : 0;
+  return <div className="room-wake-row room-discuss" role="group" aria-label={title}><span className="room-wake-mark" aria-hidden="true"><ChatsCircle size={14} /></span>
+    <div className="room-discuss-body"><p title={title}>{title}</p>
+      <ul>{item.runs.map(run => <Researcher key={run.runId} item={run} team={team} projectId={projectId} onError={onError} {...pause} />)}</ul>
+      {left > 0 && <p className="room-discuss-left">{t('另有 {count} 个还没有开始', { count: left })}</p>}</div>
+  </div>;
+}
+
 // A role woke an idle colleague to ask it something: one quiet line of who asked whom, its small bell in the avatars' column, its 查看 opening the
 // asked role's run, where the talk is.
 function WakeNote({ item, projectId }: { item: WakeItem; projectId: string }) {
@@ -388,7 +423,7 @@ type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Pro
 // The item arrives with the motion the feed gave it (InsertEnter), once, on its own box: the steps inside it take none.
 // answer and mine: what shows on a small card beside the newest item in progress (room-live.css).
 function LiveBox({ item, answer, mine, children }: { item: LiveItem; answer?: boolean; mine?: boolean; children: ReactNode }) {
-  const enter = useInsertEnter(), current = item.kind === 'run' && item.current;
+  const enter = useInsertEnter(), current = (item.kind === 'run' || item.kind === 'discussion') && item.current;
   // A change of the team that waits for the owner is where 需要你决定 goes (decisionAnchors, src/shared/owner-mention.ts).
   const asks = asking(item) ? item.change.changeId : undefined;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}${mine ? ' is-mine' : ''}${asks ? ' is-asking' : ''}`}
@@ -406,6 +441,8 @@ const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, o
 });
 function itemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal }) {
   if (item.kind === 'run') return <RunBox item={item} projectId={projectId} terminalId={terminalId} onError={onError} paused={paused} pauseSignal={pauseSignal} />;
+  if (item.kind === 'discussion') return <LiveBox item={item}>
+    <Discussion item={item} projectId={projectId} terminalId={terminalId} onError={onError} paused={paused} pauseSignal={pauseSignal} /></LiveBox>;
   if (item.kind === 'wake') return <LiveBox item={item}><WakeNote item={item} projectId={projectId} /></LiveBox>;
   if (item.kind === 'team') return <LiveBox item={item}><TeamEntry item={item} projectId={projectId} terminalId={terminalId} /></LiveBox>;
   // A role's answer to the owner's message, or the owner's own message to members.
@@ -473,11 +510,12 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   const quoted = useMemo(() => new Map(items.flatMap(item => item.kind === 'say' && item.replyTo ? [[roomKey(item.replyTo.entryId), item.replyTo.entryId] as const] : [])), [items]);
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
   return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
-    keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
+    keep: item.kind === 'run' ? !!item.dispatch && IN_PROGRESS.has(item.dispatch.state) : item.kind === 'discussion' && discussing(item),
     // A change of the team that waits for the owner stays at the end, as a request of the agent does; answered, it goes to its time.
     pending: asking(item),
     // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
+    ...(item.kind === 'discussion' ? { runId: item.runs[0].runId, dispatchedAt: item.runs[0].dispatch!.startedAt, urgent: item.runs.some(run => run.question?.block.awaiting === 'owner') } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
       language={language} still={before.has(item.key)} /> })),
   sent, above, actions, alone, quoted, { projectId, onError: tell }),

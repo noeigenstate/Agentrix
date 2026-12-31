@@ -20,6 +20,13 @@ function defaultEffortFor(model, models) {
   return efforts.includes('high') ? 'high' : efforts[0];
 }
 
+// The depths a model can be asked for: its list's, and those its CLI knows that the list does not rule out.
+function depthsOf(model, models) {
+  const row = models.find(item => item.model === model), { efforts, fileEfforts } = adapterOfModel(model).manifest.models;
+  return [...new Set([...row?.efforts ?? [], ...efforts, ...fileEfforts])].filter(depth => !effortRuledOut(depth, row));
+}
+const modelsOf = models => `Models here: ${models.filter(row => row.available).map(row => row.model).join(', ') || 'none is ready'}.`;
+
 const isSpeed = fast => fast === undefined || typeof fast === 'boolean' || fast === 'ultrafast';
 // A speed the model is known not to have, or one that is no speed at all. Nothing is lowered here: a choice is kept or refused.
 const refusedFast = (fast, manifest, row, defer) => !isSpeed(fast) || !!fast && !defer && modelSeatFast(fast, manifest, row) !== fast;
@@ -338,6 +345,6 @@ function seatUnavailableMessage(issue, seat) {
 const seatStop = (seat, row) => unreadableValue(seat)
   ?? (effortRuledOut(seat.effort, row) ? { field: 'effort', value: seat.effort, model: seat.model, efforts: [...row.efforts] } : null);
 
-module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor,
+module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor, depthsOf, modelsOf,
   cliStateOf, absentClis, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

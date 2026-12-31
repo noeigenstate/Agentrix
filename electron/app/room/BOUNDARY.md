@@ -15,6 +15,7 @@ The application shell supplies the signed worker events, project memory and send
 - `electron/features/agents/skill-privacy.cjs` (credential redaction for notes delivered to the lead)
 - `electron/features/agents/lead-runs.cjs` (signed role bindings)
 - `electron/features/team/team-locate.cjs` (asynchronous lookup of the local role board and receipts)
+- `electron/features/team/team.cjs` (`runReceipts`: a run's private receipt folder outside Git)
 - `electron/features/cli-adapters/registry.cjs` and `electron/features/cli-adapters/registry.mjs` (provider and billing selection)
 - `electron/features/routing/seat-rules.mjs` and `electron/features/cli-adapters/workers.cjs` (role launch and roster choices)
 - `electron/features/routing/offline-reasons.json` (the roster and the room's offline delivery reasons)

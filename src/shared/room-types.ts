@@ -1,5 +1,5 @@
 import type { AgentProvider } from './agent-events';
-import type { ResourceWait, Result } from './types';
+import type { DiscussionRef, ResourceWait, Result } from './types';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
 import { onWorkspaceGone } from './workspace-gone.ts';
 import { baseSeatId, formatReplicaName, replicaOfSeat } from './role-steps.ts';
@@ -45,8 +45,9 @@ export type RoomBlock =
   | { kind: 'text'; text: string }
   | { kind: 'images'; items: RoomImage[]; omitted?: boolean; count?: number }
   | { kind: 'tool-group'; entries: RoomToolStep[] }
+  // discussion: the run is one of several on the same question, drawn as one group.
   | { kind: 'dispatch'; runId: string; seat: string | null; title: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
-      readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null; toOwner?: boolean }
+      readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null; toOwner?: boolean; discussion?: DiscussionRef }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   // findings, ran and unverified: the role's own handed-back fields apart from its words (older records have none).
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number;
@@ -62,7 +63,7 @@ export type RoomBlock =
 
 // A change the lead made to the project's team (edit_team), kept under one entry id while its state changes. asking: wider access waits for the owner.
 // undoable: the owner can still take it back, once.
-export type TeamChangeBlock = { kind: 'team-change'; changeId: string; action: 'create' | 'change' | 'enable' | 'disable' | 'remove' | 'split_lead' | 'join_leads';
+export type TeamChangeBlock = { kind: 'team-change'; changeId: string; action: 'create' | 'change' | 'enable' | 'disable' | 'remove' | 'split_lead' | 'join_leads' | 'discussion';
   seat: string; name: string; model: string; access: 'read' | 'scoped' | 'all'; state: 'done' | 'asking' | 'undone' | 'declined' | 'failed'; reason?: string; undoable?: boolean };
 export type TeamChangeAnswer = 'undo' | 'allow' | 'decline';
 

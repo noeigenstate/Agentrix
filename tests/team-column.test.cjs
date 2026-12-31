@@ -225,3 +225,33 @@ test('a stuck member’s row says so and opens the dialog that ends its task or 
   await press('再等等');
   assert.deepEqual([waits, dialog(), focused], [[['p1', 'r'], ['p1', 'r']], undefined, 1]);
 });
+
+const DISCUSSION = '#discussion';
+const choose = (f, label, value) => { f.draw().find(node => node.props?.label === label && node.props.options).props.onChange(value); f.draw(); };
+
+test('how researchers discuss is one row: the defaults said as such, set in place and saved with the team', async t => {
+  const f = workbench(t);
+  assert.equal(f.setting(DISCUSSION), '默认 · 3 人 · 各用自己的模型');
+  f.press('data-edit-seat', DISCUSSION);
+  choose(f, '讨论人数', '5'); choose(f, '添加模型', 'opus'); choose(f, '添加模型', 'sonnet');
+  f.press('data-discussion-member', 'reviewer');
+  assert.match(f.setting(DISCUSSION), /^5 人 · .+ · Opus × 4、Sonnet × 1$/);
+  assert.match(f.text(), /1 处改动未保存/, 'the setting is one change');
+  f.press('data-column-save', true); f.finish(); await settle();
+  assert.deepEqual(f.saves[0][2].discussion, { members: ['reviewer'], models: [{ model: 'opus', count: 4 }, { model: 'sonnet', count: 1 }] });
+});
+
+test('撤回 brings the saved discussion back, 恢复默认 empties it, and a change of it from elsewhere is asked about by name', async t => {
+  const f = workbench(t);
+  f.info = { ...f.info, config: { ...f.info.config, discussion: { count: 4 } } };
+  f.press('data-edit-seat', DISCUSSION);
+  choose(f, '讨论人数', '6'); f.press('data-discussion-undo', true);
+  assert.match(f.setting(DISCUSSION), /^4 人/); assert.doesNotMatch(f.text(), /未保存/);
+  f.press('data-discussion-default', true);
+  assert.match(f.setting(DISCUSSION), /^默认/); assert.match(f.text(), /1 处改动未保存/);
+  f.info = { ...f.info, config: { ...f.info.config, discussion: { count: 7 } } };
+  await f.elsewhere({});
+  assert.match(f.text(), /你和别处同时改了：讨论/);
+  f.find('data-clash-theirs', true).props.onClick(); f.draw();
+  assert.match(f.setting(DISCUSSION), /^7 人/);
+});

@@ -338,7 +338,8 @@ function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
     ? { contracts: locked.delivered, context: LOCKED_CONTEXT + locked.lines.join('\n') } : { context: '' };
   if (budget <= 0) return lockedOnly(teamOf(0));
   const files = [...options.allow, ...briefFiles(text)];
-  const active = activeTasks(memory.db, taskId);
+  // One of several researchers on one question answers alone: its brief tells of no other run, on the board, in the records or by its findings.
+  const active = options.routed ? [] : activeTasks(memory.db, taskId);
   const { others, checks } = memorySignals(memory.db, taskId, id, code_fingerprint);
   const footer = memoryFooter({ board: !!(task.parent_task_id || task.depends_on.length || active.length), checks });
   const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450)].filter(Boolean);
@@ -355,9 +356,9 @@ function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
   if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
   const board = !small && briefTaskBoard(active, remaining());
   if (board) sections.push(board);
-  const related = briefRelatedRecords(memory, { taskId, runId: id, files, brief: text, small, code_fingerprint }, remaining());
+  const related = options.routed ? {} : briefRelatedRecords(memory, { taskId, runId: id, files, brief: text, small, code_fingerprint }, remaining());
   if (related.markdown) sections.push(related.markdown);
-  const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
+  const findings = !options.routed && memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
   if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
   // Beside this task and run alone the project holds nothing a memory tool could find, so the brief names none.
   const usable = sections.length > 1 || others || checks;

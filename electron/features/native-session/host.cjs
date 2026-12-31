@@ -12,7 +12,7 @@ const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnostics.cjs');
 const { createStartGate } = require('./start-gate.cjs');
-const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadRunFile, readLeadRoles, readLeadTurn,
+const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, leadRunFile, readLeadRoles, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, draftLines, runProjectCheck, testScript, noCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
@@ -493,17 +493,17 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
     every },
   (id, notice) => resume(id, notice, false));
   // Watches the pane's listed batches no end has reached yet (role-batches.cjs watch): one of each batch the lead has not read all
-  // of, or only `turnId`'s. A batch unlisted though its turn is over (an app restart lost the turn's end) is listed first.
+  // of, or only `turnId`'s, each discussion apart. A batch unlisted though its turn is over (an app restart lost the turn's end) is listed first.
   async function watchBatches(terminalId, bootstrap, turnId, project = deps.store?.findTerminal?.(terminalId)?.project, prefetchedRuns = null) {
     const runs = prefetchedRuns ?? await readLeadRoles(bootstrap, { terminalId, recovery: true });
     const turn = turnId ? null : readLeadTurn(bootstrap)?.id, first = new Map();
     for (const run of runs) {
-      const batch = run.batch?.id;
-      if (batch && !roleAnswerRead(run) && (turnId ? batch === turnId : batch !== turn) && !first.has(batch)) first.set(batch, run.id);
+      const batch = run.batch?.id, group = leadDiscussion(run) ?? batch;
+      if (batch && !roleAnswerRead(run) && (turnId ? batch === turnId : batch !== turn) && !first.has(group)) first.set(group, { batch, member: run.id });
     }
     if (!first.size) return;
     const pending = pendingFor(terminalId);
-    for (const [batch, member] of first) {
+    for (const { batch, member } of first.values()) {
       if (!turnId) await sealLeadBatch(bootstrap, batch, deps.now).catch(deps.report);
       if (ends.get(terminalId) !== pending) return;
       await batches.watch(terminalId, project, member);
@@ -1249,6 +1249,7 @@ async function openControl(deps, state) {
       if (result.lead) {
         result.lead.waiveCheck = payload => deps.waiveCheck(s, result.lead.project, payload);
         result.lead.editTeam = payload => deps.editTeam(s, result.lead.project, payload);
+        result.lead.planDiscussion = payload => deps.routing.planDiscussion(result.lead.project.id, payload);
       }
       return result;
     } });

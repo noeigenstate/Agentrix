@@ -72,14 +72,15 @@ function change(record, index, delivery, initial = false) {
   return { ...record, inFlight: null, unpublished: true, entry: { ...record.entry, deliveries } };
 }
 
+// The reasons are saved as the source has them: the page puts them into words, in the language it has then.
 // A candidate identifies whose proof to check. Only a handoff can establish the run's right to answer.
-function interruptedDelivery(translate, candidateRunId) {
-  return { runId: null, status: 'unknown', reason: translate('上次投递中断，无法确认是否送达。'), ...(token(candidateRunId) && { candidateRunId }) };
+function interruptedDelivery(candidateRunId) {
+  return { runId: null, status: 'unknown', reason: '上次投递中断，无法确认是否送达。', ...(token(candidateRunId) && { candidateRunId }) };
 }
 
 // The last stored "waiting" can predate an inbox handoff. Only a final receipt survives a damaged file.
-function damagedDeliveries(entry, targets, translate) {
-  const reason = translate('待送留言文件已损坏，无法继续投递。');
+function damagedDeliveries(entry, targets) {
+  const reason = '待送留言文件已损坏，无法继续投递。';
   return targets.map((target, i) => {
     const item = entry.deliveries?.[i];
     if (validDelivery(item, target) && !pendingDelivery(item)) return item;
@@ -87,7 +88,7 @@ function damagedDeliveries(entry, targets, translate) {
   });
 }
 
-function restore(raw, id, validate, translate) {
+function restore(raw, id, validate) {
   let record;
   try { record = JSON.parse(raw); } catch { return null; }
   const entry = record?.entry;
@@ -123,7 +124,7 @@ function restore(raw, id, validate, translate) {
     record.inFlight = null;
   } else if (interrupted) {
     // A file written before the call cannot prove that the channel took the message.
-    record = change(record, index, interruptedDelivery(translate, record.candidateRunId));
+    record = change(record, index, interruptedDelivery(record.candidateRunId));
   }
   delete record.candidateRunId;
   delete record.preparing;
@@ -197,7 +198,7 @@ function shareScope(scope) {
 // Keep full-sized attachments private until the last waiting recipient has been resolved.
 // A pane or project that is gone (`roomClosed` on scope's error) ends its mail: only that message's own file is removed.
 function createRoomPending({ directory, scope, retry, publish, validate, sent, saved, latest, settled, recovered, recipientOf, closed = () => false, report = () => {}, now = Date.now,
-  scheduleTimer = setTimeout, cancelTimer = clearTimeout, translate = text => text }) {
+  scheduleTimer = setTimeout, cancelTimer = clearTimeout }) {
   const records = new Map(), operations = new Map(), unverified = new Set(), markers = new Set();
   const submission = new WeakMap(), refreshing = new Map(), attempts = new Map();
   // Refusals that came before the outcome of their own send was saved, by message and run.
@@ -216,7 +217,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     for (const { index, claim } of active.values()) {
       if (!claim) continue;
       if (!first) first = { inFlight: index, ...claim };
-      else if (!claim.preparing) record = change(record, index, interruptedDelivery(translate, claim.candidateRunId));
+      else if (!claim.preparing) record = change(record, index, interruptedDelivery(claim.candidateRunId));
     }
     return first ? { ...record, ...first } : record;
   }
@@ -287,7 +288,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       try {
         const source = path.join(directory, file);
         unverified.add(id);
-        const record = restore(await fs.readFile(source, 'utf8'), id, validate, translate);
+        const record = restore(await fs.readFile(source, 'utf8'), id, validate);
         if (!record || records.has(id)) {
           await quarantine(source);
           continue;
@@ -324,13 +325,13 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     // Timestamp ties must follow submission, even when two broadcasts finish in reverse order.
     submission.set(entry, ++sequence);
     if (!directory) { await save(); return; }
-    const deliveries = entry.targets.map(target => ({ target, runId: null, status: 'failed', reason: translate('角色未能收到消息。') }));
+    const deliveries = entry.targets.map(target => ({ target, runId: null, status: 'failed', reason: '角色未能收到消息。' }));
     let record = { projectId: room.project.id, order: sequence, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
     try { await write(record); }
     catch (error) {
       // A broken queue still permits online delivery. Keep a conservative receipt in the project itself.
       report(error);
-      entry.deliveries = entry.targets.map(target => ({ target, ...interruptedDelivery(translate) }));
+      entry.deliveries = entry.targets.map(target => ({ target, ...interruptedDelivery() }));
       await save();
       return;
     }
@@ -348,8 +349,8 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     });
     return {
       async claim(index, runId) {
-        try { return await update(index, interruptedDelivery(translate, runId)); }
-        catch (error) { report(error); throw new Error(translate('没能存下待投递留言。')); }
+        try { return await update(index, interruptedDelivery(runId)); }
+        catch (error) { report(error); throw new Error('没能存下待投递留言。'); }
       },
       settle(index, { late, ...item }) { return update(index, item).catch(report); },
     };
@@ -458,7 +459,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       report(error);
       // Only a receipt can wait in memory. Never promise a retry that would be lost on exit.
       if (waiting) {
-        const reason = translate('没能存下待投递留言。');
+        const reason = '没能存下待投递留言。';
         record.entry.deliveries = deliveries.map(item => pendingDelivery(item)
           ? { target: item.target, runId: item.runId, status: 'failed', reason } : item);
       }
@@ -540,7 +541,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     const source = original === undefined ? record?.entry : original;
     let deliveries;
     if (!damaged) deliveries = record?.entry.deliveries.map(({ candidateRunId, ...item }) => item);
-    else if (validTargets(source?.targets)) deliveries = damagedDeliveries(source, source.targets, translate);
+    else if (validTargets(source?.targets)) deliveries = damagedDeliveries(source, source.targets);
     for (const [i, runId] of checks.runs ?? []) deliveries[i] = { ...deliveries[i], runId };
     if (!damaged || original === undefined && validPayload(record)) {
       if (record) record = { ...record, entry: { ...record.entry, deliveries } };
@@ -670,12 +671,12 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       if (expiresAt > now()) {
         if (!room.segmentId) return;
         if (!hasSegment(room, entry.segmentId)) {
-          delivery = { status: 'failed', reason: translate('这里已经换成新的对话，消息没有发出。') };
+          delivery = { status: 'failed', reason: '这里已经换成新的对话，消息没有发出。' };
         } else delivery = await retry(room, item, record, claim);
         if (claimError) throw claimError;
       }
       if ((!delivery || pendingDelivery(delivery)) && expiresAt <= now()) {
-        const reason = item.status === 'waiting' ? translate('等了 24 小时仍未上线') : translate('排队 24 小时仍未送出');
+        const reason = item.status === 'waiting' ? '等了 24 小时仍未上线' : '排队 24 小时仍未送出';
         delivery = { status: 'failed', reason };
       }
     } finally {

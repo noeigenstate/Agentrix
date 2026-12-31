@@ -2,7 +2,9 @@ const { acceptDispatch, admitDispatch, dispatchDirectory, dispatchKeyId, roomMes
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
+const { runReceipts } = require('../team/team.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
+const { readLeadRolesSync } = require('./lead-runs.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
@@ -254,6 +256,11 @@ async function readBoardLivenessAsync(board, id, callCwd, isAlive) {
   }
 }
 
+// The discussion a local run belongs to, by the lead's own signed record of the run: the page draws the runs of one as a group.
+function discussionOf(session, id) {
+  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id)?.route?.discussion; } catch { /* Without its group the run is still shown. */ }
+}
+
 // Main's read of a role run's receipt (integration/dispatch.cjs DetachedRuns) in its project's team. Given the pane's bootstrap it
 // also judges a run its helper may have left (dispatch.cjs reconcileDetachedRun): one launched by an earlier app runtime, and one its
 // helper has not begun, which ends as a failed start once that helper is gone or the helper's start window has passed. So a batch
@@ -262,7 +269,7 @@ async function readBoardLivenessAsync(board, id, callCwd, isAlive) {
 async function readRoleReceipt({ locateTeam, dispatch }, cwd, id, bootstrap) {
   const location = await locateTeam(cwd, { details: true });
   if (location.status !== 'found' && location.status !== 'outside_git') return;
-  const runs = dispatch.detachedRuns(cwd, false, location.team), receipt = await readDetachedReceiptAsync(runs, id);
+  const runs = dispatch.detachedRuns(cwd, false, location.team ?? runReceipts(id)), receipt = await readDetachedReceiptAsync(runs, id);
   if (!bootstrap || !receipt || runs.isEnded(receipt)) return receipt;
   const elsewhere = receipt.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap));
   // An admitted run stays the app's to follow while its helper lives; once that helper is gone before the run began, the
@@ -575,7 +582,11 @@ function createDispatchIntake(deps) {
       return accepted;
     }
     const updated = calls.byId(`dispatch:${event.id}`);
-    if ((declared || starting) && updated && !owners.has(updated)) owners.set(updated, origin);
+    if ((declared || starting) && updated && !owners.has(updated)) {
+      owners.set(updated, origin);
+      const discussion = project.kind !== 'ssh' && s.bootstrapFile && discussionOf(s, event.id);
+      if (discussion) updated.discussion = discussion;
+    }
     if (declared && !stale) followChannel(s, project, calls, event.id);
     if (declared || starting) deps.memberStarted?.(s.terminalId);
     if (ending) {

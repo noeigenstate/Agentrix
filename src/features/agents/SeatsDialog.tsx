@@ -9,10 +9,10 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
-  ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
+  allowedEffortsFor, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   firstRefusal, getSlot, isAvailable, mergeDraft, modelRow, seatOf, sameRoleConfig, saveSeats, startScope, swapSlots, agentOfModel, moveRole,
   displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges, movesLead, draftLeads, isSplit, namedRoles, RESEARCHER,
-  privateDraft, projectDraft, takeQuit, takeTab, teamColumn, unsavedProjects, windowOpens,
+  privateDraft, projectDraft, takeQuit, takeTab, teamColumn, unsavedProjects, windowOpens, DISCUSSION, discussionProblem, discussionRefusal, sameDiscussion,
   type DraftBatch, type DraftMerge, type Drafts, type Edit, type RoleChange, type Scope, type ScopeDraft, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -41,8 +41,11 @@ const ageText = (at: number | null) => {
   return unit === 'never' ? t('未刷新') : unit === 'now' ? t('刚刚') : t(unit === 'min' ? '{count} 分钟前' : unit === 'hour' ? '{count} 小时前' : '{count} 天前', { count });
 };
 
+// The words of a notice are made where it is shown, so one that stands follows the language; what main or the system said is a text as it came.
+type Words = string | (() => string);
+const inWords = (words: Words) => typeof words === 'string' ? words : words();
 // aside: what a change could not take along, which the right column says without the words of the change itself.
-type Notice = { kind: 'info' | 'ok' | 'error'; text: string; aside?: string };
+type Notice = { kind: 'info' | 'ok' | 'error'; text: Words; aside?: Words };
 type Menu = { slot: SlotId } & ReturnType<typeof menuPlacement>;
 const inside = (node: unknown, target: unknown) => !!node && typeof (node as Node).contains === 'function' && (node as Node).contains(target as Node);
 type Tab = 'team' | 'library' | 'memory';
@@ -169,7 +172,7 @@ export function useCatalog({ info: given, projectId, terminalId, listsLater }: D
 
   const refresh = async (opening = false) => {
     // The owner's click says at once that the lists are read, also while it waits for the opening read; the lists stay as they are until the answer.
-    const asked = () => { if (!opening) { setRefreshing('manual'); setNotice({ kind: 'info', text: t('正在读取…') }); } };
+    const asked = () => { if (!opening) { setRefreshing('manual'); setNotice({ kind: 'info', text: () => t('正在读取…') }); } };
     if (reading.current) { if (!opening) { queued.current = true; asked(); } return; }
     if (!window.agentrix?.refreshRouting) return;
     asked();
@@ -183,18 +186,18 @@ export function useCatalog({ info: given, projectId, terminalId, listsLater }: D
       if (!alive.current) return;
       if (next) {
         show(version, next);
-        if (!opening) setNotice({ kind: 'ok', text: t('模型列表已刷新') });
+        if (!opening) setNotice({ kind: 'ok', text: () => t('模型列表已刷新') });
       }
-      else if (!opening) setNotice({ kind: 'error', text: t('没有刷新：没有可用的座位信息') });
+      else if (!opening) setNotice({ kind: 'error', text: () => t('没有刷新：没有可用的座位信息') });
     } catch (error) {
-      if (alive.current) setNotice({ kind: 'error', text: t('没有刷新：{message}', { message: error instanceof Error ? error.message : String(error) }) });
+      if (alive.current) setNotice({ kind: 'error', text: () => t('没有刷新：{message}', { message: error instanceof Error ? error.message : String(error) }) });
     } finally {
       reading.current = null;
       if (alive.current) { setRefreshing(null); if (queued.current) { queued.current = false; void refresh(); } }
     }
   };
   useListAge(info.catalogAt);
-  return { info, whole, scope, setScope, latest, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo,
+  return { info, whole, scope, setScope, latest, catalog, roles, label, notice: notice && { kind: notice.kind, text: inWords(notice.text) }, setNotice, refreshing, refresh, moved, alive, loadInfo,
     remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
@@ -230,9 +233,9 @@ export function usePaneSwitches(projectId: string | undefined, setNotice: (notic
         .catch(error => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))));
     setRetrying(false);
     const refused = answers.find(answer => !answer.ok);
-    if (refused && !refused.ok) setNotice({ kind: 'error', text: t('没能重试切换：{message}', { message: refused.error }) });
+    if (refused && !refused.ok) setNotice({ kind: 'error', text: () => t('没能重试切换：{message}', { message: refused.error }) });
     else if (answers.some(answer => answer.ok && !(answer.value as { accepted?: boolean } | null)?.accepted)) {
-      setNotice({ kind: 'error', text: t('会话或路由已变化，请查看当前模型路由。') });
+      setNotice({ kind: 'error', text: () => t('会话或路由已变化，请查看当前模型路由。') });
     }
   };
   return { moving: moving.length, failed: failed.length, retryable: retryable.length > 0, retrying, retry };
@@ -249,14 +252,15 @@ const elsewhereText = (change: RoleChange) => change.code === 'access' ? t('权�
 // Takes 恢复默认 back as any batch: what was set since stays. After it a role held nothing, so one set since counts as changed from an empty one.
 function undoReset(config: RoutingConfig, batch: DraftBatch): RoutingConfig {
   const after = Object.fromEntries(Object.keys(batch.before).map(id => [id, config.roles[id] && {}]));
-  return { ...undoBatch(config, { ...batch, after }), ...(batch.conductor && { conductor: true }) };
+  const discussion = config.discussion ?? batch.discussion;
+  return { ...undoBatch(config, { ...batch, after }), ...(batch.conductor && { conductor: true }), ...(discussion && { discussion }) };
 }
 
-// How many roles, with the mode and the order, differ between two cleaned drafts.
+// How many roles, with the mode, the order and how researchers discuss, differ between two cleaned drafts.
 function differences(a: RoutingConfig, b: RoutingConfig) {
   const ids = new Set([...Object.keys(a.roles), ...Object.keys(b.roles)]);
   return [...ids].filter(id => !sameRoleConfig(a.roles[id], b.roles[id])).length + Number(!!a.conductor !== !!b.conductor)
-    + Number(String(a.order ?? '') !== String(b.order ?? ''));
+    + Number(String(a.order ?? '') !== String(b.order ?? '')) + Number(!sameDiscussion(a.discussion, b.discussion));
 }
 
 // A draft's unsaved changes: against what is on its way to main while a save runs, else against what is saved.
@@ -293,8 +297,8 @@ async function followPositions(projectId: string, split: boolean): Promise<Notic
   if (!positions) return null;
   const answer = await (split ? positions.split(projectId) : positions.join(projectId))
     .catch(error => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }));
-  if (!answer.ok) return { kind: 'error', text: t(split ? '没有分成两个岗位：{reason}' : '没有合回一个总指挥：{reason}', { reason: t(answer.reason) }) };
-  return { kind: 'ok', text: t(split ? '已保存。研究员开了新的对话，工程经理的工作没有停。' : '已保存。总指挥接着原来的对话工作。') };
+  if (!answer.ok) return { kind: 'error', text: () => t(split ? '没有分成两个岗位：{reason}' : '没有合回一个总指挥：{reason}', { reason: t(answer.reason) }) };
+  return { kind: 'ok', text: () => t(split ? '已保存。研究员开了新的对话，工程经理的工作没有停。' : '已保存。总指挥接着原来的对话工作。') };
 }
 
 // Saves the scope's draft, and holds a close asked for meanwhile until main answers: saved, the dialog goes; not saved, it stays with the
@@ -332,7 +336,7 @@ function useSave(source: ReturnType<typeof useCatalog>, { shared, store }: Retur
     watch();
     const result = await request;
     const changed = !result.ok && result.error?.code === 'file-changed';
-    const failure = result.ok ? '' : t('没有保存：{message}', { message: changed ? changedText(latest.current, scope)
+    const failure = result.ok ? null : () => t('没有保存：{message}', { message: changed ? changedText(latest.current, scope)
       : result.error ? routingError(result.error) : result.message });
     const split = isSplit(config), told = result.ok && scope === 'project' && projectId && split !== isSplit(draft.base.config)
       ? await followPositions(projectId, split) : null;
@@ -344,7 +348,7 @@ function useSave(source: ReturnType<typeof useCatalog>, { shared, store }: Retur
     // A newer version that can be read is merged with the draft (useMerge); without one the draft waits for a reload.
     if (changed) loaded = await loadInfo();
     clearTimeout(timer.current);
-    const problem = failure || (told?.kind === 'error' ? told.text : '');
+    const problem = inWords(failure ?? (told?.kind === 'error' ? told.text : ''));
     // Edits made while the save ran are weighed against the settings main answered with, not those on screen when it began. A shared draft learns of its
     // save also when the view that sent it is gone.
     const settle = () => {
@@ -362,7 +366,7 @@ function useSave(source: ReturnType<typeof useCatalog>, { shared, store }: Retur
     if (!alive.current || detached.current) { if (shared) settle(); if (problem) onError(problem); return; }
     if (result.ok && leaving.current) { onClose(); if (shared) settle(); if (problem) onError(problem); return; }
     if (told) setNotice(told);
-    if (!result.ok) {
+    if (failure) {
       stay();
       setNotice({ kind: 'error', text: failure });
     }
@@ -384,7 +388,7 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
   const clashes = merge()?.clashes ?? [];
   const nameIn = (configs: RoutingConfig[]) => {
     const roles = configs.flatMap(config => draftRoles(info, config));
-    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id === RESEARCHER ? t('研究员') : id; };
+    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id === RESEARCHER ? t('研究员') : id === DISCUSSION ? t('讨论') : id; };
   };
   // Each role by the name the owner knows, with what the other save did to it: keeping one's own undoes just that.
   const asked = ({ config, base }: ScopeDraft) => {
@@ -402,11 +406,11 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
     const kept = keepDraft(info, { config: merged.config, base: { config: theirs, digest }, batch });
     setDrafts(previous => previous[scope] === moved ? { ...previous, [scope]: kept } : previous);
     settled(merged);
-    const taken = listed(merged.taken.map(nameIn([theirs, moved.base.config])));
-    const told = [taken ? t('团队刚在别处改过，已并入：{names}', { names: taken }) : t('团队刚在别处改过，已并入'),
+    const taken = () => listed(merged.taken.map(nameIn([theirs, moved.base.config])));
+    const told = () => [merged.taken.length ? t('团队刚在别处改过，已并入：{names}', { names: taken() }) : t('团队刚在别处改过，已并入'),
       ...merged.renamed.map(([from, to]) => t('同时新加的 {from} 改叫 {to}', { from: moved.config.roles[from].name ?? from, to: merged.config.roles[to].name ?? to })),
       ...(kept ? [t('你的改动还在，尚未保存')] : [])];
-    setNotice({ kind: 'info', text: told.join(t('；')) });
+    setNotice({ kind: 'info', text: () => told().join(t('；')) });
   };
   useLayoutEffect(() => { if (moved && !clashes.length) settle('mine'); });
   return moved && clashes.length ? { names: asked(moved), settle } : null;
@@ -471,7 +475,11 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
   const researcherMoves = positions.wasSplit && (!positions.split || moves('project', RESEARCHER));
   const teamError = checkTeamRules(roles);
   // As main does, a save judges only the choices the roles hold themselves: one that follows another role's model has none.
-  const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles);
+  const readers = enabled.filter(role => role.kind !== 'lead' && roleDefinition(role).access === 'read');
+  const discussion = { readers, problem: discussionProblem(clean.discussion, readers, model => modelRow(catalog, model), model => allowedEffortsFor(model, catalog)),
+    changed: !sameDiscussion(clean.discussion, cleanDraft(info, current.base.config).discussion) };
+  const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles)
+    ?? (discussion.changed ? discussionRefusal(discussion.problem) : null);
   const createFile = scope === 'project' && !info.routing.remote && info.routing.state === 'absent';
   const { state: routingState, actions } = info.routing;
   const mayOverwrite = scope === 'template' || routingState === 'trusted' || routingState === 'absent' ||
@@ -510,7 +518,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
   const reset = () => {
     store.held[scope] = {};
     const next: RoutingConfig = { roles: {} }, names = namesOf(roles.filter(role => config.roles[role.id]));
-    putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor });
+    putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor, discussion: config.discussion });
     setDiscarding(false);
     setNotice(null);
   };
@@ -519,7 +527,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
     setDrafts(previous => previous[scope] === drafts[scope] ? { ...previous, [scope]: undefined } : previous);
     store.held[scope] = {};
     setConflict(scope, false);
-    setNotice({ kind: 'ok', text: t('已重新载入配置') });
+    setNotice({ kind: 'ok', text: () => t('已重新载入配置') });
   };
   // 放弃: the settings as they are saved, or on their way to main.
   const drop = () => { store.drop(); setConflict(scope, false); setNotice(null); };
@@ -546,7 +554,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0, asks: unsaved.template > 0 || unsaved.project > 0 && !stays, store, shared, clean, saved: current.base.config,
-    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
+    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order || !!clean.discussion, discussion,
     discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn,
     switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, drop, discard, slow,
   };
@@ -556,7 +564,7 @@ export function routingNames(source: ReturnType<typeof useCatalog>, draft: Retur
   // A temporary replica's memory entries (developer#2) name its base role with the number: 开发 #2.
   const seatName = (id: SeatId) => {
     const base = baseSeatId(id), role = draft.leads.find(item => item.id === base) ?? draft.roles.find(item => item.id === base) ?? source.roles.find(item => item.id === base);
-    return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id;
+    return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id === DISCUSSION ? t('讨论') : id;
   };
   return { seatName };
 }
@@ -688,31 +696,31 @@ export function choiceActions(
   // The model a role shows by default, picked: nothing changes on screen, and the role now keeps it.
   const chosen = (result: Edit, slot: SlotId): Edit =>
     !result.ok && result.reason === 'same' && !draft.config.roles[slot]?.model ? { ok: true, map: working } : result;
-  const apply = (result: Edit, success: string, model = '', slot?: SlotId, aside = '') => {
+  const apply = (result: Edit, success: () => string, model = '', slot?: SlotId, aside?: () => string) => {
     if (result.ok) { setDraft(result.map, slot); setDiscarding(false); setNotice({ kind: 'info', text: success, ...(aside && { aside }) }); return; }
-    const text = refusalText(result, model);
-    if (text) setNotice({ kind: 'error', text });
+    if (refusalText(result, model)) setNotice({ kind: 'error', text: () => refusalText(result, model) ?? '' });
   };
   const assigned = (result: Edit, slot: SlotId, model: string) => {
-    const seat = getSlot(working, slot), notes = result.ok && seat ? fitNotes(catalog, { ...seat, fast: runningFast(info, seat) }, result.map[slot]) : [];
-    apply(result, [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: choiceLabel(catalog, model) }), ...notes].join(t('；')), model, slot, notes.join(t('；')));
+    const seat = getSlot(working, slot), notes = () => result.ok && seat ? fitNotes(catalog, { ...seat, fast: runningFast(info, seat) }, result.map[slot]) : [];
+    apply(result, () => [t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: choiceLabel(catalog, model) }), ...notes()].join(t('；')), model, slot,
+      notes().length ? () => notes().join(t('；')) : undefined);
   };
   // place: how the list the model comes from is read. Only the model list has a row for an alias beside its release.
   const assign = (slot: SlotId, model: string, place = assignListed) => {
-    const reason = modelReason(slot, model);
-    if (reason) { setNotice({ kind: 'error', text: reason }); return; }
+    const reason = () => modelReason(slot, model) ?? '';
+    if (reason()) { setNotice({ kind: 'error', text: reason }); return; }
     assigned(chosen(place(working, slot, model, catalog, heldSeats(slot)), slot), slot, model);
   };
   const swap = (from: SlotId, slot: SlotId) => {
-    const reason = modelReason(from, getSlot(working, slot)?.model) ?? modelReason(slot, getSlot(working, from)?.model);
-    if (reason) { setNotice({ kind: 'error', text: reason }); return; }
+    const reason = () => modelReason(from, getSlot(working, slot)?.model) ?? modelReason(slot, getSlot(working, from)?.model) ?? '';
+    if (reason()) { setNotice({ kind: 'error', text: reason }); return; }
     const swapped = swapSlots(working, from, slot, catalog);
     // Each model takes along the speed it runs at: one saved but shown as off could not be turned off in its new role.
     const moved = (id: SlotId): SeatMap => swapped.ok ? { [id]: { ...swapped.map[id], fast: runningFast(info, swapped.map[id]) } } : {};
     const result: Edit = swapped.ok ? { ok: true, map: { ...swapped.map, ...moved(from), ...moved(slot) } } : swapped;
     // A place that cannot keep its Ultracode with the other model says so.
-    const lost = result.ok ? [from, slot].flatMap(id => fitNotes(catalog, { ...result.map[id], ultracode: working[id]?.ultracode }, result.map[id])) : [];
-    apply(result, [t('草稿 · {first} 与 {second} 互换了模型', { first: seatName(from), second: seatName(slot) }), ...lost].join(t('；')));
+    const lost = () => result.ok ? [from, slot].flatMap(id => fitNotes(catalog, { ...result.map[id], ultracode: working[id]?.ultracode }, result.map[id])) : [];
+    apply(result, () => [t('草稿 · {first} 与 {second} 互换了模型', { first: seatName(from), second: seatName(slot) }), ...lost()].join(t('；')));
   };
   const drop = (slot: SlotId, model: string, from: SlotId | null) => { if (from) swap(from, slot); else assign(slot, model, assignModel); };
   // 其他模型…: a refused id stays in the box with its reason; an accepted one is assigned like a listed model.
@@ -829,7 +837,7 @@ export function useRoleActions(source: ReturnType<typeof useCatalog>, draft: Ret
   const spawn = (from: TeamRole) => {
     const { name, config } = copied(draft.config, from, from.id);
     draft.setConfig(config);
-    source.setNotice({ kind: 'info', text: t('草稿 · 已派遣 {seat}', { seat: name }) });
+    source.setNotice({ kind: 'info', text: () => t('草稿 · 已派遣 {seat}', { seat: name }) });
   };
   const setBatch = (kind: Batch['kind'], names: Batch['names'], config: RoutingConfig) => {
     source.setNotice(null);
@@ -868,7 +876,7 @@ export function useRoleActions(source: ReturnType<typeof useCatalog>, draft: Ret
     if (!batch) return;
     // The draft comes back as it was: its members do not turn conductor mode on as new ones would.
     if (batch.reset) draft.putConfig(undoReset(config, batch), false, null); else draft.setConfig(undoBatch(config, batch), false, null);
-    source.setNotice({ kind: 'info', text: t(batch.reset ? '草稿 · 已撤回恢复默认' : '草稿 · 已撤回这批改动') });
+    source.setNotice({ kind: 'info', text: () => t(batch.reset ? '草稿 · 已撤回恢复默认' : '草稿 · 已撤回这批改动') });
   };
   const change = (role: TeamRole, value: RoleConfig) => draft.setConfig({
     ...draft.config, roles: { ...draft.config.roles, [role.id]: { ...draft.config.roles[role.id], ...value } },
@@ -888,7 +896,7 @@ export function useRoleActions(source: ReturnType<typeof useCatalog>, draft: Ret
     const order = moveRole(draft.team, role.id, step);
     if (!order) return;
     arrange(order);
-    source.setNotice({ kind: 'info', text: t('草稿 · {seat} 移到第 {index} 位', { seat: roleName(role), index: order.indexOf(role.id) + 1 }) });
+    source.setNotice({ kind: 'info', text: () => t('草稿 · {seat} 移到第 {index} 位', { seat: roleName(role), index: order.indexOf(role.id) + 1 }) });
   };
   return { editor, taken, close, edit, create, spawn, room, addMany, removeMany, setModels, undo, change, save, remove, arrange, move };
 }
@@ -949,7 +957,7 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
       const result = await resolveRouting(window.agentrix, projectId, routing, action);
       await source.loadInfo();
       if (!source.alive.current || !result) return;
-      if (!result.ok) source.setNotice({ kind: 'error', text: routingError(result) });
+      if (!result.ok) source.setNotice({ kind: 'error', text: () => routingError(result) });
       else { setOpened(false); setRaw(false); source.setNotice(null); }
     } catch (error) {
       if (source.alive.current) source.setNotice({ kind: 'error', text: error instanceof Error ? error.message : String(error) });

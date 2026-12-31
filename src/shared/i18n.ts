@@ -1,4 +1,5 @@
 import en from '../../electron/locales/en.json';
+import { fill, templatePatterns } from './source-sentence.ts';
 import type { Settings } from './types';
 
 // Interface text is written in Chinese in the source; English mode looks each phrase up in the
@@ -6,20 +7,9 @@ import type { Settings } from './types';
 // Entries may hold {name} placeholders, filled after the lookup. A finished message built elsewhere
 // (an error, progress or status text from the main process) is also matched against those templates.
 const dictionary: Record<string, string> = en;
-const fill = (template: string, values: Record<string, string | number>) => template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
-// The template with the most fixed text is tried first, so a long sentence is not taken by a short template such as "{role} {title}，{state}".
-const fixedLength = (key: string) => key.replace(/\{\w+\}/g, '').length;
 // Built by the first message that needs them: hundreds of expressions, and Chinese needs none.
-let built: { regex: RegExp; names: string[]; template: string }[] | undefined;
-const patterns = () => built ??= Object.keys(dictionary).filter(key => /\{\w+\}/.test(key)).sort((a, b) => fixedLength(b) - fixedLength(a)).map(key => {
-  const names: string[] = [];
-  const source = key.split(/(\{\w+\})/).map(part => {
-    const name = /^\{(\w+)\}$/.exec(part)?.[1];
-    if (!name) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    names.push(name); return '([\\s\\S]*?)';
-  }).join('');
-  return { regex: new RegExp(`^${source}$`), names, template: dictionary[key] };
-});
+let built: ReturnType<typeof templatePatterns> | undefined;
+const patterns = () => built ??= templatePatterns(Object.entries(dictionary));
 
 // The loading screen renders before settings arrive; index.html also starts with lang="en".
 let language: Settings['language'] = 'en';

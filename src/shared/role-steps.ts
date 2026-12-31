@@ -10,7 +10,7 @@ import { baseSeatId, formatReplicaName, replicaOfSeat } from '../../electron/fea
 export { baseSeatId, formatReplicaName, replicaOfSeat };
 
 // answer_role is retired; it stays so older conversations still read its calls as role steps.
-const ROLE_TOOLS = ['start_role', 'start_roles', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status',
+const ROLE_TOOLS = ['start_role', 'start_roles', 'discuss', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status',
   'answer_role', 'edit_team'] as const;
 // The project record tools served beside them: the lead's (LEAD_MEMORY, with watch_ci and cancel_ci_watch: a CI run watched in the background until it
 // ends) and a role's own (ROLE_MEMORY and finish_role). A step says what it looks up or records; it tells no role run.
@@ -81,12 +81,12 @@ function rowOf(value: unknown): Row | null {
     waiting: row.waiting != null || row.menu != null, changed: 'startSeconds' in row };
 }
 // The runs a role call returned: none when it returned no JSON (a refusal, or a step whose result was not kept), and none for tools that return no run rows.
-const RUN_RESULT_TOOLS = new Set<RoleTool>(['start_role', 'start_roles', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role']);
+const RUN_RESULT_TOOLS = new Set<RoleTool>(['start_role', 'start_roles', 'discuss', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role']);
 function resultRows(call: RoleTool, output: string | undefined): Row[] {
   if (!RUN_RESULT_TOOLS.has(call)) return [];
   let value: unknown;
   try { value = JSON.parse(output ?? ''); } catch { return []; }
-  const rows = call === 'wait_roles' ? value : call === 'roles_status' ? record(value)?.roles : call === 'start_roles' ? record(value)?.started : [value];
+  const rows = call === 'wait_roles' ? value : call === 'roles_status' ? record(value)?.roles : call === 'start_roles' || call === 'discuss' ? record(value)?.started : [value];
   return Array.isArray(rows) ? rows.map(rowOf).filter((row): row is Row => !!row) : [];
 }
 
@@ -201,6 +201,7 @@ export function roleLines(tool: AgentActionBrief & { failed?: boolean; unconfirm
       return [ended ? title ? t('{role} 已停止：{title}', said) : t('{role} 已停止', said) : title ? t('让 {role} 停止：{title}', said) : t('让 {role} 停止', said)];
     }
     case 'start_roles': return [t('同时安排角色')];
+    case 'discuss': return [t('安排研究员讨论')];
     case 'suggest_scope': return [title ? t('确认可改范围：{title}', { title }) : t('确认可改范围')];
     case 'waive_check': return [t('跳过该项检查')];
     case 'long_wait': return [t('等待耗时任务')];

@@ -5,6 +5,7 @@ const path = require('node:path');
 const roleBegins = require('node:diagnostics_channel').channel('agentrix.role.begins');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
+const { runReceipts } = require('../features/team/team.cjs');
 const { PAGE_ROWS } = require('./room-history.cjs');
 const { createRoomSend, submitRemote, seatRefusal, RUN_ENDED, RUN_LOST, NO_LEAD } = require('./room-send.cjs');
 const { hasSegment, heldStart, inInbox, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
@@ -609,18 +610,19 @@ function createRoomStartWaits(checkTarget) {
 
 const runNeedsReceipt = run => Boolean(run.cwd && (['starting', 'running', 'waiting'].includes(run.state) || !run.session));
 
+// Outside Git a receipt is found by its run's id: the lead's pane, whose bootstrap names the private folder too, may be closed.
 function inspectRoomRoster(integrationDir, runs) {
   if (!runs.some(runNeedsReceipt)) return runs;
   let dispatch;
   const loadDispatch = () => dispatch ??= require(path.join(integrationDir, 'dispatch.cjs'));
-  const stores = new Map();
+  const locations = new Map();
   return reconcileRoster(runs, {
     async readRun(run) {
       try {
-        if (!stores.has(run.cwd)) stores.set(run.cwd, locateTeam(run.cwd, { details: true }).then(location =>
-          ['found', 'outside_git'].includes(location.status) ? loadDispatch().detachedRuns(run.cwd, false, location.team) : null));
-        const store = await stores.get(run.cwd);
-        return store && await loadDispatch().readDetachedRun(store, run.id);
+        if (!locations.has(run.cwd)) locations.set(run.cwd, locateTeam(run.cwd, { details: true }));
+        const { status, team } = await locations.get(run.cwd);
+        if (!['found', 'outside_git'].includes(status)) return null;
+        return await loadDispatch().readDetachedRun(loadDispatch().detachedRuns(run.cwd, false, team ?? runReceipts(run.id)), run.id);
       } catch { return null; }
     },
   });
@@ -1599,7 +1601,7 @@ function createRoomObservations(deps) {
     }
     const settled = prior && (!prior.endedAt || prior.finished) ? prior : prior?.fallback ?? null;
     const hadEnded = first === prior ? !!prior.hadEnded : first.endedAt != null;
-    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq,
+    known = { ...row, ...(call.discussion && { discussion: call.discussion }), terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq,
       fallback: settled, hadEnded, startSeen,
       // The lead passed the owner's question on to it (toOwner), or the owner wrote to it and it does not go on with a task of the lead's.
       answersOwner: row.toOwner === true || (direct ? !!direct.ownerMessageId && !direct.leadTask : prior?.answersOwner === true),
@@ -1669,4 +1671,4 @@ function createRoomObservations(deps) {
   };
 }
 
-module.exports = { createRoomHost, createRoomObservations, confirmRoleStop, createSshRunStore, createOwnerRunRegistry };
+module.exports = { createRoomHost, createRoomObservations, inspectRoomRoster, confirmRoleStop, createSshRunStore, createOwnerRunRegistry };

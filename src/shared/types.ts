@@ -71,11 +71,13 @@ export type ResourceWait = { kind: 'resources'; reason: 'memory' | 'cpu'; freePe
 export type SystemLoad = { reason: 'memory' | 'cpu'; freePercent: number; waiting: { roles: number; conversations: number } };
 // done: a dispatched worker that ended cleanly — shown as 已完成 and removed 3 s later; a failure stays until the lead's next round.
 // modelUnconfirmed: the worker has not reported its model yet; model is then the one the lead asked for, or null.
+// The discussion a run is part of: its id, how many researchers it has, and its question's first 200 characters.
+export type DiscussionRef = { id: string; of: number; question: string };
 export type AgentCall = {
   agent: string; provider: string | null; model: string | null; modelUnconfirmed?: boolean; effort: string | null; fast: FastMode | null;
   preparing: number; starting?: number; running: number; reviewing: number; tasks: string[]; rate?: TokenRate | null;
   items: { id: string; state: 'starting' | 'preparing' | 'running' | 'reviewing' | 'done'; role: string; title: string;
-    startedAt: number | null; endedAt: number | null; viewable: boolean; hidden: boolean;
+    startedAt: number | null; endedAt: number | null; viewable: boolean; hidden: boolean; discussion?: DiscussionRef;
   notice?: 'unconfirmed'; resumed?: boolean; controlFailure?: string;
   seat?: SeatId; specialty?: string; seatSource?: 'declared' | 'inferred'; seatName?: string; offTeam?: true; worktree?: string;
   // A temporary replica's base seat and its number 2..4 (seat is then `<base>#<n>`, electron/features/routing/seat-rules.mjs); absent on slot 1.
@@ -380,7 +382,10 @@ export type SeatIssue = { slot: string } & (
   | { code: 'fast-unsupported'; substitute: FastMode }
 );
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
-export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
+// How researchers discuss one question together. One model without a count is everyone's; else each has one and their sum is the number. No effort: the model's default.
+export type DiscussionModel = { model: string; effort?: string; count?: number };
+export type DiscussionSetting = { count?: number; members?: SeatId[]; models?: DiscussionModel[] };
+export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[]; discussion?: DiscussionSetting };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
 export type RoleRuleCode = 'invalid-role' | 'role-text' | 'lead-locked';
 export type RoutingFlag = {
@@ -804,7 +809,7 @@ export type { Act, Count, CountKey, Phase, PhaseMark, RunProgress, RunResult, Ru
 export type RunView = {
   runId: string; seat: string | null; title: string; agent: string; model: string | null;
   state: 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
-  failure: { reason: string; detail: string | null } | null;
+  failure: { reason: string; detail: string | null; exitCode?: number } | null;
   startedAt: number | null; endedAt: number | null;
   steps: RunStep[]; progress: RunProgress;
   report: string | null;               // the role's final report

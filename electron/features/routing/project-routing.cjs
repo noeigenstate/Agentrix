@@ -210,8 +210,8 @@ function readAtRoot(root, context, cache = null) {
 }
 
 function serializeRouting(config) {
-  const { conductor, order, roles } = config;
-  return JSON.stringify({ format: FORMAT, version: VERSION, ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
+  const { conductor, order, roles, discussion } = config;
+  return JSON.stringify({ format: FORMAT, version: VERSION, ...(conductor && { conductor: true }), ...(order && { order }), ...(discussion && { discussion }), roles }, null, 2) + '\n';
 }
 
 function removeStaleTemps(target) {
@@ -289,7 +289,8 @@ function diffRole(id, before, after, diff) {
   return { role: id, source: (after ?? before).row.source, status, before: oldState, after: newState };
 }
 
-function reviewFile(file, reason, team, previous, catalog) {
+// `discussion`: that setting as it holds now.
+function reviewFile(file, reason, team, previous, catalog, discussion = null) {
   const { config, digest } = file, ignored = [], noModel = [], stopped = [], adjusted = [], changes = [], roleChanges = [], flags = [];
   for (const entry of file.ignored) {
     const why = file.ignoredReasons?.[entry] ?? entry;
@@ -321,7 +322,9 @@ function reviewFile(file, reason, team, previous, catalog) {
     if (start.fast && (!old?.enabled || !before.seat?.fast || seat.fast === 'ultrafast' && before.seat.fast !== seat.fast)) flag('fast-on', id, seat.model);
     if (['xhigh', 'max'].includes(seat.effort) && (!old?.enabled || before.seat?.effort !== seat.effort)) flag('high-effort', id);
   }
-  return { digest, reason, config, changes, roleChanges, flags, ignored, noModel, stopped, adjusted };
+  const wanted = config.discussion ?? null;
+  return { digest, reason, config, changes, roleChanges, flags, ignored, noModel, stopped, adjusted,
+    ...(!isDeepStrictEqual(discussion, wanted) && { discussion: { before: discussion, after: wanted } }) };
 }
 
 function canonicalPath(dir) {

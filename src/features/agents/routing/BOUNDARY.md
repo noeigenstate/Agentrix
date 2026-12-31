@@ -4,7 +4,7 @@ Shows the selected project's accepted team settings and its running Orchestrator
 The dialog uses `src/features/agents/seats-dialog.css` for its layout and controls.
 The team chart marks a role Agentrix no longer ships as 已下线, with the role that took its work over and one click to stop it.
 For a project the dialog has a third tab, 团队记忆: it mounts the team memory panel, which reads and changes its own data, and shows the count the panel reports.
-A project with two positions sets its team in the right column too, on the same unsaved draft and by the same rules.
+A project with two positions sets its team in the right column too, on the same unsaved draft and by the same rules. One row there sets how researchers discuss a question together: how many, which read-only members and on which models; empty is the default, shown as such, and a merge weighs it as one thing named 讨论 (`tests/discussion-setting-ui.test.cjs`, `tests/team-column.test.cjs`).
 
 ## Owns
 - `src/features/agents/SeatsDialog.tsx` (the dialog's state, its bars and which part shows)
@@ -17,6 +17,8 @@ A project with two positions sets its team in the right column too, on the same 
 - `src/features/agents/team-column.ts` (which project has the column, how to ask for it, and its unsaved changes as the app quits)
 - `src/features/agents/TeamColumn.tsx` (the column; `src/features/agents/team-column.css` lays it out)
 - `src/features/agents/TeamColumnSeat.tsx` (one row of it, and its settings unfolded)
+- `src/features/agents/TeamDiscussion.tsx` (its row for how researchers discuss)
+- `src/features/agents/discussion-setting.ts` (that setting's rules: the default, the shares that add up, what cannot be saved)
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/RoutingKeyCard.tsx`
 - `src/features/agents/RoleEditor.tsx`

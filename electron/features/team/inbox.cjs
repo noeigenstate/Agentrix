@@ -167,7 +167,8 @@ async function queueControl(team, id, input, notify, record) {
   return team.locked(async () => {
     const worker = team.live().find(entry => entry.id === id);
     if (!worker?.controls || worker.closing) {
-      throw Object.assign(new Error('工作者已结束或收件箱不可用。'), { code: 'worker_unavailable', closing: worker?.closing === true });
+      throw Object.assign(new Error('工作者已结束或收件箱不可用。'), { code: 'worker_unavailable', closing: worker?.closing === true, live: !!worker,
+        opened: fs.existsSync(path.join(team.directory, 'inbox', id + '.jsonl')) });
     }
     const file = inboxFile(team, id);
     const bytes = Buffer.byteLength(inboxLine(control)), rollbackBytes = Buffer.byteLength(inboxLine(withdrawalOf(control))) + 1;
@@ -265,4 +266,4 @@ class RunInbox {
   }
 }
 
-module.exports = { RunInbox, inboxLeft, neverTaken, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };
+module.exports = { RunInbox, inboxLeft, neverTaken, updateWorker, queueControl, recordControl, controlOf, readBoard, boardEntry, writeBoard, validText, runId, MAX_INBOX, readRows };

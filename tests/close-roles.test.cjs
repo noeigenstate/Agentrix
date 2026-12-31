@@ -62,7 +62,8 @@ function app(t, { git = true, kind = 'local', extra = {}, closing } = {}) {
   t.mock.method(console, 'warn', () => {});
   Object.assign(host, { controlMemory: { recordControl() {}, recordControlFact: async () => true }, loadDispatch: () => dispatch });
   Object.assign(host, createTerminalLifecycle(host), closing && { closeRoles: createCloseRoles(host, closing) });
-  const store = () => dispatch.detachedRuns(repo, true, team());
+  // `f.folder`: the project's private folder outside Git, for the receipts of the roles begun from then on.
+  const store = () => dispatch.detachedRuns(repo, true, team() ?? (f.folder ? { directory: f.folder, apart: true } : null));
   const team = () => git ? require('../electron/features/team/team.cjs').projectTeam(repo, true) : null;
   function pane(id, { listed = [], shown = [], remote, cwd = repo } = {}) {
     const s = { projectId: 'a', terminalId: id, status: 'codex', sessionId: randomUUID(), sessionKey: randomUUID(), nativeStructured: true, agent: 'codex',
@@ -105,7 +106,8 @@ function app(t, { git = true, kind = 'local', extra = {}, closing } = {}) {
     store().create({ id, argv: [], source: 'dispatch', cwd: repo, createdAt: Date.now(), helperPid: child.pid, helperStartedAt: startedAt, lease: { port, token }, ...fields });
     return { id, pid: child.pid, program, receipt: () => store().readNow(id) };
   }
-  return { lifetime, root, repo, runtime, host, project, sessions, logs, events, store, team, pane, role, helper };
+  const f = { lifetime, root, repo, runtime, host, project, sessions, logs, events, store, team, pane, role, helper };
+  return f;
 }
 const gone = role => waitFor(async () => (await role.receipt()).settled && !alive(role.helper) && !(role.program && alive(role.program)), 'the role and its program gone', 30000);
 
@@ -174,7 +176,11 @@ test('outside Git, a role with an inbox is asked through it first, by a Stop of 
   f.host.teamFolders = createTeamFolders({ dataDir: f.root, projects: () => [f.project], projectOf: () => f.project, report: assert.ifError, temporary });
   const named = f.host.teamFolders.open(f.project);
   fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'a', projectPath: f.repo, sessionKey: 'synthetic-key', controlAddress: address, controlCapability: 'synthetic', ...named }), { mode: 0o600 });
-  const [stopped, closed] = await Promise.all([f.role({ bootstrap }), f.role({ bootstrap })]);
+  // The first one begun before receipts were kept in the private folder.
+  const stopped = await f.role({ bootstrap });
+  f.folder = named.teamFolder;
+  const closed = await f.role({ bootstrap });
+  assert.deepEqual([stopped, closed].map(role => fs.existsSync(path.join(f.folder, 'detached', `${role.id}.json`))), [false, true]);
   await f.pane('a', { shown: [stopped.id] }); await f.pane('b', { shown: [closed.id] });
   assert.equal(await f.host.closeRoles.stop('a'), 1);
   f.host.disposeTerminal('b');

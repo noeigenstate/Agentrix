@@ -1,7 +1,7 @@
 // The tools of a project's two positions, carried beside the local helper only: no server gets them. Here a position's list and calls are
 // kept to its rights; main decides once more, by the bound pane, on all that reaches it (dispatch-registration.cjs, letters.cjs).
 const READS = ['memory_search', 'memory_get', 'task_board', 'file_history', 'check_result', 'propose_memory'];
-const RESEARCHER = new Set(['start_role', 'start_roles', 'roles_status', 'wait_roles', 'role_result', 'stop_role', 'edit_team', ...READS]);
+const RESEARCHER = new Set(['start_role', 'start_roles', 'discuss', 'roles_status', 'wait_roles', 'role_result', 'stop_role', 'edit_team', ...READS]);
 const WRITES = ['readOnly', 'allow', 'autoAllowTests', 'worktree', 'from'];
 // A task letter on its way to start_role (role-tools.cjs): the owner's words, and the number the run is saved with (`link`). No argument of a model can hold a symbol.
 const LETTER = Symbol.for('letter');

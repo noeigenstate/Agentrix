@@ -9,7 +9,7 @@ const readline = require('node:readline');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
-const { validateSmallScope, seatUnavailable, detachedRuns,
+const { validateSmallScope, seatUnavailable, routedSeat, detachedRuns,
   renderDispatchLine, renderDispatchStart, loweredText, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
 const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
   RETENTION, ORPHAN_RETENTION, validInput, words, PLACE, sameFile, contains } = require('./role-artifacts.cjs');
@@ -120,6 +120,9 @@ const SETTLE = definition('settle_memory',
     ['id', 'verdict']), 200, 1) }, ['items']);
 const editFile = path.join(runtime, 'features/team/edit-team.cjs');
 const EDIT = fs.existsSync(editFile) && require(editFile).editTeamTool(definition, validInput);
+// The model a start of a discussion names for its run alone, and that discussion: { agent, model, effort, discussion }. No argument of a model can hold a symbol.
+const ROUTE = Symbol.for('route');
+const discussFile = path.join(runtime, 'features/team/discuss-tool.cjs');
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD), then end your turn: Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
@@ -788,15 +791,16 @@ async function checkWriterScope(work, allow, active, runs) {
   return theirs && `A running role you did not start may change the same files: ${theirs}.`;
 }
 
-function teamSeat(liveSeats, seat) {
+function teamSeat(liveSeats, seat, route) {
   if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
     throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
       + 'complete the task directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them.');
   }
   const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
   if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
-  if (seats[id].unavailable) throw new Error(seatUnavailable(seat, seats[id]));
-  return seats[id];
+  const choice = route ? routedSeat(seats[id], route) : seats[id];
+  if (choice.unavailable) throw new Error(seatUnavailable(seat, choice));
+  return choice;
 }
 // A lead that still sends the retired `effort` starts its role at the seat's depth.
 const withoutEffort = ({ effort: _effort, ...role }) => role;
@@ -818,7 +822,9 @@ function runSuggestScope(args = {}, { cwd, env, ssh, openMemory }) {
   } finally { memory?.close?.(); }
 }
 
-const marks = run => ({ ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }), ...(run.needsDecision && { needsDecision: true }) });
+// A run with a route of its own names its model in every reply: the one it was seen on, until then the one asked for.
+const ranOn = ({ route, routing }) => route && { model: routing?.observed?.model ?? route.model, effort: routing?.observed?.effort ?? route.effort };
+const marks = run => ({ ...ranOn(run), ...(run.legacy && { legacy: true }), ...(ownerCalled(run) && { calledBy: 'owner' }), ...(run.needsDecision && { needsDecision: true }) });
 
 function summarize(run) {
   const title = Array.from(run.title);
@@ -966,12 +972,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     await refresh(writes || taskId ? open : open.filter(same));
     const busy = taskId && activeRuns().find(run => run.taskId === taskId);
     if (busy) throw new Error(`This task has a role still running or stopping: ${named(busy)}. Wait until it ends.`);
-    const occupied = new Map(activeRuns().filter(same).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
+    const others = writes && activeRuns().filter(run => !run.readOnly && run.cwd), slot = takePlace(claim, enabled);
+    if (writes) claim.warning = await checkWriterScope(claim.cwd, claim.allow, others, runs);
+    return slot;
+  }
+  // The lowest free place of the claim's seat, held until its run is listed or fails.
+  function takePlace(claim, enabled) {
+    const baseSeat = canonicalSeat(claim.seat, enabled);
+    const occupied = new Map(activeRuns().filter(run => canonicalSeat(run.seat, enabled) === baseSeat).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
     if (occupied.size >= MAX_SEAT_REPLICAS) {
       throw new Error(`Seat ${baseSeat} already has ${MAX_SEAT_REPLICAS} active runs (the concurrency limit): ${[...occupied.values()].map(run => named(run)).join(', ')}. `
         + 'Wait until one finishes or assign another idle seat.');
     }
-    if (writes) claim.warning = await checkWriterScope(claim.cwd, claim.allow, activeRuns().filter(run => !run.readOnly && run.cwd), runs);
     let replica = 1;
     while (occupied.has(replica)) replica++;
     claim.seat = formatSeatReplica(baseSeatId(claim.seat), replica);
@@ -1040,7 +1052,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     let pending = events.find(event => event.type === 'dispatch.detached');
     const [status] = timing.values();
     if (!started && !pending && status && !status.waiting) {
-      const receipt = await detachedRuns(work).readNow(status.id);
+      const receipt = await detachedRuns(work, false, undefined, env).readNow(status.id);
       if (receipt?.roleArtifacts?.token === options.roleArtifacts.token) started = receipt.started;
       // Never discard a confirmed run if the receipt became unavailable before we could read its details.
       if (!receipt && timestamp(status.confirmedAt) !== undefined) pending = status;
@@ -1140,22 +1152,22 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // start_role, or a role of start_roles (`group`: the call's preface and launch wait). `signal` ends only the launch wait.
   async function startRole({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
     ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
-    ownerSections, [Symbol.for('letter')]: letter } = {}, group = null, signal) {
+    ownerSections, [Symbol.for('letter')]: letter, [ROUTE]: route } = {}, group = null, signal) {
     bindConversation();
     const launchRuns = runs, launchRegistry = registry, calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
     const liveSeats = liveSeatMap(bootstrap), enabled = Object.keys(liveSeats ?? {});
-    const choice = teamSeat(liveSeats, seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
+    const choice = teamSeat(liveSeats, seat, route), agent = agentOfModel(choice.model), worker = workerOf(agent);
     const permissionNotice = readOnlyNotice(choice.access);
     if (permissionNotice) [readOnly, allow] = [true, []];
     const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections, letter }), { batch } = owner;
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
-    const claim = { seat, title, readOnly, allow, taskId, cwd: worktree === undefined ? folder || cwd : null };
+    const claim = group?.place?.claim ?? { seat, title, readOnly, allow, taskId, cwd: worktree === undefined ? folder || cwd : null };
     let release = () => {}, checkout, trackedId;
     try {
-      const slot = await withSeatReservation(async () => {
+      const slot = group?.place?.slot ?? await withSeatReservation(async () => {
         await refuseUnmet(taskId, dependsOn, folder || cwd);
         return claimSeat(claim, enabled);
       });
@@ -1164,7 +1176,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
-      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...letter?.link, ...(taskId && { taskId }), ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
+      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...letter?.link, ...(route && { route }), ...(taskId && { taskId }),
+        ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
         ...(owner.turn && { ownerRound: owner.turn.ownerRound, leadTurn: owner.turn.id, fresh: choice.fresh }) };
       const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
@@ -1181,7 +1194,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
         ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
-        roleArtifacts: artifacts, signal,
+        roleArtifacts: artifacts, signal, route,
         beforeLaunch: async (id, _, store) => {
           await bind(id);
           const run = register(id, store && { receipts: { directory: path.dirname(store.directory), board: store.board, cwd: fs.realpathSync.native(work) } });
@@ -1230,6 +1243,20 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     } finally { claimingSeats.delete(claim); }
   }
 
+  // A discussion starts whole or not at all: a route that cannot run, or a seat without a place for each of its runs, refuses all of them first.
+  // Its places are taken in the same turn of the queue every start waits in, so no other start comes between.
+  const takePlaces = roles => withSeatReservation(async () => {
+    if (localLead) await loadRuns();
+    await refresh(openRuns());
+    const live = liveSeatMap(bootstrap), enabled = Object.keys(live ?? {}), seatOf = ({ seat }) => canonicalSeat(seat, enabled);
+    for (const role of roles) teamSeat(live, role.seat, role[ROUTE]);
+    for (const [seat, asked] of Map.groupBy(roles, seatOf)) {
+      const free = MAX_SEAT_REPLICAS - activeRuns().filter(run => seatOf(run) === seat).length;
+      if (asked.length > free) throw new Error(`Seat ${seat} has room for ${free} of these ${asked.length} runs. Nothing was started: ask fewer, or name more members.`);
+    }
+    return roles.map(({ seat, title }) => { const claim = { seat, title, readOnly: true }; return { claim, slot: takePlace(claim, enabled) }; });
+  });
+
   // The reply to the first start of an owner's task asks once for parts held back, while a writer's place is free. In the owner's own
   // turn the task is that turn's round. Elsewhere (a wake, a terminal, SSH) only the conversation's first start is surely one.
   function withRestQuestion(reply, started) {
@@ -1262,10 +1289,13 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (!Array.isArray(roles) || !roles.length || roles.length > 20) throw new Error('roles must list 1 to 20 roles.');
       requireType('string', { shared });
       bindConversation();
+      const places = roles.some(role => role?.[ROUTE]) ? await takePlaces(roles) : [];
       const preface = roundPreface(localLead?.readLeadTurn(bootstrap) ?? null, shared);
       const seen = new Set(), stagger = agent => seen.has(agent) ? 1200 : (seen.add(agent), 0);
-      const results = await Promise.allSettled(roles.map(role => validInput(withoutEffort(role ?? {}), items)
-        ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }, signal) : Promise.reject(new Error('Invalid role fields.'))));
+      const results = await Promise.allSettled(roles.map((role, index) => validInput(withoutEffort(role ?? {}), items)
+        ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger, place: places[index] }, signal) : Promise.reject(new Error('Invalid role fields.'))));
+      // A start refused before it began has not given its place back.
+      for (const { claim } of places) claimingSeats.delete(claim);
       preface.commit(results.some(result => result.status === 'fulfilled'));
       const started = [], failed = [];
       results.forEach((result, index) => result.status === 'fulfilled' ? started.push(result.value)
@@ -1332,7 +1362,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         if (stored?.state === 'ended') {
           recordResultRead(id, { found: true, source: 'memory', answer: stored.answer });
           // The run's own end keeps why it failed to start when project memory has no reason.
-          return { ...stored, ...(!stored.detail && run.detail && { detail: run.detail }), ...helperDiagnostics(run) };
+          return { ...stored, ...ranOn(run), ...(!stored.detail && run.detail && { detail: run.detail }), ...helperDiagnostics(run) };
         }
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);
@@ -1375,9 +1405,22 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
   if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, bootstrap, cwd);
-  // All leads list them; they refuse in native mode: a CLI reads it only at its start.
-  const roles = { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : TOOLS };
   const position = localLead?.readLeadPosition(bootstrap);
+  // Only a local lead that talks with the owner discusses, so its module is loaded for no other.
+  const discussTool = localLead && position !== 'manager' && fs.existsSync(discussFile) && require(discussFile).discussTool;
+  let listed = TOOLS;
+  if (discussTool) {
+    const { start_roles: start } = tools;
+    const discuss = discussTool({ definition, validInput, startRoles: start,
+      ask: async (method, payload) => control(bootstrap, { cwd, leadControl: true }, method, payload) });
+    listed = [...TOOLS, { ...discuss.tool, _meta: { 'anthropic/alwaysLoad': false } }];
+    tools[discuss.tool.name] = async (args = {}, signal) => {
+      if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
+      return discuss.run(args, signal);
+    };
+  }
+  // All leads list them; they refuse in native mode: a CLI reads it only at its start.
+  const roles = { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : listed };
   return position ? require(path.join(runtime, 'features/team/letter-tools.cjs')).positionTools(roles,
     { position, bootstrap, cwd, conductor, control, definition, validInput }) : roles;
 }
@@ -1404,7 +1447,7 @@ function taskArguments(taskId, parentTaskId, dependsOn) {
 // An end line that says no more than its row. Any other part (a refusal, warning, check, deletion or scope finding) keeps it.
 const PLAIN_END = new RegExp('^\\[dispatch\\] ended \\S+ [^·]+ · [^·]+ · exit 0 reason exit(?: · scope ok)? · out (?:(?! · ).)+'
   + '(?: · routing ok)?(?: · needs decision)?(?: · changed \\d+, added \\d+(?: \\([^)]*\\))?, deleted 0)?$');
-const RUN_REPLIES = new Set(['start_role', 'start_roles', 'roles_status', 'wait_roles', 'role_result']);
+const RUN_REPLIES = new Set(['start_role', 'start_roles', 'discuss', 'roles_status', 'wait_roles', 'role_result']);
 
 // A reply leaves out what tells the lead nothing; the stored result stays whole.
 function briefRun(run) {

@@ -22,6 +22,7 @@ const { MAX_BYTES } = require('../../shared/front-matter.cjs');
 const { launchNote, modeNote, roleTable, routingChangeNote } = require('./mode-notes.cjs');
 const { pruneGuides } = require('./guide-cleanup.cjs');
 const { RESEARCH_LEAD, positionRoles, positionSeats } = require('./position-seats.cjs');
+const { planDiscussion, settingOf } = require('./discussion.cjs');
 const { SEAT_OF } = require('../../shared/positions.mjs');
 
 // Closing a store's watchers does not end its running conversations.
@@ -54,12 +55,13 @@ const isTrustV2 = (stored, id, trust) => Boolean(
   && stored.v2.trust[id] === trustDigest(trust.digest, trust.config),
 );
 // The lead's changes that a project's settings hold ({ id, seat }), oldest first. They are part of the trust record, so the one write that puts
-// settings in force says whose they are. A save or an acceptance that is not the lead's marks those whose role it edits (`edited`), for good.
+// settings in force says whose they are. A save or an acceptance that is not the lead's marks those whose role, or whose setting of
+// discussions, it edits (`edited`), for good.
 const MAX_LEAD_CHANGES = 200;
 function leadChanges(prior, config, by) {
   const changes = Array.isArray(prior?.changes) ? prior.changes.filter(isRecord) : [];
   if (by) return [...changes, by].slice(-MAX_LEAD_CHANGES);
-  return changes.map(change => change.edited || isDeepStrictEqual(prior.config?.roles?.[change.seat], config.roles?.[change.seat])
+  return changes.map(change => change.edited || isDeepStrictEqual(settingOf(prior.config, change.seat), settingOf(config, change.seat))
     ? change : { ...change, edited: true });
 }
 const MAX_SSH_GUIDE_BYTES = 4 * 1024 * 1024;
@@ -570,6 +572,9 @@ class RoutingStore {
     return seats;
   }
 
+  // Who takes part in a discussion of this project, and on which model and depth: { people } in order or { refused } in words.
+  planDiscussion(projectId, fields) { return planDiscussion(this.seatsInfo(projectId), fields); }
+
   leadAgent(projectId) { return this.seatsInfo(projectId)?.leadAgent ?? null; }
 
 
@@ -767,7 +772,7 @@ class RoutingStore {
     if (cached?.entry === entry && cached.key === key) return structuredClone(cached.review);
     const proposed = withHistoricalRoles(entry, file.config, defaults, usedSeats);
     const next = resolveTeam(entry, proposed, defaults), previous = resolveTeam(entry, active, defaults);
-    const review = reviewFile(file, reason, next, previous, catalog);
+    const review = reviewFile(file, reason, next, previous, catalog, active.discussion);
     this.routingReviews.set(project.id, { entry, key, review });
     return structuredClone(review);
   }
@@ -1026,6 +1031,8 @@ class RoutingStore {
     if (versioned && (!current || project.kind === 'ssh') && context.savedDigests[scope] !== base) return routingFailure('file-changed');
     let config, team;
     try {
+      // A save that does not name the setting of discussions leaves it as it is; null clears it.
+      if (isRecord(raw) && !Object.hasOwn(raw, 'discussion') && current?.config?.discussion) raw = { ...raw, discussion: current.config.discussion };
       ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh',
         saved: (current?.config ?? context.template).roles }));
       // The dialog omits library roles set to their shipped default (disabled).
@@ -1033,8 +1040,8 @@ class RoutingStore {
         const role = config.roles[id];
         if (role?.enabled === undefined) config.roles[id] = { ...role, enabled: false };
       }
-      // Two positions are a local project's own choice.
-      if (scope === 'template' || project.kind === 'ssh') delete config.roles[RESEARCH_LEAD];
+      // Two positions and the setting of discussions are a local project's own choice.
+      if (scope === 'template' || project.kind === 'ssh') { delete config.roles[RESEARCH_LEAD]; delete config.discussion; }
       team = resolveTeam(entry, config, defaults);
       const invalid = validateTeam(team, entry);
       if (invalid) return invalid;

@@ -10,17 +10,17 @@ import './team-change.css';
 
 type Action = TeamChangeBlock['action'];
 const MADE: Record<Action, string> = { create: '{lead} 新建了角色 {name}', change: '{lead} 修改了角色 {name}', enable: '{lead} 启用了角色 {name}',
-  disable: '{lead} 停用了角色 {name}', remove: '{lead} 移除了角色 {name}', split_lead: '{lead} 分成了研究员和工程经理', join_leads: '已合回一个总指挥' };
+  disable: '{lead} 停用了角色 {name}', remove: '{lead} 移除了角色 {name}', split_lead: '{lead} 分成了研究员和工程经理', join_leads: '已合回一个总指挥', discussion: '{lead} 改了讨论的设置' };
 const WANTED: Record<Action, string> = { create: '{lead} 想新建角色 {name}', change: '{lead} 想修改角色 {name}', enable: '{lead} 想启用角色 {name}',
-  disable: '{lead} 想停用角色 {name}', remove: '{lead} 想移除角色 {name}', split_lead: '{lead} 想分成研究员和工程经理', join_leads: '{lead} 想合回一个总指挥' };
+  disable: '{lead} 想停用角色 {name}', remove: '{lead} 想移除角色 {name}', split_lead: '{lead} 想分成研究员和工程经理', join_leads: '{lead} 想合回一个总指挥', discussion: '{lead} 想改讨论的设置' };
 const ACCESS: Record<TeamChangeBlock['access'], string> = { read: '只读', scoped: '可改指定范围', all: '可改全部' };
 const ENDED: Partial<Record<TeamChangeBlock['state'], string>> = { undone: '已撤销这次改动', declined: '你没有允许', failed: '没有成功' };
 const ANSWERS: Record<TeamChangeAnswer, string> = { undo: '撤销', allow: '允许', decline: '不允许' };
 
 // The line's words. The model and access are told while they say something of the role: not of one switched off, removed, or left as it was, nor of
-// the lead split into two positions or joined.
+// the lead split into two positions or joined, nor of the setting of discussions.
 function changeWords({ action, state, model, access, reason }: TeamChangeBlock, lead: string, name: string) {
-  const made = state === 'done' || state === 'undone', ended = ENDED[state], gone = ['disable', 'remove', 'split_lead', 'join_leads'].includes(action);
+  const made = state === 'done' || state === 'undone', ended = ENDED[state], gone = ['disable', 'remove', 'split_lead', 'join_leads', 'discussion'].includes(action);
   return [t((made ? MADE : WANTED)[action], { lead, name }), ...(ended ? [t(ended), reason] : gone ? [] : [model && routingModelName(model), t(ACCESS[access])])]
     .filter(Boolean).join(' · ');
 }

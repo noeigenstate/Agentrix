@@ -6,7 +6,7 @@
 import { isStart, knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus,
   type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold, type TeamChangeBlock } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
-import type { AgentCall, Workspace } from '../../shared/types';
+import type { AgentCall, DiscussionRef, Workspace } from '../../shared/types';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
@@ -14,7 +14,7 @@ export type LiveBlock =
   // speaker: the role sent (older records have none; the view then names it by its seat).
   // toOwner: the lead passed the owner's task through, and the run answers the owner.
   | { kind: 'dispatch'; runId: string; seat: string; title: string; state: RunState; readOnly: boolean; startedAt: number; endedAt: number | null;
-      speaker?: RoomAgentSpeaker | null; toOwner?: boolean }
+      speaker?: RoomAgentSpeaker | null; toOwner?: boolean; discussion?: DiscussionRef }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | Extract<RoomBlock, { kind: 'handback' }>
   | Extract<RoomBlock, { kind: 'run-stop' }>
@@ -50,7 +50,9 @@ export type SeatDelivery = { seat: string | null; status: RoomDeliveryStatus; ru
 export type WakeItem = { kind: 'wake'; key: string; at: number | null; from: RoomAgentSpeaker; to: RoomAgentSpeaker };
 // A change the lead made to the team, or asks the owner for: one line that main's update of its entry changes in place.
 export type TeamItem = { kind: 'team'; key: string; at: number | null; change: TeamChangeBlock };
-export type LiveItem = RunItem | SayItem | WakeItem | TeamItem;
+// Several researchers on one question: their runs, by when each began. It stands where it began while one is at work, then where the last one ended.
+export type DiscussionItem = Omit<DiscussionRef, 'id'> & { kind: 'discussion'; key: string; at: number | null; runs: RunItem[]; current: boolean };
+export type LiveItem = RunItem | SayItem | WakeItem | TeamItem | DiscussionItem;
 // One message of the roles' talk as a member window draws it: who said it to whom, its words, and each side's task title, given only while that side's
 // seat had more than one role at work when the talk began (and its dispatch is in the room); null when one role of the seat worked, or the room holds no
 // dispatch for that run, so the view names the seat alone and never guesses.
@@ -177,7 +179,10 @@ function runItems(entries: readonly LiveEntry[], mine = ownerRuns(entries)): Run
   return [...runs.values()];
 }
 
-const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.dispatch.state) : !run.handback && !run.stop;
+export const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.dispatch.state) : !run.handback && !run.stop;
+export const discussing = ({ runs }: DiscussionItem) => runs.some(inProgress);
+const topicOf = (run: RunItem) => run.dispatch?.discussion;
+const startOf = (run: RunItem) => run.dispatch?.startedAt ?? run.at ?? Infinity;
 // Only room history saved by older versions holds an owner question.
 const awaitsOwner = (run: RunItem) => run.question?.block.awaiting === 'owner' ? 1 : 0;
 
@@ -194,9 +199,25 @@ function onePerRole(runs: RunItem[]): RunItem[] {
     delete drop.behind; if (behind.length) keep.behind = behind;
     kept.set(seat, keep); dropped.add(drop);
   }
-  const shown = runs.filter(run => !dropped.has(run)), newest = shown.filter(inProgress).sort(byTime).at(-1);
-  if (newest) newest.current = true;
-  return shown;
+  return runs.filter(run => !dropped.has(run));
+}
+
+// The runs of each discussion as one item, whichever roles they are of.
+function discussionItems(runs: readonly RunItem[]): DiscussionItem[] {
+  const groups = new Map<string, RunItem[]>();
+  for (const run of runs) { const id = topicOf(run)?.id; if (id) groups.set(id, [...groups.get(id) ?? [], run]); }
+  return [...groups].map(([id, members]) => {
+    const { of, question } = topicOf(members[0])!, sorted = [...members].sort((a, b) => startOf(a) - startOf(b));
+    return { kind: 'discussion', key: `discussion:${id}`, at: sorted.some(inProgress) ? sorted[0].dispatch!.startedAt : latest(...sorted.map(run => run.at)), of, question,
+      runs: sorted, current: false };
+  });
+}
+
+// The newest item at work, in a list in time order, is the one a small card shows.
+function withCurrent(items: LiveItem[]): LiveItem[] {
+  const newest = items.filter(item => item.kind === 'run' ? inProgress(item) : item.kind === 'discussion' && discussing(item)).at(-1);
+  if (newest?.kind === 'run' || newest?.kind === 'discussion') newest.current = true;
+  return items;
 }
 
 // The title of each side's run, when its seat had another role at work at the talk's time (a run of the seat begun and not yet ended then, or the other
@@ -297,20 +318,19 @@ export function failureIn({ projects }: Workspace, runId: string): RunFailure | 
 
 // Every item of a pane, in time order (one with no time last).
 export function liveItems(entries: Iterable<LiveEntry>, mine?: ReadonlySet<string>): LiveItem[] {
-  const sorted = [...entries].sort(byTime);
-  return [...onePerRole(runItems(sorted, mine)), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime);
+  const sorted = [...entries].sort(byTime), runs = runItems(sorted, mine);
+  return withCurrent([...onePerRole(runs.filter(run => !topicOf(run))), ...discussionItems(runs), ...sayItems(sorted), ...wakeItems(sorted), ...teamItems(sorted)].sort(byTime));
 }
 
 // What the Researcher's conversation has of the room, which is the owner's and the Researcher's: the owner's own messages, changes of the team, and of a member only what the owner must see:
-// words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. The rest is in the member's window.
+// words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. The rest is in the member's window. A discussion is the Researcher's own.
 export function ownerItems(items: readonly LiveItem[]): LiveItem[] {
   const needed = (run: RunItem) => run.dispatch?.state === 'failed' || run.dispatch?.state === 'waiting' || !!run.handback && (run.handback.mentionsOwner || run.dispatch?.toOwner === true)
     || !!run.question && (run.question.mentionsOwner || awaitsOwner(run) > 0);
   const kept = items.flatMap((item): LiveItem[] => item.kind === 'say' ? item.speaker.kind === 'owner' || item.mentionsOwner || item.replyTo ? [item] : []
-    : item.kind === 'run' ? [...item.behind ?? [], item].filter(needed).map(run => ({ ...run, others: 0, current: false })) : item.kind === 'team' ? [item] : []);
-  const newest = kept.filter((item): item is RunItem => item.kind === 'run' && inProgress(item)).at(-1);
-  if (newest) newest.current = true;
-  return kept;
+    : item.kind === 'run' ? [...item.behind ?? [], item].filter(needed).map(run => ({ ...run, others: 0, current: false }))
+    : item.kind === 'team' ? [item] : item.kind === 'discussion' ? [{ ...item, current: false }] : []);
+  return withCurrent(kept);
 }
 
 // The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which
@@ -318,7 +338,9 @@ export function ownerItems(items: readonly LiveItem[]): LiveItem[] {
 // come from, which the live items then leave to the history.
 export function settledItems(entries: readonly LiveEntry[], standalone = false): { items: LiveItem[]; ids: string[] } {
   const said = entries.filter(entry => liveBlock(entry));
-  const going = new Set(standalone ? [] : runItems(said).filter(inProgress).map(run => run.runId));
+  // A discussion ends as a whole, with its last run.
+  const runs = standalone ? [] : runItems(said), busy = new Set(runs.filter(inProgress).flatMap(run => topicOf(run)?.id ?? []));
+  const going = new Set(runs.filter(run => inProgress(run) || busy.has(topicOf(run)?.id ?? '')).map(run => run.runId));
   const settled = said.filter(entry => { const block = liveBlock(entry)!; return !('runId' in block) || !going.has(block.runId); });
   return { items: liveItems(settled, ownerRuns(entries)), ids: settled.map(entry => entry.id) };
 }

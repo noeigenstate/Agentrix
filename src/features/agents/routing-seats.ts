@@ -12,7 +12,9 @@ import {
 } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, nextRoleId, orderRoles, ROLE_TEXT_LIMITS, roleLocks, validCustomRoleId } from '../../../electron/features/routing/role-rules.mjs';
+import { cleanDiscussion, DISCUSSION, sameDiscussion } from './discussion-setting.ts';
 import { followsLead, isSplit, RESEARCHER } from './position-seats.ts';
+export { DISCUSSION, discussionProblem, discussionRefusal, sameDiscussion } from './discussion-setting.ts';
 export { draftLeads, isSplit, namedRoles, RESEARCHER } from './position-seats.ts';
 export { privateDraft, projectDraft, unsavedProjects, windowOpens, type DraftBatch, type Drafts, type ScopeDraft } from './seats-draft.ts';
 export { takeQuit, takeTab, teamColumn } from './team-column.ts';
@@ -283,8 +285,8 @@ export function cleanDraft(info: SeatsInfo, config: RoutingConfig): RoutingConfi
   });
   // The project's info lists no retired role that only the template holds: a save leaves it as it is.
   entries.push(...Object.entries(config.roles).filter(([id]) => id !== RESEARCHER && !roles.some(role => role.id === id)), ...cleanResearcher(config, info.catalog));
-  const order = savedOrder(info, config, roles);
-  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }) };
+  const order = savedOrder(info, config, roles), discussion = cleanDiscussion(config, roles);
+  return { roles: Object.fromEntries(entries), ...(order && { order }), ...(config.conductor && { conductor: true }), ...(discussion && { discussion }) };
 }
 
 export function sameRoleConfig(a?: RoleConfig, b?: RoleConfig) {
@@ -305,7 +307,8 @@ function freeName(name: string, used: ReadonlySet<string>) {
   }
 }
 
-// Unsaved edits (`mine`, made on `base`) put on what someone else saved since (`theirs`). A role only one side changed is as that side left it.
+// Unsaved edits (`mine`, made on `base`) put on what someone else saved since (`theirs`). A role only one side changed is as that side left it, and so is
+// how researchers discuss (DISCUSSION among the names).
 // clashes: the roles both changed differently, which stay as the draft has them unless `keep` says otherwise: the owner is asked. taken: what the
 // other save changed beside them. followed: every changed role that now is as the other save left it. Two roles made under one ID are no clash: the
 // draft's goes on under a new ID and name (`renamed`).
@@ -332,7 +335,14 @@ export function mergeDraft(info: SeatsInfo, { base, mine, theirs }: Record<'base
   const sameOrder = (a: RoutingConfig, b: RoutingConfig) => String(a.order ?? '') === String(b.order ?? '');
   const ids = new Map(renamed), order = sameOrder(base, mine) || sameOrder(was, own) ? theirs.order : mine.order?.map(id => ids.get(id) ?? id);
   const conductor = !!was.conductor === !!own.conductor ? theirs.conductor : mine.conductor;
-  return { config: { roles, ...(order && { order }), ...(conductor && { conductor }) }, clashes, taken, followed, renamed };
+  let { discussion } = mine;
+  if (!sameDiscussion(was.discussion, other.discussion) && !sameDiscussion(own.discussion, other.discussion)) {
+    const untouched = sameDiscussion(was.discussion, own.discussion);
+    (untouched ? taken : clashes).push(DISCUSSION);
+    if (untouched || keep === 'theirs') ({ discussion } = theirs);
+  }
+  if (discussion?.members) discussion = { ...discussion, members: discussion.members.map(id => ids.get(id) ?? id) };
+  return { config: { roles, ...(order && { order }), ...(conductor && { conductor }), ...(discussion && { discussion }) }, clashes, taken, followed, renamed };
 }
 
 // What another save did to one role since `base`, what the owner's own version would undo first.

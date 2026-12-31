@@ -27,6 +27,7 @@ import { splitNotes } from '../../shared/message-notes.ts';
 import type { LeadReceipts } from '../room/RoomLive';
 import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, runOf, type RoomMember } from '../../shared/room-types.ts';
 import { resourceWords } from '../../shared/project-state.ts';
+import { savedWords } from '../../shared/source-sentence.ts';
 import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
@@ -935,7 +936,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     } };
   const about = (item: Draft) => [aboutUnsent(item, unsentWords), attachedWords(item, t)].filter(Boolean).join(' · ');
   const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: about(item),
-    waiting: waitsFor(item, t, t('正在启动 {name}…', { name: agent })), unread: item.unread, why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
+    waiting: waitsFor(item, t, t('正在启动 {name}…', { name: agent })),
+      unread: item.unread && savedWords(item.unread, t), why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
   const takeMoved = async (sending: Sent) => {
     const result = await nativeBridge()?.interrupt(terminalId, sessionId, { takeBack: sending.messageId }).catch(failure);
     if (result?.ok && (result.value as { takenBack?: boolean } | null)?.takenBack) { takeHeld(sending); settle(); input.current?.focus(); }
@@ -973,7 +975,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {routingNote.standing && <NativeToast standing text={routingNote.standing.text} onDismiss={routingNote.standing.dismiss} />}
     {actions.reopening && <div className="reading-attachments" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</div>}
     {error && !toldAtEnd(error) && <p className="form-error native-error" role="alert">{error}</p>}
-    {box.unread && <p className="form-error native-error" role="alert">{box.unread}</p>}
+    {box.unread && <p className="form-error native-error" role="alert">{savedWords(box.unread, t)}</p>}
     {(whom.nobody || whom.gone) && <p className="form-error native-error" role="alert">{whomLost({ ...box, ...brought?.to }, t)}</p>}
     {resumable ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={cutOff ? model.session?.reason ?? null : endLine} conversation={model.conversation}>
       {!cutOff || join ? <>{!cutOff && renew}{join}</> : false}</NativeCutOff> : over && <div className="native-ended"><span>{endLine}</span>{renew}{join}</div>}

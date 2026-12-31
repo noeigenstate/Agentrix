@@ -19,6 +19,11 @@
 // role running or a role of any conversation may change files in that folder (rolesBeside), and nothing waits for them: with one of
 // another conversation the notice says at once that no check ran. One that began changing files while the check ran is named with the result, which is then not this
 // batch's. The check stops its own process tree after AUTO_CHECK_MS; a check that is due and gives no result says why.
+// The researchers of one discussion (discuss-tool.cjs) are a batch of their own (leadBatch `discussion`), and its answers are read together:
+// no COALESCE_MS, no flush and no member waiting for room on the computer lets an end go before the last. What the lead must act on and a
+// member newly found stuck still go at once; a stuck one is told once and waited for no longer. SEAL_MS and UNSEALED_MS limit only the wait
+// for the list: past them the researchers known so far are the batch. One at work is waited for however long it takes, until its end,
+// main's read of its receipt or the stuck check says otherwise; one whose receipt cannot be read for HOLD_MS is waited for no longer.
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -204,13 +209,14 @@ function createRoleBatches(deps, send) {
     };
     if (passed.get(s.terminalId)?.has(id)) return alone();
     const entries = pane(s.terminalId);
-    const batch = await deps.readBatch(s.bootstrapFile, id).catch(() => null);
+    let batch = await deps.readBatch(s.bootstrapFile, id).catch(() => null);
     if (panes.get(s.terminalId) !== entries) { notice.release?.(false); return true; }
     if (!batch || passed.get(s.terminalId)?.has(id)) return alone();
     let entry = entries.get(batch.id);
     if (!entry) entries.set(batch.id, entry = { id: batch.id, terminalId: s.terminalId, held: new Map() });
     const first = !entry.held.size;
     entry.since ??= deps.now();
+    batch = listed(entry, batch);
     // Two reports of one end can each hold completion. Free both when the one notice settles.
     const prior = entry.held.get(id)?.release;
     const release = prior && notice.release ? replay => { prior(replay); notice.release(replay); } : prior ?? notice.release;
@@ -229,17 +235,32 @@ function createRoleBatches(deps, send) {
     return true;
   }
 
+  // `batch` as its ends wait for it: past the wait for its list, a discussion is the researchers known so far.
+  function listed(entry, batch) {
+    if (!batch || batch.members) return batch;
+    if (deps.turnOf?.(entry.terminalId) !== (batch.turn ?? batch.id)) entry.over ??= deps.now();
+    entry.overdue ||= deps.now() - entry.over > SEAL_MS || deps.now() - entry.since >= UNSEALED_MS;
+    return entry.overdue && batch.discussion ? { ...batch, members: batch.discussion } : batch;
+  }
+
   function settle(entry, batch, members = batch?.members) {
     entry.batch = batch;
-    if (!batch?.members && deps.turnOf?.(entry.terminalId) !== batch?.id) entry.over ??= deps.now();
-    if (!batch || !batch.members && (deps.now() - entry.over > SEAL_MS || deps.now() - entry.since >= UNSEALED_MS)) return letGo(entry, batch, true);
+    if (!batch || !batch.members && entry.overdue) return letGo(entry, batch, true);
     if (members) {
       const running = members.filter(member => !finished(entry, member));
       if (!running.length) return letGo(entry, batch);
       const stuck = new Map(running.flatMap(member => { const found = deps.stuck?.(entry.terminalId, member.id); return found ? [[member.id, found]] : []; }));
-      if (stuck.size || deps.now() - entry.since >= coalesceMs) return letGo(entry, batch, false, runningNote(running, stuck));
+      const due = batch.discussion ? discussionDue(entry, running, stuck) : stuck.size || deps.now() - entry.since >= coalesceMs;
+      if (due) return letGo(entry, batch, false, runningNote(running, stuck), stuck);
     }
-    poll(entry, batch.members ? Math.min(CHECK_MS, Math.max(100, coalesceMs)) : CHECK_MS);
+    poll(entry, batch.members && !batch.discussion ? Math.min(CHECK_MS, Math.max(100, coalesceMs)) : CHECK_MS);
+  }
+
+  // Whether a discussion's ends go before its last: with a member newly found stuck, or with none left worth the wait.
+  function discussionDue(entry, running, stuck) {
+    const told = batchHistory.get(historyKey(entry));
+    return [...stuck.keys()].some(id => !told?.get(id)?.stuck)
+      || running.every(({ id }) => stuck.has(id) || deps.now() - entry.unread?.get(id) >= HOLD_MS);
   }
 
   function unpoll(entry) {
@@ -296,7 +317,7 @@ function createRoleBatches(deps, send) {
     entry.awaySince = null;
     // A receipt belongs to the conversation whose signed list we read, even if the pane changes before the result arrives.
     const binding = deps.bindingOf?.(entry.terminalId);
-    const batch = await deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null);
+    const batch = listed(entry, await deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null));
     if (entry.released) return;
     const project = entry.project ?? entry.held.values().next().value.project;
     let pressing = false, unbegun = false, members = batch?.members;
@@ -306,7 +327,9 @@ function createRoleBatches(deps, send) {
       const receipt = deps.readReceipt ? await Promise.resolve(deps.readReceipt(member.cwd, member.id, bootstrap)).catch(() => undefined) : null;
       if (entry.released) return;
       if (finished(entry, member)) continue;
-      if (receipt?.waiting && entry.held.size) return letGo(entry, batch);
+      if (receipt?.waiting && entry.held.size && !(batch.discussion && receipt.waiting.kind === 'resources')) return letGo(entry, batch);
+      if (receipt) entry.unread?.delete(member.id);
+      else if (entry.held.size && !entry.unread?.has(member.id)) (entry.unread ??= new Map()).set(member.id, deps.now());
       const event = receiptEnd(member.id, receipt);
       // A member not known to have begun keeps the watch, its receipt unread included: only a begun one ends through the app.
       unbegun ||= !event && receipt !== null && !receipt?.admitted && !receipt?.started;
@@ -317,6 +340,8 @@ function createRoleBatches(deps, send) {
       if (entry.released) return;
       if (finished(entry, member)) continue;
       if (deferred) {
+        // A researcher the owner ended to have its work carried on: the run that carries it on joins the discussion.
+        if (batch.discussion) continue;
         // Leave it out of this notice only. The whole batch still needs its end before a project check.
         members = members.filter(other => other !== member);
         continue;
@@ -348,7 +373,7 @@ function createRoleBatches(deps, send) {
 
   // Sends the held ends, in the lead's order, and forgets the wait: the batch's later ends wait anew. Each goes without the handback
   // read when it was held, so its sending reads it again and checks it belongs to the lead's current conversation as a lone end does.
-  function letGo(entry, batch, alone = false, note = null) {
+  function letGo(entry, batch, alone = false, note = null, stuck = null) {
     if (entry.released) return;
     if (!entry.held.size) return forget(entry);
     const entries = panes.get(entry.terminalId);
@@ -371,7 +396,7 @@ function createRoleBatches(deps, send) {
       if (seen.size > PASSED_LIMIT) seen.delete(seen.values().next().value);
     }
     // Only the notice that ends the whole batch may earn its check.
-    const history = alone ? null : remember(entry, batch), whole = !missing?.length;
+    const history = alone ? null : remember(entry, batch, stuck), whole = !missing?.length;
     if (history && whole) batchHistory.delete(historyKey(entry));
     const checked = history && whole ? autoCheck(entry.terminalId, project, batch, history) : Promise.resolve(null);
     const sending = checked.then(check => {
@@ -394,12 +419,14 @@ function createRoleBatches(deps, send) {
   }
 
   // Keeps what each end of `batch` let go now was, beside those of its earlier notices: the members' ends by id, or null unlisted.
-  function remember(entry, batch) {
+  // A member told as stuck is kept as that until its end.
+  function remember(entry, batch, stuck) {
     if (!batch?.members) return null;
     const key = historyKey(entry), ends = batchHistory.get(key) ?? new Map();
     batchHistory.delete(key);
     batchHistory.set(key, ends);
     if (batchHistory.size > PASSED_LIMIT) batchHistory.delete(batchHistory.keys().next().value);
+    for (const id of stuck?.keys() ?? []) ends.set(id, { stuck: true });
     for (const notice of entry.held.values()) {
       const cwd = batch.members.find(member => member.id === notice.event.id)?.cwd;
       ends.set(notice.event.id, { clean: clean(notice), changed: notice.event.filesChangedCount > 0, cwd });
@@ -477,10 +504,10 @@ function createRoleBatches(deps, send) {
 
   return {
     hold,
-    // The turn of `batchId` has ended and its members are listed: a wait for them looks now.
-    sealed(terminalId, batchId) {
-      const entry = panes.get(terminalId)?.get(batchId);
-      return entry && check(entry).catch(deps.report);
+    // The turn `turnId` has ended and its members are listed: the waits for them look now, its discussions' too.
+    sealed(terminalId, turnId) {
+      const waits = [...panes.get(terminalId)?.values() ?? []].filter(entry => entry.id === turnId || entry.batch?.turn === turnId);
+      return Promise.all(waits.map(entry => check(entry).catch(deps.report)));
     },
     // Watches the listed batch of `memberId` while it holds no end, for the pane's `project`.
     async watch(terminalId, project, memberId, refresh = false) {
@@ -495,9 +522,10 @@ function createRoleBatches(deps, send) {
       await check(entry).catch(deps.report);
     },
     // Lets every wait of the pane that holds an end go now, naming the members still running. A watch that holds none keeps
-    // watching: only its look ends a member that never begins.
+    // watching: only its look ends a member that never begins. A discussion's wait only looks: nothing but its own rules splits it.
     flush(terminalId) {
       return Promise.all([...panes.get(terminalId)?.values() ?? []].filter(entry => entry.held.size).map(entry => {
+        if (entry.batch?.discussion) return check(entry).catch(deps.report);
         const running = entry.batch?.members?.filter(member => !finished(entry, member)) ?? [];
         return letGo(entry, entry.batch, !entry.batch?.members, runningNote(running, new Map()));
       }));

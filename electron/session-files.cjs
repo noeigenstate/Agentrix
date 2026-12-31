@@ -1,5 +1,5 @@
 const fs = require('node:fs');
-const { createHmac } = require('node:crypto');
+const { createHash, createHmac } = require('node:crypto');
 const { tmpdir } = require('node:os');
 const { OversizedLine } = require('./oversized-record.cjs');
 const fsp = require('node:fs/promises');
@@ -282,5 +282,10 @@ function standaloneReceiptDirectory(cwd, options = {}) {
   return standaloneDirectory(cwd, ['detached'], { ...options, label: 'receipt' });
 }
 
-module.exports = { disposeAll, standaloneTeamDirectory, standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
+// The private folder of a local project in the app's data folder, named by the project's id (bootstrap-file.cjs createTeamFolders makes it).
+function privateTeamDirectory(dataDir, projectId) {
+  return path.join(dataDir, 'role-inbox', createHash('sha256').update(projectId).digest('hex').slice(0, 32));
+}
+
+module.exports = { disposeAll, standaloneTeamDirectory, standaloneReceiptDirectory, privateTeamDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
   physicalDirectory, sameDirectory, expandShortPath, isOwnedDirectory };

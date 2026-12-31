@@ -3,14 +3,15 @@ const path = require('node:path');
 const { tmpdir } = require('node:os');
 const { setTimeout: pause } = require('node:timers/promises');
 const { Buffer } = require('node:buffer');
-const { createHash, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { validModel, EFFORT, allowsUltracode } = require('../routing/seat-rules.mjs');
 const { SEAT_BYTES, writeSeatMap } = require('../agents/call-seat.cjs');
 const { readEnvelope, writeKeyValue } = require('../agents/dispatch-events.cjs');
 const { leadTurnFile } = require('../agents/lead-runs.cjs');
 const { processAlive } = require('../team/run-liveness.cjs');
-const { isOwnedDirectory } = require('../../session-files.cjs');
+const { tellReceiptFolders } = require('../team/team.cjs');
+const { isOwnedDirectory, privateTeamDirectory } = require('../../session-files.cjs');
 
 const BOOTSTRAP_FORMAT = 'agentrix.bootstrap';
 const BACKGROUND_FORMAT = 'agentrix.background-policy';
@@ -153,12 +154,12 @@ function privateFolder(folder) {
   if (!isOwnedDirectory(fs.lstatSync(folder), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error(`Unsafe team folder: ${folder}`);
 }
 
-// Outside Git the members of a local project have their board and inboxes, with the owner's words and pictures, in one private folder per
-// project in the app's own data folder, which the pane's bootstrap names (team.cjs coordinationTeam reads it). Removing the project deletes it.
+// Outside Git the members of a local project have their board, inboxes and receipts, with the owner's words and pictures, in one private folder
+// per project in the app's own data folder, which the pane's bootstrap names (team.cjs coordinationTeam reads it). Removing the project deletes it.
 // `ended(project)` settles once all the project ran has ended; `loaded`: whether the workspace could be read, without which none counts as removed.
 function createTeamFolders({ dataDir, projects, projectOf, ended, loaded = () => true, stopped = () => false, report = () => {}, temporary = tmpdir() }) {
   const root = path.join(dataDir, 'role-inbox'), busy = new Set(), leaving = new Map();
-  const at = name => path.join(root, name), nameOf = ({ id }) => createHash('sha256').update(id).digest('hex').slice(0, 32);
+  const at = name => path.join(root, name), nameOf = ({ id }) => path.basename(privateTeamDirectory(dataDir, id));
   const inStore = name => projects().some(project => nameOf(project) === name);
 
   // The bootstrap's fields. No folder (null) where a member could write it: data kept in the temporary folder, or inside the project itself.
@@ -174,9 +175,14 @@ function createTeamFolders({ dataDir, projects, projectOf, ended, loaded = () =>
   }
 
   function folderOf({ project, terminalId, runId }) {
-    project ??= terminalId ? projectOf(terminalId) : projects().find(item => fs.existsSync(path.join(at(nameOf(item)), 'inbox', runId + '.jsonl')));
+    project ??= terminalId ? projectOf(terminalId) : holderOf(path.join('inbox', runId + '.jsonl'));
     return project && project.kind !== 'ssh' ? at(nameOf(project)) : null;
   }
+  const holderOf = file => projects().find(item => fs.existsSync(path.join(at(nameOf(item)), file)));
+  tellReceiptFolders(runId => {
+    const project = holderOf(path.join('detached', runId + '.json'));
+    return project ? at(nameOf(project)) : null;
+  });
 
   // Moved aside first, so the project added again meanwhile starts with a folder of its own.
   async function clear(name) {
@@ -207,12 +213,13 @@ function createTeamFolders({ dataDir, projects, projectOf, ended, loaded = () =>
     leaving.delete(project.id);
     if (!gone) return;
     busy.add(name);
-    try { await gone; await clear(name); }
+    // A member no pane told of keeps its folder until a later start finds it ended.
+    try { await gone; if (!atWork(name)) await clear(name); }
     catch (error) { if (!stopped()) report(error); }
     finally { busy.delete(name); }
   }
 
-  // Whether a member of an earlier run of the app is still at work. A board that cannot be read counts.
+  // Whether a member is still at work, also one of an earlier run of the app. A board that cannot be read counts.
   function atWork(name) {
     try {
       const board = path.join(at(name), 'board');

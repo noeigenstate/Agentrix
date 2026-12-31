@@ -6,6 +6,7 @@ const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { isReadOnly, workerOf, workerManifest, workerIds } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
+const { runReceipts } = require('../features/team/team.cjs');
 const { inboxLeft } = require('../features/team/inbox.cjs');
 const { noLead } = require('../features/agents/interventions.cjs');
 const { baseSeatId, replicaOfSeat, formatReplicaName, formatSeatReplica, MAX_SEAT_REPLICAS } = require('../features/routing/seat-rules.mjs');
@@ -359,8 +360,8 @@ const SCOPE_UNKNOWN = '无法确认这个角色刚结束的任务能改哪些文
 const READ_ONLY_ROLES = ['审查', '调查', 'review', 'investigate'];
 const EVERY_FILE = ['**'], EVERY_FILE_DIGEST = createHash('sha256').update(JSON.stringify(EVERY_FILE)).digest('hex');
 
-async function receiptOf(dispatch, { id, cwd }) {
-  try { return await dispatch.detachedRuns(cwd, false, (await locateTeam(cwd, { details: true })).team).readNow(id) ?? {}; }
+async function receiptOf(dispatch, { id, cwd }, env) {
+  try { return await dispatch.detachedRuns(cwd, false, (await locateTeam(cwd, { details: true })).team ?? runReceipts(id), env).readNow(id) ?? {}; }
   catch { return {}; /* The signed list may still know. */ }
 }
 
@@ -490,7 +491,7 @@ async function localSeatRun(dispatch, runs, room, role, request) {
   return seatToStart(runs.values(), room, role.id, async run => {
     const location = await locateTeam(run.cwd, { details: true });
     if (!['found', 'outside_git'].includes(location.status)) return null;
-    const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env });
+    const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team, env), run.id, { env });
     if (!receipt || receipt.ended || receipt.settled) return null;
     const { started, argv = [] } = receipt, session = started?.session ?? argv[argv.indexOf('--resume') + 1 || argv.length];
     return { state: started ? 'running' : 'starting', ...(session && { session }) };
@@ -526,7 +527,9 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     const { previous, messageId, includeBackground, stopped } = request;
     const cwd = previous?.cwd ?? room.cwd;
     let readOnly = request.readOnly === true || !mayWrite(role, stopped), allow = readOnly ? [] : EVERY_FILE;
-    if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
+    // A run of a discussion that goes on as itself keeps its own model. Any other message to its seat starts what the seat has.
+    const route = request.sameAccess ? previous?.route : undefined, agent = route?.agent ?? role.agent;
+    if (previous && previous.agent !== agent) return { resumeUnavailable: true };
     if (previous?.cwd && !await isFolder(previous.cwd)) return { resumeUnavailable: true };
     const { dispatch, createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = helperOf(integrationDir);
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
@@ -536,7 +539,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
     if (!seat) return start;
     if (stopped?.allow?.length && readOnly) return { reason: TURNED_READ_ONLY };
     if (stopped) allow = stopped.allow ?? (readOnly ? [] : null);
-    else if (request.sameAccess && !readOnly) allow = localScope(await receiptOf(dispatch, previous), runs.get(previous.id), previous);
+    else if (request.sameAccess && !readOnly) allow = localScope(await receiptOf(dispatch, previous, { AGENTRIX_BOOTSTRAP: session.bootstrapFile }), runs.get(previous.id), previous);
     if (!allow) return { reason: SCOPE_UNKNOWN };
     readOnly = !allow.length;
     const findWriter = team => stopped ? sharingWriter(team, room, { id: stopped.id, cwd, allow }) : blockingWriter(team, room);
@@ -556,20 +559,20 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
         + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : ''), { mode: 0o600 });
       if (checkTarget) room = checkTarget(room, role.id) ?? room;
       else if (!current(room)) throw new Error('窗格会话已变化，请重试。');
-      const store = dispatch.detachedRuns(cwd, true), create = store.create.bind(store);
+      const store = dispatch.detachedRuns(cwd, true, undefined, env), create = store.create.bind(store);
       if (!readOnly) team = await writerBoard(cwd);
       store.create = value => {
         const saved = create(value);
-        binding = { id: value.id, seat, title, cwd, out, artifacts, agent: role.agent, allow, readOnly, segmentId: room.segmentId,
+        binding = { id: value.id, seat, title, cwd, out, artifacts, agent, allow, readOnly, segmentId: room.segmentId, ...(route && { route }),
           calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId,
           ...(taskId && { taskId }), ...(listed === asLeadRun && { leadTask: true }) };
         return saved;
       };
-      const args = [role.agent, '--detach', '--seat', seat, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
-        ...workerOf(role.agent).roleArgs(readOnly), ...allow.flatMap(glob => ['--allow', glob]),
+      const args = [agent, '--detach', '--seat', seat, '--role', readOnly ? 'investigate' : 'exec', '--title', title,
+        ...workerOf(agent).roleArgs(readOnly), ...allow.flatMap(glob => ['--allow', glob]),
         '--cwd', cwd, '--brief', brief, '--out', out, ...(previous ? ['--resume', previous.session] : []),
         ...(taskId ? ['--task-id', taskId] : []), ...(request.sameAccess && !readOnly ? ['--no-auto-tests'] : [])];
-      const { events, waiting } = await startOrWait(dispatch, args, { env, store, roleArtifacts: artifacts, stdout: null,
+      const { events, waiting } = await startOrWait(dispatch, args, { env, store, route, roleArtifacts: artifacts, stdout: null,
         async beforeLaunch(_id, options) {
           try {
             if (!readOnly && options?.roleAccess && !mayWrite({ access: options.roleAccess }, stopped)) throw new Error('角色权限已变化，请重新发送。');
@@ -591,7 +594,7 @@ function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit
       const failure = events.find(event => event.type === 'dispatch.start-failed' || event.type === 'dispatch.failed');
       if (previous && /thread_resume|resume|session.*not found/i.test(`${failure?.code} ${failure?.message}`)
         && !/timeout|timed out/i.test(`${failure?.code} ${failure?.message}`)) return { resumeUnavailable: true };
-      return { reason: startFailure(failure, role.agent) };
+      return { reason: startFailure(failure, agent) };
     } catch (error) {
       if (error.blockedBy) return { blockedBy: error.blockedBy };
       throw error;

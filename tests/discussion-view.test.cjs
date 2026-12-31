@@ -1,0 +1,59 @@
+// Several researchers on one question are one quiet group in the conversation: who, on which model, how far, each answer folded until it is asked for.
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
+
+globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElementById: () => null };
+const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
+const at = minute => new Date(2026, 10, 30, 22, minute).getTime();
+const team = { names: new Map([['lead', { name: '总指挥', custom: false }], ['reviewer', { name: '审核', custom: false }], ['qa', { name: '测试', custom: false }]]), conductor: true, lead: 'lead' };
+const load = rendererLoader({ '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
+  './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team }, './useNow': { useNow: () => at(10) } }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+const i18n = load('src/shared/i18n.ts'), live = load('src/features/room/room-live.ts'), view = load('src/features/room/RoomLive.tsx');
+before(() => i18n.applyLanguage('zh'));
+
+const agent = (role, seat, runId, model) => ({ kind: 'agent', role, seatId: seat, seatName: seat, agent: 'claude', model, modelVerified: true, runId });
+const entry = (id, minute, speaker, block) => ({ id, roomId: 'pane', segmentId: 's', turnId: null, at: at(minute), speaker, provenance: 'runtime_event', blocks: [block] });
+const TOPIC = { id: 'd1', of: 3, question: '缓存放在哪一层？' };
+const run = (runId, seat, state, minute, patch = {}) => entry(`s:room:dispatch:${runId}`, minute, agent('lead', 'lead', null, 'claude-opus-5-5'), 
+  { kind: 'dispatch', runId, seat, title: '讨论', state, readOnly: true, startedAt: at(minute), endedAt: ['running', 'waiting'].includes(state) ? null : at(minute + 5), speaker: agent('role', seat, runId, 'claude-sonnet-5-6'), discussion: TOPIC, ...patch });
+const answer = (runId, seat, minute, summary) => entry(`s:room:handback:${runId}`, minute, agent('role', seat, runId, 'claude-sonnet-5-6'),
+  { kind: 'handback', runId, summary, changedFiles: 0, checks: { passed: 0, failed: 0 }, needsDecision: 0 });
+const draw = item => renderToStaticMarkup(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }));
+const text = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+test('the runs of one discussion are one item, two of one role apart, and another run of that role stays its own', () => {
+  const items = live.liveItems([run('a', 'reviewer', 'running', 1), run('b', 'reviewer', 'done', 2), answer('b', 'reviewer', 7, '放在边缘。'),
+    run('c', 'qa', 'running', 3), run('x', 'reviewer', 'running', 4, { discussion: undefined })]);
+  assert.deepEqual(items.map(item => [item.key, item.runs?.length]), [['discussion:d1', 3], ['run:x', undefined]]);
+  assert.deepEqual([items[0].at, items[1].others, items.map(item => item.current)], [at(1), 0, [false, true]]);
+});
+
+test('at work it stands where it began and shows on a small card; once all ended it stands where the last one did', () => {
+  const [going] = live.liveItems([run('a', 'reviewer', 'done', 1), run('b', 'qa', 'running', 2)]), [over] = live.liveItems([run('a', 'reviewer', 'done', 1), run('b', 'qa', 'done', 2)]);
+  assert.deepEqual([going.at, going.current, over.at, over.current], [at(1), true, at(7), false]);
+  assert.match(draw(going), /room-live is-discussion is-current/);
+});
+
+test('the Researcher’s conversation keeps the group, and an earlier segment holds it back whole until its last run ends', () => {
+  const entries = [run('a', 'reviewer', 'done', 1), answer('a', 'reviewer', 6, '放在边缘。'), run('b', 'qa', 'running', 2)];
+  assert.deepEqual(live.ownerItems(live.liveItems(entries)).map(item => [item.key, item.current]), [['discussion:d1', true]]);
+  assert.deepEqual(live.settledItems(entries).ids, []);
+  assert.deepEqual(live.settledItems([entries[0], entries[1], run('b', 'qa', 'done', 2)]).items.map(item => item.runs.length), [2]);
+});
+
+test('the group says the question, and of each its name, model and state in words; every answer is folded', () => {
+  const [item] = live.liveItems([run('a', 'reviewer', 'done', 1), answer('a', 'reviewer', 6, '放在边缘。'), run('b', 'qa', 'waiting', 2)]), html = draw(item), said = text(html);
+  assert.match(said, /3 个研究员讨论：缓存放在哪一层？/);
+  assert.match(said, /审核 Sonnet 5\.6 已完成/); assert.match(said, /测试 Sonnet 5\.6 等你确认/);
+  assert.match(said, /另有 1 个还没有开始/);
+  assert.match(html, /aria-expanded="false"/); assert.doesNotMatch(said, /放在边缘/);
+});
+
+test('one that failed or was stopped says so in words', () => {
+  const [item] = live.liveItems([run('a', 'reviewer', 'failed', 1), run('b', 'qa', 'stopped', 2)]), said = text(draw(item));
+  assert.match(said, /审核 Sonnet 5\.6 失败/); assert.match(said, /测试 Sonnet 5\.6 已停止/);
+  assert.doesNotMatch(said, /还没有开始/, 'nothing is waited for once all known runs ended');
+});

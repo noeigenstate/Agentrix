@@ -7,7 +7,7 @@ const { once } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId, validText } = require('./inbox.cjs');
+const { queueControl, recordControl, updateWorker, controlOf, readBoard, writeBoard, readRows, runId, validText } = require('./inbox.cjs');
 const { processAlive } = require('./run-liveness.cjs');
 const { roomMessageOf, dispatchKeyId } = require('../agents/dispatch-events.cjs');
 const { standaloneTeamDirectory, isOwnedDirectory } = require('../../session-files.cjs');
@@ -116,8 +116,8 @@ const within = (root, cwd) => {
   } catch { return false; }
 };
 
-// Outside Git the members of a local project have their team in the private folder main made for the project (createTeamFolders). Their
-// receipts stay in the temporary folder, where main finds them by the run's own folder (`apart`).
+// Outside Git the members of a local project have their team in the private folder main made for the project (createTeamFolders), with
+// their receipts. Those of some lie in the temporary folder, so a run is looked for in both (`apart`; dispatch.cjs privateRuns).
 function privateTeam(folder, cwd, create = false) {
   const stat = fs.lstatSync(folder, { throwIfNoEntry: false });
   if (!stat && !create) return null;
@@ -139,6 +139,16 @@ function paneTeam({ teamFolder, teamRoot }, bootstrap, cwd, create) {
 
 function paneBootstrap(env) {
   try { return JSON.parse(read(env.AGENTRIX_BOOTSTRAP).replace(/^\uFEFF/, '')); } catch { return null; }
+}
+
+// Main's ways to the private folder with a run's receipt, without asking Git: the one the pane's bootstrap names, or by the run's id the one
+// main's own list tells (createTeamFolders). A helper has no such list. Null: the receipt, if any, lies in the temporary folder.
+const paneReceipts = (env, cwd) => paneTeam(paneBootstrap(env) ?? {}, env.AGENTRIX_BOOTSTRAP, cwd, false).team;
+let receiptFolderOf = () => null;
+const tellReceiptFolders = find => { receiptFolderOf = find; };
+function runReceipts(id) {
+  const directory = runId(id) ? receiptFolderOf(id) : null;
+  return directory ? { directory, apart: true } : null;
 }
 
 // Main's way to the inbox of a local run, in Git or in `folder`, the project's private one. A folder can come into Git while a run of before
@@ -266,12 +276,15 @@ class Team {
     }
     return entries;
   }
+  // Writes the whole row, as a process takes the run on: once in each. What changes later changes its own fields alone.
   register(options, id) {
     const entry = { id, pid: process.pid, title: options.title, role: options.role, agent: options.agent, model: options.model,
       cwd: options.cwd, allow: options.allow, readOnly: !!options.readOnly || ['调查', '审查'].includes(options.role),
       startedAt: Date.now(), ...(options.seat && { seat: options.seat }) };
     writeBoard(this.board, id, entry);
   }
+  // The run may only read after all. Its inbox and a stop under way stay on its row; a run without a row gets none.
+  narrow(id) { updateWorker(this, id, { readOnly: true, allow: [] }); }
   release(id) {
     for (const extension of ['.json', '.tmp']) fs.rmSync(path.join(this.board, id + extension), { force: true });
   }
@@ -424,6 +437,6 @@ async function callRoomRole(binding, name, args) {
 }
 
 module.exports = {
-  projectTeam, standaloneTeam, coordinationTeam, runTeam, teamAt, recordFindings, FINDINGS, roleChanges,
+  projectTeam, standaloneTeam, coordinationTeam, runTeam, paneReceipts, runReceipts, tellReceiptFolders, teamAt, recordFindings, FINDINGS, roleChanges,
   createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole,
 };

@@ -110,7 +110,7 @@ const { setThumbnailer, isGeneratedImage, setGeneratedPreview, setConversationTr
 const { saveDialogOptions, saveTarget } = require('./image-save.cjs');
 const { registerVoiceIpc } = require('./features/voice/ipc.cjs');
 const { createIpcAdapter } = require('./shared/ipc.cjs');
-const { positionOf } = require('./shared/positions.mjs');
+const { positionOf, positionPanes } = require('./shared/positions.mjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const { execFile, execFileSync } = require('node:child_process');
@@ -505,12 +505,15 @@ function broadcast() { stateBroadcaster.broadcast(); }
 function scheduleState() { stateBroadcaster.scheduleState(); }
 function report(error) { send('app:error', String(error?.message || error)); }
 
-function publicState() {
+// The notice is for whoever starts the roles: the manager where the project has two positions, else the lead. The page puts it into its language (NativeToast).
+function rolePermissionsNotice() {
   const pending = store.pendingRolePermissionsNotice;
-  return { ...readPublicState(), rolePermissionsNotice: pending && {
-    ...pending, message: t('角色现在和总指挥使用同一账号和权限运行，可以联网；提交和推送仍由总指挥负责。'),
-  } };
+  if (!pending) return null;
+  const manager = positionPanes(store.projects.find(project => project.id === pending.projectId))?.manager;
+  return { ...pending, terminalId: manager ?? pending.terminalId,
+    message: manager ? '角色现在和工程经理使用同一账号和权限运行，可以联网；提交和推送仍由工程经理负责。' : '角色现在和总指挥使用同一账号和权限运行，可以联网；提交和推送仍由总指挥负责。' };
 }
+function publicState() { return { ...readPublicState(), rolePermissionsNotice: rolePermissionsNotice() }; }
 
 const pushControl = (runId, control) => dispatchControl?.pushControl(runId, control);
 // Same non-stopping inbox as an intervention, without recording the program's input as the owner's words.
@@ -673,7 +676,9 @@ app.whenReady()
     registerCliUpdatesIpc({ handle, cliUpdates });
     attachedFiles.register(handle);
     handle('routing:team-change', teamEdits.answer);
-    listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
+    listen('app:role-permissions-notice-shown', terminalId => {
+      if (rolePermissionsNotice()?.terminalId === terminalId) store.acknowledgeRolePermissionsNotice(store.pendingRolePermissionsNotice.terminalId);
+    });
     listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
     listen('native:warm', terminalId => { if (validNativeId(terminalId)) void nativeSessions?.warm?.(terminalId); });
     const typedDraftsFile = path.join(app.getPath('userData'), 'typed-drafts.json');

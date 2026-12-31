@@ -339,5 +339,5 @@ test('the pane’s position file chooses the list; without one it is today’s, 
   assert.throws(() => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: h.project.path, tempRoot: h.root }), /position of this conversation cannot be read/);
   writeLeadTurn(bootstrap, { spec: { terminalId: 'talk', sessionKey: endpoint.sessionKey }, leadTurn: null });
   assert.equal(fs.existsSync(file), false);
-  assert.equal(createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: h.project.path, tempRoot: h.root }).list(), TOOLS);
+  assert.deepEqual(names(createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: h.project.path, tempRoot: h.root }).list()), [...names(TOOLS), 'discuss']);
 });

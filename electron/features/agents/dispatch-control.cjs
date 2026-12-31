@@ -109,9 +109,18 @@ const LETTER_FIELDS = { 'letters.send': ['kind', 'title', 'text', 'task', 'first
   'letters.task': ['task'] };
 const LETTER_VALUES = { kind: shortText(20), title: shortText(400), text: shortText(24000), task: Number.isSafeInteger, first: value => typeof value === 'boolean',
   result: shortText(20), reason: shortText(2000) };
+// Who discusses a question, for one discussion or as the project's setting (null clears a field there). Only the types: main says in words what does not fit.
+const fewOf = test => value => Array.isArray(value) && value.length <= 100 && value.every(test);
+const MODEL_VALUES = { model: shortText(200), effort: shortText(200), count: Number.isSafeInteger };
+const DISCUSSION_VALUES = { count: Number.isSafeInteger, members: fewOf(shortText(200)), models: fewOf(entry => entry !== null && typeof entry === 'object'
+  && Object.entries(entry).every(([key, value]) => Object.hasOwn(MODEL_VALUES, key) && MODEL_VALUES[key](value))) };
+const discussionField = (key, value) => Object.hasOwn(DISCUSSION_VALUES, key) && DISCUSSION_VALUES[key](value);
 function leadPayload(method, payload) {
   if (Object.hasOwn(LETTER_FIELDS, method)) return Object.entries(payload).every(([key, value]) => LETTER_FIELDS[method].includes(key) && LETTER_VALUES[key](value));
-  if (method === 'team.edit') return Object.values(payload).every(value => typeof value === 'string');
+  if (method === 'discussion.plan') return Object.entries(payload).every(([key, value]) => discussionField(key, value));
+  if (method === 'team.edit') {
+    return Object.entries(payload).every(([key, value]) => typeof value === 'string' || value === null && Object.hasOwn(DISCUSSION_VALUES, key) || discussionField(key, value));
+  }
   if (method === 'risk.waive') {
     return Array.isArray(payload.runIds) && payload.runIds.length > 0 && payload.runIds.length <= 100 && payload.runIds.every(roleId)
       && typeof payload.reason === 'string' && !!payload.reason.trim() && [...payload.reason].length <= 1000 && Object.keys(payload).length === 2;
@@ -126,6 +135,10 @@ async function leadRequest(ciWatch, letters, lead, { method, payload = {} }) {
   if (Object.hasOwn(LETTER_FIELDS, method)) {
     const desk = typeof letters === 'function' ? letters() : letters;
     return desk?.[method.slice('letters.'.length)](lead, payload) ?? { available: false, reason: 'letters_unavailable' };
+  }
+  if (method === 'discussion.plan') {
+    if (lead.position === 'manager') return { refused: 'Only the Researcher brings researchers together: start a read-only member with start_role instead.' };
+    return lead.planDiscussion?.(payload) ?? { available: false, reason: 'discussion_unavailable' };
   }
   if (lead.position === 'researcher' && method !== 'team.edit') {
     return { available: false, reason: 'position_refused', refused: 'The Researcher does not do this: hand it to the Engineering Manager with hand_over.' };
@@ -248,7 +261,8 @@ function createDispatchControl({ resolveRun, ciWatch, letters, accountKey, now =
           return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
         }
         const result = await leadRequest(ciWatch, letters, client.lead, { method: value.method, payload: value.payload ?? {} })
-          .catch(() => ({ available: false, reason: { 'risk.waive': 'risk_check_failed', 'team.edit': 'team_edit_failed' }[value.method] ?? 'ci_watch_failed' }));
+          .catch(() => ({ available: false,
+            reason: { 'risk.waive': 'risk_check_failed', 'team.edit': 'team_edit_failed', 'discussion.plan': 'discussion_failed' }[value.method] ?? 'ci_watch_failed' }));
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
       }

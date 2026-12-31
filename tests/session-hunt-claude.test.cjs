@@ -45,6 +45,8 @@ test('reopened Claude conversation reports its model before the next reply (from
   for (const [label, seatModel, historyModel, expectedEffective, expectedObserved] of [
     ['default seat uses transcript model', null, 'claude-opus-4-6', 'claude-opus-4-6', 'claude-opus-4-6'],
     ['matching seat keeps observed transcript model', 'claude-opus-4-6', 'claude-opus-4-6', 'claude-opus-4-6', 'claude-opus-4-6'],
+    ['a seat that names the family keeps the release that answered', 'opus', 'claude-opus-4-6', 'opus', 'claude-opus-4-6'],
+    ['another family is another model', 'sonnet', 'claude-opus-4-6', 'sonnet', null],
     ['changed seat prefers declared seat model over old transcript', 'claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-4-6', null],
   ]) {
     const dir = tempDir(t), fake = fakeSdk({ auto: false }), id = fake.sessionId;
@@ -84,9 +86,10 @@ test('reopened Claude conversation reports its model before the next reply (from
     assert.ok(routing, `${label}: reopen must publish live routing.updated before next reply`);
     assert.equal(routing.payload.effective.model, expectedEffective, label);
     assert.equal(routing.payload.observed.model, expectedObserved, label);
-    assert.equal(terminal.nativeObservedModel, expectedEffective, label);
-    assert.equal(terminal.agentSettings?.model, expectedEffective, label);
-    assert.equal(terminal.nativeUsage?.snapshot().model, expectedEffective, label);
+    const shown = expectedObserved ?? expectedEffective;
+    assert.equal(terminal.nativeObservedModel, shown, label);
+    assert.equal(terminal.agentSettings?.model, shown, label);
+    assert.equal(terminal.nativeUsage?.snapshot().model, shown, label);
     const snapRouting = router.snapshot('t').events.findLast(event => event.type === 'routing.updated');
     assert.equal(snapRouting?.payload.effective.model, expectedEffective, label);
   }

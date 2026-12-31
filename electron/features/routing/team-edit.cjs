@@ -10,12 +10,13 @@ const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { canonicalSeat } = require('../agents/call-seat.cjs');
 const { readLeadRolesSync, roleAnswerRead } = require('../agents/lead-runs.cjs');
 const { canonicalModelId } = require('../cli-adapters/registry.mjs');
-const { defaultEffortFor } = require('./model-seats.cjs');
+const { DISCUSSION, changedDiscussion, settingOf } = require('./discussion.cjs');
+const { defaultEffortFor, depthsOf, modelsOf } = require('./model-seats.cjs');
 const { ROLE_ACCESS } = require('./role-definition.mjs');
 const { positionPanes } = require('../../shared/positions.mjs');
 const { RESEARCH_LEAD, positionSeats } = require('./position-seats.cjs');
 const { nextRoleId, normalizeRoleText, validCustomRoleId } = require('./role-rules.mjs');
-const { adapterOfModel, effortRuledOut, resolveSeatFast, validModel } = require('./seat-rules.mjs');
+const { resolveSeatFast, validModel } = require('./seat-rules.mjs');
 const { resolveTeam } = require('./team-roles.cjs');
 
 const FORMAT = 'agentrix.team-changes';
@@ -24,6 +25,7 @@ const KEPT = 100, OPEN = 5;
 const FIELDS = {
   create: ['name', 'description', 'access', 'model', 'effort', 'from'], change: ['role', 'name', 'description', 'access', 'model', 'effort'],
   enable: ['role'], disable: ['role'], remove: ['role'], split_lead: [], join_leads: [],
+  [DISCUSSION]: ['count', 'members', 'models'],
 };
 // The two that split the lead into two positions or join them: they switch the Researcher's seat, and main matches the panes to it.
 const POSITION_ACTIONS = ['split_lead', 'join_leads'];
@@ -57,13 +59,11 @@ function seatWith(seat, { model, effort }, catalog) {
   if (model !== undefined && !validModel(model)) stop(`"${model}" is not a model id. ${modelsOf(catalog)}`);
   const id = model === undefined ? seat?.model : canonicalModelId(model);
   if (!id) stop(`This role has no model yet: name one. ${modelsOf(catalog)}`);
-  const row = catalog.find(item => item.model === id), { efforts, fileEfforts } = adapterOfModel(id).manifest.models;
-  const depths = [...new Set([...row?.efforts ?? [], ...efforts, ...fileEfforts])].filter(depth => !effortRuledOut(depth, row));
+  const row = catalog.find(item => item.model === id), depths = depthsOf(id, catalog);
   if (effort !== undefined && !depths.includes(effort)) stop(`${id} has no effort "${effort}". It has: ${depths.join(', ')}.`);
   const keepsFast = seat?.fast !== undefined && (seat.model === id || resolveSeatFast(seat.fast, row) === seat.fast);
   return { model: id, effort: effort ?? (depths.includes(seat?.effort) ? seat.effort : defaultEffortFor(id, catalog)), ...(keepsFast && { fast: seat.fast }) };
 }
-const modelsOf = catalog => `Models here: ${catalog.filter(row => row.available).map(row => row.model).join(', ') || 'none is ready'}.`;
 
 function newRole({ config, team, entry, catalog }, input, { wanted, taken = [] }) {
   const source = input.from === undefined ? null : memberOf(team, input.from, entry);
@@ -96,6 +96,7 @@ function positionPlan({ config, researchLead }, enabled) {
 // mayLeave(id) refuses while something keeps the role on the team.
 function planned(now, action, input, { mayLeave, ...made } = {}) {
   if (POSITION_ACTIONS.includes(action)) return positionPlan(now, action === 'split_lead');
+  if (action === DISCUSSION) return { seat: DISCUSSION, access: 'read', asks: false, role: changedDiscussion(now, input) };
   if (action === 'create') return newRole(now, input, made);
   const { config, team, entry, catalog } = now, { row, seat } = memberOf(team, input.role, entry), { id } = row;
   const role = { ...config.roles[id], enabled: row.enabled }, { access } = row.definition;
@@ -167,9 +168,12 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
     const active = config ?? context.template, holds = id => !!saved.digest && made.some(item => item.id === id && !item.edited);
     return { project, holds, digest: saved.digest ?? null, config: active, entry, catalog, defaults, ...resolveTeam(entry, active, defaults) };
   }
-  const withRole = ({ config }, id, role, order = config.order) => {
-    const { [id]: _old, ...others } = config.roles, { order: _order, ...rest } = config;
-    return { ...rest, ...(order && { order }), roles: { ...others, ...(role && { [id]: role }) } };
+  // `id` may be the setting of discussions, which a role's removal changes too (`discussion`).
+  const withRole = ({ config }, id, role, { order = config.order, discussion = settingOf(config, DISCUSSION) } = {}) => {
+    const { order: _order, ...rest } = config;
+    if (id === DISCUSSION) return { ...config, discussion: role };
+    const { [id]: _old, ...others } = config.roles;
+    return { ...rest, ...(order && { order }), discussion, roles: { ...others, ...(role && { [id]: role }) } };
   };
   const save = (now, config, options) => routing().setRouting('project', now.project.id, config, now.digest, options);
   // The runs that have not ended. A lead lists its run before the launch, so a start that has not reported in, or waits, is there too.
@@ -220,8 +224,8 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
   function finish(change) {
     const { state, mark } = change.saving;
     delete change.saving;
-    // The leads learn of a split or a join by their new instructions, not from here.
-    const news = change.role.seat !== RESEARCH_LEAD;
+    // The leads learn of a split or a join by their new instructions, not from here, and no note tells the setting of discussions.
+    const news = ![RESEARCH_LEAD, DISCUSSION].includes(change.role.seat);
     turn(change, state, state === 'undone' ? news && {} : mark && { team: [mark, teamMark(change.projectId)] });
   }
   // A change that has no state yet was never made.
@@ -263,8 +267,10 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
   // Saves a planned change and keeps what an undo needs: the role before and after, and the order of the cards.
   function apply(change, now, plan, mark) {
     const id = plan.seat, wanted = withRole(now, id, plan.role), config = check(now, wanted);
-    const role = plan.role ? roleIn(resolveTeam(now.entry, config, now.defaults), id) : { ...roleIn(now, id), enabled: false };
-    Object.assign(change, { role, before: now.config.roles[id] ?? null, after: config.roles[id] ?? null, order: [now.config.order ?? null, config.order ?? null] });
+    const role = id === DISCUSSION ? { seat: id, name: '', model: '', effort: '', access: plan.access, enabled: true }
+      : plan.role ? roleIn(resolveTeam(now.entry, config, now.defaults), id) : { ...roleIn(now, id), enabled: false };
+    Object.assign(change, { role, before: settingOf(now.config, id), after: settingOf(config, id), order: [now.config.order ?? null, config.order ?? null],
+      discussion: [now.config, config].map(item => settingOf(item, DISCUSSION)) });
     commit(change, now, wanted, 'done', mark);
   }
   // What would keep main from opening the Researcher's conversation, found before the choice is saved.
@@ -279,13 +285,18 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
     }
   }
   function restore(project, change) {
-    const now = teamNow(project), id = change.role.seat, [before, after] = change.order, role = now.config.roles[id] ?? null, holds = now.holds(change.id);
+    const now = teamNow(project), id = change.role.seat, role = settingOf(now.config, id), holds = now.holds(change.id);
     // No edit of the owner since: whoever has a removed role's seat id came with a later change of the lead.
     if (holds && role && change.action === 'remove') throw new Error(`请先撤销新建的角色“${role.name}”，它占着这个角色原来的位置。`);
-    if (!holds || !isDeepStrictEqual(role, change.after)) throw new Error('这个角色后来又改过，不能撤销这次改动了。');
+    if (!holds || !isDeepStrictEqual(role, change.after)) {
+      throw new Error(id === DISCUSSION ? '讨论设置后来又改过，不能撤销这次改动了。' : '这个角色后来又改过，不能撤销这次改动了。');
+    }
     if (change.action === 'join_leads') maySplit(project);
     if (['create', 'enable'].includes(change.action) && atWork(now, id)) throw new Error('这个角色正在干活，等它做完再撤销。');
-    commit(change, now, withRole(now, id, change.before, isDeepStrictEqual(now.config.order ?? null, after) ? before : now.config.order), 'undone');
+    // What the change moved beside the role goes back too, while it is as the change left it. A record of an earlier version has no `discussion`.
+    const back = (present, [before, after] = []) => isDeepStrictEqual(present, after) ? before : present;
+    commit(change, now, withRole(now, id, change.before, { order: back(now.config.order ?? null, change.order),
+      discussion: back(settingOf(now.config, DISCUSSION), change.discussion) }), 'undone');
   }
 
   async function show(change, undoable = change.state === 'done') {
@@ -423,7 +434,7 @@ function createTeamEdits({ dataDir, routing, rooms, calls, pendingChecks, decisi
     } finally { busy.delete(change); }
     if (plan.asks) putQuestions(session.terminalId, true);
     await trim();
-    return { state: change.state, changeId: change.id, role: change.role };
+    return { state: change.state, changeId: change.id, ...(action === DISCUSSION ? { discussion: change.after } : { role: change.role }) };
   }
 
   function allow(project, change) {

@@ -160,7 +160,9 @@ const conductorMode = (remote, table, ownerWords, manager) => (manager ? MANAGER
   // a part starts with the parts it uses, and one owner of a shared registry file keeps parallel roles from overwriting it.
   + "Start parts with written interfaces and separate files together, without depends_on, each faking the others in its tests; "
   // A lead that wrote the shared base itself started its builders some 50 seconds later (task 10, four of six runs).
-  + (ownerWords ? "a shared base is one role's part of that start, never yours first; split batches only when a brief needs earlier results. "
+  // Half the leads held the command parts back until the services existed, about 55 seconds a run (task 08, 24 runs).
+  + (ownerWords ? "a shared base is one role's part of that start, never yours first; commands and pages start with their services; "
+    + 'split batches only when a brief needs earlier results. '
     : 'split batches or write a base first only when a brief needs earlier results. ')
   + `Give each shared registry, index or router one owner (you or a role); put its export names and what else roles share ${ownerWords ? 'once in shared' : 'in their briefs'}. `
   + 'Explore before dispatching only if the split needs it. '
@@ -177,7 +179,7 @@ const conductorMode = (remote, table, ownerWords, manager) => (manager ? MANAGER
     + 'Agentrix wakes you as any role ends: handle what it lists, start remaining tasks on idle roles at once. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
     + "At each handback, check its exports, error types, behaviour and findings against " + (manager ? 'the letter' : "the owner's message") + ' and return '
-    + 'any mismatch; report only when every part was handed back. '
+    + 'any mismatch. '
     : 'Agentrix notifies you when a role ends or waits for input. ')
     + 'Follow GitHub Actions with watch_ci. ')
   + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing, "

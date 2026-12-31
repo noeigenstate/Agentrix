@@ -412,7 +412,7 @@ test('SSH Claude session with history resumes exact conversation on auto-reconne
   assert.equal(f.pushed.findLast(entry => entry.id === sent.messageId)?.deliveries?.[0]?.status, 'started');
 });
 
-test('owner starting a new conversation still fails old waiting mail with translated reason in English', async t => {
+test('owner starting a new conversation still fails old waiting mail, its reason saved as the source has it whatever the language', async t => {
   let serverUp = true;
   const f = createSshRoomHarness(t, {
     language: 'en',
@@ -427,7 +427,7 @@ test('owner starting a new conversation still fails old waiting mail with transl
   await f.router.settled();
   const sent = await f.roomHost.send(f.project.id, f.terminalId, { text: '旧对话的留言', targets: [{ seat: 'dev' }] });
   assert.equal(sent.deliveries[0].status, 'waiting');
-  assert.equal(sent.deliveries[0].reason, 'the remote computer cannot be reached');
+  assert.equal(en[sent.deliveries[0].reason], 'the remote computer cannot be reached');
 
   // Reconnect into the same conversation while dev stays offline? Actually start a brand new conversation explicitly.
   serverUp = true;
@@ -439,8 +439,7 @@ test('owner starting a new conversation still fails old waiting mail with transl
   assert.equal(f.pushed.findLast(entry => entry.id === sent.messageId).deliveries[0].status, 'waiting');
   const updated = await f.savedEntry(sent.messageId);
   assert.equal(updated?.deliveries?.[0]?.status, 'failed');
-  assert.equal(updated?.deliveries?.[0]?.reason, en['这里已经换成新的对话，消息没有发出。']);
-  assert.doesNotMatch(updated?.deliveries?.[0]?.reason, /[\u4e00-\u9fff]/);
+  assert.equal(updated?.deliveries?.[0]?.reason, '这里已经换成新的对话，消息没有发出。');
 
   // Live /new after an empty reconnect must retire the single original segment cleanly (one seam, not two).
   const gate = Promise.withResolvers();
@@ -463,7 +462,7 @@ test('owner starting a new conversation still fails old waiting mail with transl
   await assertCleanNewConversation(f2);
 });
 
-test('all owner-visible failure reasons in room-pending and room-send translate cleanly in English mode', async t => {
+test('room-pending and room-send save every failure reason as the source has it in English mode, and each has its English', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'room-i18n-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
@@ -489,14 +488,14 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
     ...overrides,
   });
 
-  // 1. room-send failure reasons translate to English.
+  // 1. room-send failure reasons.
   const sender = makeSender();
   const missingSeat = await sender.send('p', 't', { text: 'hi', targets: [{ seat: 'ghost' }] });
-  assert.equal(missingSeat.deliveries[0].reason, en['这个角色已停用或不在团队里了。请先在团队里启用它，再发一次。']);
+  assert.equal(missingSeat.deliveries[0].reason, '这个角色已停用或不在团队里了。请先在团队里启用它，再发一次。');
   const noImages = await sender.send('p', 't', { text: 'hi', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'noimg' }] });
-  assert.equal(noImages.deliveries[0].reason, en['这个角色收不了图片：当前使用的工具没有图片输入。']);
+  assert.equal(noImages.deliveries[0].reason, '这个角色收不了图片：当前使用的工具没有图片输入。');
   const launchFailed = await sender.send('p', 't', { text: 'hi', targets: [{ seat: 'noimg' }] });
-  assert.equal(launchFailed.deliveries[0].reason, en['角色启动失败。']);
+  assert.equal(launchFailed.deliveries[0].reason, '角色启动失败。');
 
   // 2. room-pending failure reasons: 24h expiry, interrupted inFlight, segment switch.
   const waitingExpiry = await sender.send('p', 't', { text: 'expire me', targets: [{ seat: 'dev' }] });
@@ -504,8 +503,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   await sender.refreshRoom('p', 't');
   const expired = changes.findLast(item => item.id === waitingExpiry.messageId).deliveries[0];
   assert.equal(expired.status, 'failed');
-  assert.equal(expired.reason, en['等了 24 小时仍未上线']);
-  assert.doesNotMatch(expired.reason, /[\u4e00-\u9fff]/);
+  assert.equal(expired.reason, '等了 24 小时仍未上线');
 
   const waitingSwitch = await sender.send('p', 't', { text: 'switch me', targets: [{ seat: 'dev' }] });
   room.segmentId = 'seg-2';
@@ -513,8 +511,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   await sender.refreshRoom('p', 't');
   const switched = changes.findLast(item => item.id === waitingSwitch.messageId).deliveries[0];
   assert.equal(switched.status, 'failed');
-  assert.equal(switched.reason, en['这里已经换成新的对话，消息没有发出。']);
-  assert.doesNotMatch(switched.reason, /[\u4e00-\u9fff]/);
+  assert.equal(switched.reason, '这里已经换成新的对话，消息没有发出。');
 
   const waitingInterrupted = await sender.send('p', 't', { text: 'interrupt me', targets: [{ seat: 'dev' }] });
   const file = path.join(directory, `${waitingInterrupted.messageId}.json`);
@@ -523,8 +520,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   await reopened.refreshRoom('p', 't');
   const interrupted = changes.findLast(item => item.id === waitingInterrupted.messageId).deliveries[0];
   assert.equal(interrupted.status, 'unknown');
-  assert.equal(interrupted.reason, en['上次投递中断，无法确认是否送达。']);
-  assert.doesNotMatch(interrupted.reason, /[\u4e00-\u9fff]/);
+  assert.equal(interrupted.reason, '上次投递中断，无法确认是否送达。');
 
   // 3. Every static Chinese failure phrase in room-pending, room-send, and room-launch has an English entry.
   for (const phrase of [

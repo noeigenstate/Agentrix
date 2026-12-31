@@ -159,17 +159,23 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
     console.warn('Role not stopped with its conversation:', run.id, reason);
   }
 
-  async function lookFrom(run, cwd) {
+  // The project's private folder outside Git, also when the project has just left the workspace.
+  function privateFolder(project) {
+    const directory = host.teamFolders?.folderOf({ project });
+    return directory ? { directory, apart: true } : null;
+  }
+
+  async function lookFrom(run, cwd, project) {
     const location = await host.loadTeamLocator().locateTeam(cwd, { details: true });
     if (!['found', 'outside_git'].includes(location?.status)) throw new Error(`The role's folder cannot be read (${location?.status}).`);
-    const store = host.loadDispatch().detachedRuns(cwd, false, location.team);
+    const store = host.loadDispatch().detachedRuns(cwd, false, location.team ?? privateFolder(project));
     return { cwd, team: location.team, store, receipt: await store.readNow(run.id) };
   }
   // A worktree or subfolder removed under its role no longer leads to the project's team, whose folder still holds the receipt.
   async function look(run, project) {
-    const own = await lookFrom(run, run.cwd).catch(error => ({ error }));
+    const own = await lookFrom(run, run.cwd, project).catch(error => ({ error }));
     if (own.receipt) return own;
-    const shared = await lookFrom(run, project?.path).catch(() => null);
+    const shared = await lookFrom(run, project?.path, project).catch(() => null);
     if (shared?.receipt) return shared;
     if (own.error) throw own.error;
     return own;
@@ -191,7 +197,7 @@ function createStops(host, { stopMs, remoteMs, endTree: end, ...system }) {
 
   // Outside Git the lookup gives no team: whether the run opened an inbox in the project's private folder (interventions.cjs asks through it).
   function hasInbox(run, project) {
-    const folder = host.teamFolders?.folderOf({ project });
+    const folder = privateFolder(project)?.directory;
     return !!folder && fs.existsSync(path.join(folder, 'inbox', `${run.id}.jsonl`));
   }
 

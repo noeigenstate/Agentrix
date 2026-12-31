@@ -219,7 +219,7 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.match(note, /^[^.]*\. Answer owner questions yourself\. /, name);
     assert.ok(note.length <= limit[name], `${name}: ${note.length} characters`);
     assert.match(note, /together, without depends_on, each faking the others in its tests; /, name);
-    assert.match(note, name === 'native' ? /a shared base is one role's part of that start, never yours first; split batches only when a brief needs earlier results\. /
+    assert.match(note, name === 'native' ? /a shared base is one role's part of that start, never yours first; commands and pages start with their services; split batches only when a brief needs earlier results\. /
       : /split batches or write a base first only when a brief needs earlier results\. /, name);
     assert.match(note, /Give each shared registry, index or router one owner \(you or a role\); put its export names and what else roles share (once in shared|in their briefs)\. /, name);
     assert.equal(/once in shared/.test(note), name === 'native', name);

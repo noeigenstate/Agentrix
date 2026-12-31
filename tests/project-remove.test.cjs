@@ -71,8 +71,9 @@ function place(t) {
   // A project's folder with a message in it and, given a process, a member at work.
   const fill = (folders, project, pid) => {
     const { teamFolder } = folders.open(project), id = randomUUID();
-    for (const name of ['inbox', 'board']) fs.mkdirSync(path.join(teamFolder, name), { recursive: true });
+    for (const name of ['inbox', 'board', 'detached']) fs.mkdirSync(path.join(teamFolder, name), { recursive: true });
     for (const end of ['.jsonl', '.taken']) fs.writeFileSync(path.join(teamFolder, 'inbox', id + end), 'words of the owner');
+    fs.writeFileSync(path.join(teamFolder, 'detached', id + '.json'), 'its receipt');
     if (pid) fs.writeFileSync(path.join(teamFolder, 'board', id + '.json'), JSON.stringify({ pid }));
     return teamFolder;
   };
@@ -99,6 +100,9 @@ test('a removal cut short is finished at a later start, never for a project in t
   const f = place(t), folders = f.make(), [gone, other] = f.projects.map((project, index) => f.fill(folders, project, index ? undefined : process.pid));
   const [project] = f.projects.splice(0, 1);
   await f.make({ ended: async () => { throw new Error('still running'); } }).remove(project);
+  folders.leave(project);
+  await folders.remove(project);
+  assert.ok(fs.existsSync(gone), 'a member no pane tells of is at work');
   await f.make({ loaded: () => false }).sweep();
   await folders.sweep();
   assert.deepEqual(f.list().sort(), [gone, other].map(dir => path.basename(dir)).sort(), 'its member is at work');

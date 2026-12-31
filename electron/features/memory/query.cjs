@@ -882,7 +882,8 @@ function runView(db, runId) {
   const result = ended ? runResult(db, runId) : null;
   return {
     runId, seat: run.seat, title: run.title, agent: run.agent, model: run.observed_model === 'unreported' ? run.requested_model : run.observed_model,
-    state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: run.end_detail } : null, ...(openStep && { openStep }), startedAt: run.started_at, endedAt: run.ended_at,
+    state, failure: state === 'failed' ? { reason: run.end_reason ?? 'unknown', detail: run.end_detail, ...(run.exit_code != null && { exitCode: run.exit_code }) } : null,
+    ...(openStep && { openStep }), startedAt: run.started_at, endedAt: run.ended_at,
     steps, progress: progressOf(steps, { live: !ended, failed: state === 'failed' || state === 'stopped', result }), report: run.answer_text, result,
     missing: steps.length ? null : missingSteps(db, run, kept), revision: head?.revision ?? 0, omitted: head?.omitted ?? 0,
   };

@@ -1,0 +1,16 @@
+/* Several researchers on one question (RoomLive.tsx, Discussion): the question on the edge a role's words start at, a line for each under it, their answers folded. */
+.room-discuss { align-items: start; font-size: calc(var(--fs-ui) * var(--reading-text, 1)); }
+.room-discuss > .room-wake-mark { height: calc(var(--lh-ui) * var(--reading-text, 1)); }
+.room-discuss-body { min-width: 0; margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
+.room-discuss-body > p { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--text-2);
+  line-height: calc(var(--lh-ui) * var(--reading-text, 1)); overflow-wrap: anywhere; }
+.room-discuss-body > ul { margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.room-discuss .room-run-line > b { flex: none; max-width: 40%; overflow: hidden; color: var(--text-1); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
+.room-discuss-model { flex: none; color: var(--text-3); }
+.room-discuss-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-discuss-caret { flex: none; color: var(--text-3); }
+.room-run-line[aria-expanded="true"] > .room-discuss-caret { transform: rotate(90deg); }
+.room-run-dot:is(.is-done, .is-stopped) { background: var(--text-3); }
+.room-run-dot.is-failed { background: var(--danger); }
+.room-discuss-answer { margin: var(--space-1) 0 var(--space-3); padding-left: var(--space-4); }
+.room-discuss-body > .room-discuss-left { color: var(--text-3); font-size: calc(var(--fs-meta) * var(--reading-text, 1)); }

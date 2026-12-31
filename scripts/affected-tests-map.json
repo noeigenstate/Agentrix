@@ -670,7 +670,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "167b23813e54c41a17edb38365441ee5d0fa7f48bc7c48f17a81f1a16c2384d0",
+      "digest": "5d8c575b24494239937d0840102cafc66836bd3b36357b60a764c7fa8efd6c28",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -684,7 +684,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "dc9bc7665c1e400b965d82e864fb1b1e94879eeba30a0243042684131daf4d99",
+      "digest": "d2db1dbf3c1bbd924fde13da967c0271fe8d6e300e8896b58eb82c3fa5cf13e6",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -700,7 +700,7 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "341542c5bd6e6db70b360330cae7d1e43231346a1187b32c85cd082a54a600fd"
+      "digest": "75e4175fac92c5586bbeaa667d8656b80651c6cf6e6c4486cf008bad4fc61ba3"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
@@ -733,7 +733,7 @@
     "electron/events.cjs": {
       "targets": [],
       "reason": "Socket address helper loads only Node path and os builtins.",
-      "digest": "d2ecb9a463fd55b521033953afa201fde17f4553194849a7c9948bd43d6ddb66"
+      "digest": "d5e1f0b62a8cbc07523dd775379e3681c03f6693cc9e3e5272c83dd831b02b15"
     },
     "electron/features/claude-sdk/runtime.cjs": {
       "digest": "d7cd71fb870ef0459ba1077a65b7cda87ba713bd14b3d11d70729fad8ec68bf7",
@@ -760,7 +760,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "1fd9b8ce4d699fcb41838d42aea29028cacb832262b575d243fcb5c99a160eaf",
+      "digest": "5c41b635af22585473b2bdc4bc0b248e63461e02dd1aad1a7d192ad2c0451a28",
       "targets": [
         "electron/features/codex-app-server/process-guard.cjs",
         "electron/features/agents/token-rate.cjs",
@@ -844,7 +844,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "00da3ef2caf0ca63b4d355dfacee103d48242573fd58ec02744aeafb9aea352c",
+      "digest": "35a1f111ca7e2dccc9e7f1103d1248a82421db1d69e551ae25c0a021041e3369",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",
@@ -856,7 +856,8 @@
         "electron/features/agents/dispatch-control.cjs",
         "electron/features/agents/lead-runs.cjs",
         "electron/features/team/edit-team.cjs",
-        "electron/features/team/letter-tools.cjs"
+        "electron/features/team/letter-tools.cjs",
+        "electron/features/team/discuss-tool.cjs"
       ],
       "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     },

@@ -168,8 +168,8 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. /);
     assert.doesNotMatch(note, /only in the owner's turn|write the task into each brief/);
     assert.match(note, /While roles run, write no large code: end the turn after the starts\. Agentrix wakes you/);
-    assert.match(note, /At each handback, check its exports, error types, behaviour and findings against the owner's message and return any mismatch; /);
-    assert.match(note, /report only when every part was handed back\. /);
+    assert.match(note, /At each handback, check its exports, error types, behaviour and findings against the owner's message and return any mismatch\. /);
+    assert.match(note, /Once every role has handed back with tests passing, run at most one command [^.]*, then report\. /);
     assert.match(note, /A brief is 2-3 lines: only the part, its interfaces and exact allowed files, separate test files, no test commands, and forbids reading peers' files\./);
     assert.match(note, /start_role alone gets a helper\./);
     assert.match(note, /Agentrix wakes you as any role ends: /);

@@ -114,6 +114,12 @@ function withWorkerClock(setup) {
         await ticking.promise;
       } finally { worker.unref(); }
     },
+    // Waits for the event itself: how long the worker's disk takes says nothing about the order of events.
+    async reached(event, count) {
+      worker.ref();
+      try { while (events.filter(value => value === event).length < count) await once(worker, 'message'); }
+      finally { worker.unref(); }
+    },
   };
 }
 
@@ -989,7 +995,7 @@ test('a failed database rebuild backs off before retrying and reports its outcom
     fs.writeFileSync(backups, 'Backups directory unavailable');
     fs.writeFileSync(dbPath, 'Not SQLite');
     assert.equal((await memory.openProjectMemory(project, 'write', { entries: [reply('after-retry')] })).spooled, true);
-    await waitFor(() => clock.events.includes('settled'), 'the first rebuild attempt fails', 2000);
+    await clock.reached('settled', 1);
     await clock.advance(1000);
     await clock.advance(1000);
     assert.equal(clock.events.filter(event => event === 'rebuild').length, 1);
@@ -998,12 +1004,49 @@ test('a failed database rebuild backs off before retrying and reports its outcom
     assert.ok(failed.includes(backups));
     fs.unlinkSync(backups);
     await clock.advance(58_000);
-    await waitFor(() => clock.events.filter(event => event === 'settled').length === 2, 'the second rebuild finishes after backoff', 4000);
+    assert.equal(clock.events.filter(event => event === 'rebuild').length, 2, 'the second rebuild starts with the tick that ends the backoff');
+    await clock.reached('settled', 2);
     await clock.advance(1000);
     assert.equal(backlog(dir).length, 0);
     assert.match(translate('en', warnings[2]), /database has been recovered/i);
     using db = openMemoryDb(dbPath, { readOnly: true });
     assert.equal(db.prepare("SELECT count(*) AS n FROM timeline WHERE id='after-retry'").get().n, 1);
+  }, clock);
+});
+
+test('a database rebuild is not forgotten when the retry cannot open the file for a moment', async () => {
+  const clock = withWorkerClock((load, publish, filename) => {
+    const backup = load(filename.replace(/ipc\.cjs$/, 'backup.cjs')), rebuild = backup.rebuildFromBackup;
+    const storage = load(filename.replace(/ipc\.cjs$/, 'db.cjs')), openDb = storage.openMemoryDb;
+    let rebuilds = 0, refused = false;
+    backup.rebuildFromBackup = (...args) => {
+      publish('rebuild');
+      return rebuild(...args).finally(() => { rebuilds++; publish('settled'); });
+    };
+    storage.openMemoryDb = (dbPath, options = {}) => {
+      if (rebuilds !== 1 || refused || options.readOnly) return openDb(dbPath, options);
+      refused = true;
+      publish('refused');
+      return { available: false, reason: 'memory_db_unavailable', error: Object.assign(new Error('Not now'), { code: 'EPERM' }), dbPath, close() {} };
+    };
+  });
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true }), backups = path.join(dir, 'backups');
+    fs.writeFileSync(backups, 'Backups directory unavailable');
+    fs.writeFileSync(dbPath, 'Not SQLite');
+    // A read leaves nothing in the queue, so only the retry itself remembers the damage.
+    assert.equal((await memory.openProjectMemory(project, 'run-view', { runId: 'any' })).available, false);
+    await clock.reached('settled', 1);
+    fs.unlinkSync(backups);
+    await clock.advance(1000);
+    await clock.advance(60_000);
+    assert.deepEqual(clock.events, ['rebuild', 'settled', 'refused'], 'the file cannot be opened when the backoff ends');
+    await clock.advance(1000);
+    await clock.advance(1000);
+    assert.equal(clock.events.filter(event => event === 'rebuild').length, 2, 'the next ticks open and rebuild it without a request');
+    await clock.reached('settled', 2);
+    await clock.advance(1000);
+    assert.match(translate('en', warnings.at(-1)), /database has been recovered/i);
   }, clock);
 });
 

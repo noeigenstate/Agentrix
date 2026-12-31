@@ -8,6 +8,7 @@
 // an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
 import { shownName } from '../../shared/app-name.ts';
+import { sourceSentence } from '../../shared/source-sentence.ts';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { effortWord, fastWord } from '../../shared/fast-mode.ts';
 import type { ClaudeFound, Result } from '../../shared/types';
@@ -174,18 +175,18 @@ const SEND_WORDS: Record<string, string> = {
   approval_policy_mismatch: 'Codex 没有采用要求的审批设置，这条消息没有发出。请重新开始对话后再发一次。',
 };
 const sendCause = (reason: string, name: string) => (Object.hasOwn(SEND_WORDS, reason) ? t(SEND_WORDS[reason], { name }) : knownCause(reason));
-// Why main did not take a message, as its draft keeps it (draft-handoff.ts ranks them): main's sentence, or its code while the page has words for that; '' for
-// none. Said by a rejected receipt, or by the error of a call that failed.
-export function keptReason(reason: string | null | undefined) {
-  const words = reason ? sendCause(reason, '') : null;
-  return words && reason && SEVERAL.test(reason) ? reason : words ?? '';
-}
+// Why main did not take a message, as its draft keeps it (draft-handoff.ts ranks them): main's sentence or its code as main gave it, while the page has words
+// for that; '' for none. Said by a rejected receipt, or by the error of a call that failed. It is put into words where it is shown, so it follows the language.
+// A cause of one word is kept as its sentence: the same word may be all a failed call said, which is shown as it came.
+export const keptReason = (reason: string | null | undefined) =>
+  (!reason || !sendCause(reason, '') ? '' : !SEVERAL.test(reason) && Object.hasOwn(CAUSE_WORDS, reason) ? CAUSE_WORDS[reason] : reason);
 export function refusalReason(result: Result<unknown>) {
   if (result.ok) return keptReason((result.value as Partial<Receipt> | null | undefined)?.reason);
-  return SEVERAL.test(result.error) || Object.hasOwn(SEND_WORDS, result.error) ? keptReason(result.error) : errorWords(result.error);
+  return SEVERAL.test(result.error) ? keptReason(result.error) : result.error;
 }
 // A kept reason in words, null for none; and what is said then (name: the tool; none for a member, whom the line names already).
-export const returnedWords = (kept: string, name: string) => (SEVERAL.test(kept) ? sendCause(kept, name) : kept || null);
+export const returnedWords = (kept: string, name: string) => (SEVERAL.test(kept) || Object.hasOwn(SEND_WORDS, kept) ? sendCause(kept, name)
+  : kept ? reasonWords(sourceSentence(kept)) ?? kept : null);
 export const unexplained = (name = '') => (name ? t('{name} 没有说明原因，请再发一次。', { name }) : t('没有说明原因，请再发一次。'));
 
 // Why main did not take a message, null when it did: the error of a call that failed, or the reason of one it answered with a rejected receipt.

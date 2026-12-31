@@ -16,7 +16,6 @@ async function createEventServer(onEvent, { dispatchControl } = {}) {
   const server = net.createServer(socket => {
     connections.add(socket);
     socket.setEncoding('utf8');
-    socket.setTimeout(1500, () => socket.destroy());
     let buffer = '', handled = false;
     socket.on('data', data => {
       if (handled) return;
@@ -28,13 +27,15 @@ async function createEventServer(onEvent, { dispatchControl } = {}) {
       try {
         const event = JSON.parse(buffer.slice(0, newline));
         if (event?.type === 'dispatch-control-connect' && dispatchControl) {
-          socket.removeAllListeners('data'); socket.setTimeout(0);
+          socket.removeAllListeners('data');
           dispatchControl.accept(socket, { ...event, type: 'register' });
           return;
         }
         const { value } = readEnvelope(event, { channel: 'local event pipe' });
         if (typeof value.projectId === 'string' && typeof value.sessionKey === 'string' && typeof value.type === 'string') onEvent(value);
       } catch { /* Invalid messages never affect a terminal. */ }
+      // A sender still silent may only be busy: hanging up on it loses its event, and it closes the pipe itself when it gives up or ends.
+      socket.setTimeout(1500, () => socket.destroy());
       socket.end();
     });
     socket.on('error', () => {});

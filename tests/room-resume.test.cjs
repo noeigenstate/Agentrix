@@ -59,6 +59,19 @@ test('without a conversation to go on with nothing is ended, and no earlier task
   assert.deepEqual([held.stopped, held.recorded], [[], []]);
 });
 
+test('a researcher on another CLI than its seat’s goes on as itself, also while the seat’s own CLI is signed out; its seat’s later message does not', async t => {
+  const route = { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, run = working({ agent: 'codex', route, readOnly: true }), f = room(t, [run]);
+  f.role.presence = { state: 'offline', reason: 'not_logged_in' };
+  await f.resume(run);
+  assert.deepEqual([f.stopped, f.launched[0].previous.route, f.launched[0].sameAccess], [[run.id], route, true]);
+  f.role.presence = undefined;
+  await f.api.send('p', 't', { text: 'Next', targets: [{ seat: 'dev' }] });
+  assert.equal(f.launched[1].sameAccess, undefined, 'started as the seat is set');
+  const stray = working({ agent: 'codex' }), g = room(t, [stray]);
+  await assert.rejects(g.resume(stray), /找不到可以继续/);
+  assert.deepEqual(g.stopped, []);
+});
+
 test('a carry-on message that cannot start fails at once and never waits for another task, also after a restart', async t => {
   const blocked = { launch: async () => ({ blockedBy: { seat: 'qa', name: '测试' } }) }, offline = { launch: async () => ({ offline: 'ssh' }) };
   for (const [overrides, words] of [[blocked, /测试正在改同样的文件/], [offline, /./], [null, /./]]) {

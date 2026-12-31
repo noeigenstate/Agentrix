@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, Plus, Warning } from '@phosphor-icons/react';
-import type { ProjectTerminal, SeatId, SeatsInfo, TeamRole } from '../../shared/types';
+import type { DiscussionSetting, ProjectTerminal, SeatId, SeatsInfo, TeamRole } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { paneOf, type Position } from '../../shared/position-panes.ts';
 import { POSITION_WORDS, positionStates } from '../../shared/position-state.ts';
@@ -8,6 +8,7 @@ import { openSeats } from '../../shared/routing-command.ts';
 import { Select, type SelectOption } from '../../shared/Select';
 import { showPosition } from '../terminal/active-terminal';
 import { openMemberWindow } from './member-window.ts';
+import { DISCUSSION, withDiscussion } from './discussion-setting.ts';
 import { cleanDraft, draftRoles, RESEARCHER, sameRoleConfig } from './routing-seats';
 import { roleColon, roleName } from './RoleEditor';
 import { routingError } from './RoutingReview';
@@ -21,6 +22,7 @@ import { callSources, getSplits, projectCalls } from './subagent-splits.ts';
 import { openTeamTab, TEAM_COLUMN, takeFocus, type ColumnPlace } from './team-column.ts';
 import { directoryMembers, memberRequest, teamRoles, type Member } from './team-directory.ts';
 import { offlineWork, SeatRow, WorkMark, type SeatWork } from './TeamColumnSeat';
+import { DiscussionRow } from './TeamDiscussion';
 import './team-column.css';
 
 // The right column of a project with two positions: its team, set in place. It edits the draft the team window edits (seats-draft.ts) by the window's own
@@ -73,6 +75,11 @@ function useColumnState({ place, info: given }: BodyProps, box: { current: HTMLE
       const { [id]: _gone, ...rest } = draft.config.roles, was = draft.saved.roles[id];
       focusNext.current = `[data-edit-seat="${id}"]`;
       draft.setConfig({ ...draft.config, roles: was ? { ...rest, [id]: was } : rest });
+    },
+    // leaves: the pressed button may go with the change, and the row's own takes the focus.
+    discuss: (next: DiscussionSetting | undefined, leaves = false) => {
+      if (leaves) focusNext.current = `[data-edit-seat="${DISCUSSION}"]`;
+      draft.setConfig(withDiscussion(draft.config, next));
     },
   };
 }
@@ -200,6 +207,7 @@ export function ColumnBody(props: BodyProps) {
             <b>{member.name}</b><WorkMark work={memberWork(member)} /></button>
           <span className="team-seat-gone">{t('临时')}</span></div></li>)}</ul>
       <AddRole state={state} projectId={projectId} />
+      <ul className="team-pane-discussion"><DiscussionRow state={state} /></ul>
     </div>
     <Notices state={state} projectId={projectId} />
     <SaveBar state={state} box={box} />

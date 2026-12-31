@@ -649,7 +649,9 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || stopping || active?.initialized || routing) return;
     const declaredModel = spec.model || null, effectiveModel = declaredModel || historyModel;
     if (!effectiveModel) return;
-    const observedHistory = historyModel && (!declaredModel || historyModel === declaredModel) ? historyModel : null;
+    // A seat may name a family (opus): the history holds the release that answered.
+    const own = !declaredModel || historyModel === declaredModel || historyModel?.startsWith(`claude-${declaredModel}-`);
+    const observedHistory = historyModel && own ? historyModel : null;
     if (observedHistory) {
       if (initialRoutingSent && observedModel === observedHistory) return;
       observedModel = observedHistory;
