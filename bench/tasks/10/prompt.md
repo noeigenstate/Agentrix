@@ -128,8 +128,8 @@
 **9. `src/services/returnService.js`（`createReturnService`）**
 - `createReturn({ orderId, lines, reason = '' })`：订单须存在且为 `shipped`（否则 `InvalidStateError`）；`lines` 为非空数组 `{ sku, lotCode, qty }[]`，（`sku`，`lotCode`）不能重复，`qty` 为正整数。每个（`sku`，`lotCode`）都必须出现在订单的 `pickedLots` 里，并且这张退货单加上该订单以前所有退货单里同一（`sku`，`lotCode`）的数量合计不能超过 `pickedLots` 里该（`sku`，`lotCode`）的数量合计（不满足都抛 `ValidationError`）。建 `open` 退货单（新 `RMA` 编号，`warehouseId` 取订单的仓库），各行 `disposition`、`targetBinCode`、`inspectedAt` 为 `null`，`note` 为 `''`。
 - `inspectReturnLine(returnId, { sku, lotCode, disposition, targetBinCode = null, note = '' })`：退货单须为 `open`（否则 `InvalidStateError`）；没有这一行抛 `NotFoundError`；这一行已经检验过抛 `ConflictError`；`disposition` 须为 `restock`、`quarantine`、`scrap` 之一（`ValidationError`）。按这个（SKU，批号）的 `expiresAt` 处理：
-  - `restock`：按日期已过期抛 `InvalidStateError`；目标须为本仓的 storage 库位，余量要够（`CapacityExceededError`）；放进目标位置的同批记录（已有则相加，没有则新建，状态 `active`，`receivedAt` 为现在），写一条 `RETURN_RESTOCK` 流水（`+qty`，`refType: 'return'`，`refId` 为退货单号）。
-  - `quarantine`：目标须为本仓的 quarantine 库位，余量要够；放进同批记录（状态 `quarantine`），写一条 `RETURN_QUARANTINE` 流水（`+qty`）。
+  - `restock`：按日期已过期抛 `InvalidStateError`；目标须为本仓的 storage 库位，余量要够（`CapacityExceededError`）；放进目标位置的同批记录（已有则相加，没有则新建，状态 `active`，`receivedAt` 为现在），写一条 `RETURN_RESTOCK` 流水（`+qty`，`refType: 'return'`，`refId` 为退货单号，`note` 为参数 `note`）。
+  - `quarantine`：目标须为本仓的 quarantine 库位，余量要够；放进同批记录（状态 `quarantine`），写一条 `RETURN_QUARANTINE` 流水（`+qty`，`note` 为参数 `note`）。
   - `scrap`：`targetBinCode` 必须为 `null` 或省略（否则 `ValidationError`）；不动库存，写一条 `RETURN_SCRAP` 流水（`binCode: null`，`qtyDelta: 0`，`note` 为参数 `note`，空时为 `` `scrapped ${qty}` ``）。
   - 记下该行的 `disposition`、`targetBinCode`、`inspectedAt`、`note`；所有行都检验完后自动改为 `closed` 并记 `closedAt`。返回退货单。
 - `getReturn(returnId)`、`listReturns({ orderId, warehouseId, status } = {})`（按（`createdAt`，`id`）升序）。
