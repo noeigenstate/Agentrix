@@ -673,7 +673,7 @@
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "dc0da3bc13060b4d572298960c69fcf6a6a3acf200f8c7cff6f8aab0941e7eac",
+      "digest": "e47a6bc67d99f741264dd98b5354ac9f8f4ad97307580b0cbd6ec83ec262e8c9",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],

@@ -5,9 +5,9 @@ import type { Painter } from './diagram-stage-gl.ts';
 
 // One ```3d block on the page: the canvas its layers are copied onto, how it is turned (dragging, the arrow keys; a double click or
 // Home puts it back) and when it has something to draw. diagram-stage.ts asks for its frames among all diagrams', so one frame loop and one
-// budget serve them. FLOWS: how long the lights run after the layers came into view or were touched (ms), going out over the last FADE;
-// then it stands still and draws nothing. LARGEST: a canvas's longest side in device pixels.
-const FLOWS = 8000, FADE = 600, LARGEST = 4096, BY_KEY = .14, BY_PIXEL = .006, EASE = 70;
+// budget serve them, and tells how its lights run: they go out as they slow down, and at rest it draws nothing. LARGEST: a canvas's
+// longest side in device pixels.
+const LARGEST = 4096, BY_KEY = .14, BY_PIXEL = .006, EASE = 70;
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 const within = (value: number, least: number, most: number) => Math.max(least, Math.min(most, value));
 
@@ -34,14 +34,14 @@ export type LayersView = ReturnType<typeof createLayersView>;
 export function createLayersView(layered: Layered, hint: string, changed: () => void, resized: (view: LayersView) => void) {
   const canvas = document.createElement('canvas'), paint = canvas.getContext('2d')!;
   canvas.className = 'reading-diagram-layers'; canvas.setAttribute('aria-hidden', 'true');
-  let picture: HTMLElement | undefined, heard: AbortController | undefined, width = 0, height = 0, stale = true, lit = false, flows = 0;
+  let picture: HTMLElement | undefined, heard: AbortController | undefined, width = 0, height = 0, stale = true;
   let pose: Pose = REST, aim: Pose = REST, placed: Placed | undefined, scene: LayersScene | undefined, made = '';
   const observer = new ResizeObserver(([{ contentRect }]) => {
     if (!contentRect.width || !contentRect.height || (contentRect.width === width && contentRect.height === height)) return;
     ({ width, height } = contentRect); placed = undefined; stale = true; resized(view);
   });
   const reach = (pose: Pose) => placed ? turnedTo(placed, pose, width, height) : pose;
-  const turn = (yaw: number, pitch: number) => { aim = reach({ yaw: within(yaw, -1, 1), pitch: within(pitch, .1, 1.2) }); view.wake(); };
+  const turn = (yaw: number, pitch: number) => { aim = reach({ yaw: within(yaw, -1, 1), pitch: within(pitch, .1, 1.2) }); changed(); };
   const reset = () => turn(REST.yaw, REST.pitch);
 
   function listen(box: HTMLElement) {
@@ -56,7 +56,7 @@ export function createLayersView(layered: Layered, hint: string, changed: () => 
     on('lostpointercapture', () => { held = null; });
     // A press takes neither the focus from the message being typed nor selects the words around.
     on('mousedown', event => event.preventDefault());
-    on('dblclick', reset); on('pointerenter', () => view.wake()); on('focus', () => view.wake());
+    on('dblclick', reset);
     on('keydown', event => {
       const way = KEYS[event.key];
       if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !way && event.key !== 'Home') return;
@@ -67,7 +67,7 @@ export function createLayersView(layered: Layered, hint: string, changed: () => 
   // The picture shows its flat drawing again, and nothing of the layers is held.
   function free() {
     heard?.abort(); observer.disconnect(); scene?.dispose(); canvas.remove();
-    canvas.width = canvas.height = width = height = 0; scene = placed = undefined; made = ''; stale = true; lit = false;
+    canvas.width = canvas.height = width = height = 0; scene = placed = undefined; made = ''; stale = true;
     picture?.classList.remove('is-layered');
     for (const name of ['role', 'tabindex', 'aria-label', 'title']) picture?.removeAttribute(name);
     picture = undefined;
@@ -80,8 +80,8 @@ export function createLayersView(layered: Layered, hint: string, changed: () => 
     for (const [name, value] of Object.entries({ role: 'img', tabindex: '0', 'aria-label': describeLayers(layered), title: hint })) next.setAttribute(name, value);
     listen(next); observer.observe(next);
   }
-  // time: since the layers began to appear; still: a single frame with everything in place and no light.
-  function draw(painter: Painter, now: number, step: number, time: number, still: boolean) {
+  // time: since the layers began to appear; clock and speed: of its lights; still: a single frame, turned as far as it was to turn.
+  function draw(painter: Painter, step: number, time: number, { clock, speed }: { clock: number; speed: number }, still: boolean) {
     // Another size: turned no further than it can be read at now.
     if (!placed) { placed = arrange(layered, width, height); aim = reach(aim); }
     const ease = still ? 1 : 1 - Math.exp(-step / EASE), yaw = pose.yaw + (aim.yaw - pose.yaw) * ease, pitch = pose.pitch + (aim.pitch - pose.pitch) * ease;
@@ -94,19 +94,20 @@ export function createLayersView(layered: Layered, hint: string, changed: () => 
       scene?.dispose(); made = key;
       scene = painter.buildLayers(placed, layered, lookOf(picture!.shadowRoot!.querySelector('.drawing > svg')!), density);
     }
-    const { scale, middle } = fitted(placed, pose, width, height), glow = still ? 0 : within((flows - now) / FADE, 0, 1);
-    painter.paintLayers(scene!, paint, { view: viewMatrix(pose, scale, middle, width, height), size: [width, height], scale, ratio, time, clock: now / 1000 % 3600, glow });
-    lit = glow > 0; stale = false;
+    const { scale, middle } = fitted(placed, pose, width, height);
+    painter.paintLayers(scene!, paint, { view: viewMatrix(pose, scale, middle, width, height), size: [width, height], scale, ratio, time, clock: clock / 1000 % 3600, glow: speed });
+    stale = false;
   }
   const view = {
     attach, free, draw,
-    wake() { flows = performance.now() + FLOWS + layered.layers.length * 200; changed(); },
     outdate() { stale = true; },
     built: () => !!scene,
     shown: () => !!picture,
     // A frame is owed whatever else stands still: nothing, or another size, is on the canvas.
-    owes: () => stale && width > 0,
-    moves: (now: number) => width > 0 && (lit || now < flows || pose !== aim),
+    owes: () => stale,
+    // It has a place on the page to be drawn in.
+    sized: () => width > 0,
+    turns: () => pose !== aim,
   };
   return view;
 }

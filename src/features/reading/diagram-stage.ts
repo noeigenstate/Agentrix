@@ -14,14 +14,20 @@ import type { Painter } from './diagram-stage-gl.ts';
 // diagram's layer there and copies it onto that diagram's plain 2D canvas. A diagram moves only while it is on screen, the
 // window is in front and shown, motion is on, the GPU renderer is chosen, WebGL works and frames stay in budget; otherwise
 // the drawing is the still picture it was before.
+// Even then it moves only for RUN ms after it came into view, and while the pointer or the keyboard's focus is on it; then its flow
+// slows to a stop and no frame is asked for. A layer at rest stays as it was last drawn, whatever stops the others, and is drawn once
+// more only for another scale of the screen; where that cannot be, the drawing alone is shown.
 // A ```3d block (diagram-layers-view.ts) shares all of this. It moves on the same terms but stands still, as it was last drawn, while the
 // window is behind; where nothing may move at all, or WebGL is not there, it is its flat drawing.
 export type Shape = { x: number; y: number; hw: number; hh: number; kind: number; radius: number; at: number };
 // A line's points every step px from its start, and the colour (0-1 rgb) of the box it leaves, which its lights take.
 export type Route = { points: Float32Array; mask: Float32Array; length: number; step: number; at: number; ink: number[] };
 export type Layout = { width: number; height: number; shapes: Shape[]; routes: Route[]; settled: number };
+// left: how long the flow still runs (ms); speed: 0 at rest to 1; clock: how far it has run (ms at full speed); pointed, focused: what is on the diagram.
+type Flow = { left: number; speed: number; clock: number; pointed: boolean; focused: boolean };
+// ratio: the screen's scale its layer was last drawn for, 0 when it has to be drawn anew.
 type Entry = {
-  picture: HTMLElement; svg: SVGSVGElement; key: string; source: string; visible: boolean; lift: string;
+  picture: HTMLElement; svg: SVGSVGElement; key: string; source: string; visible: boolean; lift: string; flow: Flow; ratio: number;
   canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; aim: number[]; tilt: number[]; view?: LayersView;
 };
 // A drawing being read, a little each turn: svg is its picture now in place, which a growing reply replaces in between.
@@ -39,6 +45,9 @@ export const SAMPLE = 2, ENTER = 420, MARGIN = 12;
 // the shaders) does not alone put the average over it.
 const KEPT = 60, STEP = 120, SPREAD = 900, LIFT = 2, SHADE = 1.5, DROP = 3, BUDGET = 4, STALL = 40, LARGEST = 4096, SAMPLES = 1000, COARSEST = 12;
 const SLICE = 4, POINTS = 8;
+// RUN: how long a diagram moves once it came into view (ms), LINGER after the pointer or the focus left it; SLOW: how long its flow
+// takes to stop, or to run again. LONGEST: the most one frame moves it on, so none after a pause makes it jump.
+const RUN = 6000, LINGER = 1500, SLOW = 1000, LONGEST = 100;
 // A piece is known by the group it stands in: the diagram's text can give a box or a line any class.
 const NODE = ':scope > .nodes > .node', EDGE = ':scope > .edgePaths > g', LABEL = ':scope > .edgeLabels > g', REDUCED = '(prefers-reduced-motion: reduce)';
 
@@ -52,7 +61,29 @@ let loading: Promise<void> | undefined, broken = false, focused = false, raf = 0
 // The system's "reduce motion" stops diagrams whatever the app's animation setting, as does that setting's "off".
 const barred = () => broken || document.documentElement.dataset.renderer === 'dom'
   || document.documentElement.dataset.motion === 'off' || matchMedia(REDUCED).matches;
-const stopped = () => barred() || !focused || !isSeen();
+const drawable = () => !barred() && isSeen(), stopped = () => !focused || !drawable();
+
+const touched = ({ flow }: Entry) => flow.pointed || flow.focused;
+// Nothing of it is under way: its flow has stopped and it lies flat.
+const calm = ({ flow, tilt }: Entry) => !flow.left && !flow.speed && !tilt[0] && !tilt[1];
+const moves = (entry: Entry) => touched(entry) || !calm(entry) || !!entry.view?.turns();
+// Whether a diagram has a frame to draw while the window can draw at all: behind another window only one it owes, so it never stands
+// empty or blurred.
+function due(entry: Entry) {
+  const { view, canvas } = entry;
+  if (!entry.visible || !(view ? view.sized() : canvas && !canvas.hidden && layouts.get(entry.key))) return false;
+  return (view ? view.owes() : entry.ratio !== devicePixelRatio) || focused && moves(entry);
+}
+// A layer at rest needs nothing to stay as it is, except a drawing at another scale.
+const keeps = (entry: Entry) => entry.visible && !!entry.canvas && !entry.canvas.hidden && calm(entry) && (entry.ratio === devicePixelRatio || !barred());
+
+// Moves a diagram's flow on by one frame: at full speed while it has time left, then slower and slower.
+function run(entry: Entry, step: number) {
+  const { flow } = entry, way = touched(entry) || flow.left > 0 ? step : -step;
+  flow.left = touched(entry) ? Math.max(flow.left, LINGER) : Math.max(0, flow.left - step);
+  flow.speed = Math.max(0, Math.min(1, flow.speed + way / SLOW));
+  flow.clock += step * flow.speed;
+}
 
 function keep<T>(map: Map<string, T>, key: string, value: T) {
   map.set(key, value);
@@ -221,7 +252,7 @@ function prepare() {
 function rest(entry: Entry) {
   if (entry.canvas) entry.canvas.hidden = true;
   entry.svg.style.translate = entry.lift = '';
-  entry.tilt = [0, 0];
+  entry.tilt = [0, 0]; entry.ratio = 0;
   if (!entry.picture.classList.contains('is-entering')) return;
   entrances.set(entry.source, -Infinity); settle(entry.picture);
 }
@@ -250,44 +281,48 @@ function load() {
     .then(made => { painter = made; update(); }, () => { broken = true; update(); });
 }
 
-// Whether a block in layers has a frame to draw now: behind another window only one it owes, so it never stands empty.
-const due = ({ view, visible }: Entry, now: number) => !!view && visible && isSeen() && (view.owes() || focused && view.moves(now));
 // In layers, or flat; one or the other within the layout that puts it in, so its height never changes after.
 function showLayers({ view, picture }: Entry) {
   if (barred() || !context()) view!.free(); else view!.attach(picture);
 }
-// Draws the blocks in layers that have a frame to draw, building one new scene at most, and tells how many there are.
-function drawLayers(now: number, step: number, still: boolean) {
-  const owed = [...entries.values()].filter(entry => due(entry, now)), fresh = owed.find(({ view }) => !view!.built());
-  for (const entry of painter ? owed : []) {
-    if (!entry.view!.built() && entry !== fresh) continue;
-    if (still || !entrances.has(entry.source)) keep(entrances, entry.source, still ? -Infinity : now);
-    entry.view!.draw(painter!, now, step, Math.min(now - entrances.get(entry.source)!, 1e6), still);
+// Draws the diagrams that have a frame to draw, building one new scene in layers at most, and tells whether there were any.
+function drawDue(now: number, step: number, still: boolean) {
+  const owed = [...entries.values()].filter(due), fresh = owed.find(({ view }) => view && !view.built());
+  for (const entry of owed) {
+    const { view, source, picture, flow } = entry, layout = layouts.get(entry.key);
+    if (layout && picture.classList.contains('is-entering') && now - (entrances.get(source) ?? -Infinity) >= layout.settled) settle(picture);
+    if (!painter || view && !view.built() && entry !== fresh) continue;
+    if (!still) run(entry, step);
+    if (!view) { draw(entry, layout!, now, step); continue; }
+    if (still || !entrances.has(source)) keep(entrances, source, still ? -Infinity : now);
+    view.draw(painter, step, Math.min(now - entrances.get(source)!, 1e6), flow, still);
   }
-  return owed.length;
+  return owed.length > 0;
 }
 function redraw(view: LayersView) {
-  const entry = [...entries.values()].find(entry => entry.view === view);
-  if (entry?.visible && painter && view.built() && isSeen()) view.draw(painter, performance.now(), 0, Math.min(performance.now() - (entrances.get(entry.source) ?? -Infinity), 1e6), !focused);
-  else update();
+  const entry = [...entries.values()].find(entry => entry.view === view), now = performance.now();
+  if (entry?.visible && painter && view.built() && isSeen()) view.draw(painter, 0, Math.min(now - (entrances.get(entry.source) ?? -Infinity), 1e6), entry.flow, !focused);
+  update();
 }
 
 function update() {
   const live = !stopped() && context();
-  let moving = false;
   for (const entry of [...entries.values()]) {
     if (!entry.picture.isConnected) forget(entry);
-    else if (entry.view) { showLayers(entry); moving ||= due(entry, performance.now()); }
-    else if (live && entry.visible && entry.canvas && stage(entry)) moving = true;
-    else rest(entry);
+    else if (entry.view) showLayers(entry);
+    else if (!keeps(entry) && !(live && entry.visible && entry.canvas && stage(entry))) rest(entry);
   }
-  if (live && [...entries.values()].some(waits)) turn ||= window.setTimeout(prepare);
-  if (moving) { load(); if (live || painter) raf ||= requestAnimationFrame(frame); }
+  const all = [...entries.values()];
+  if (live && all.some(waits)) turn ||= window.setTimeout(prepare);
+  if (drawable() && all.some(due)) { load(); if (live || painter) raf ||= requestAnimationFrame(frame); }
 }
 
 function draw(entry: Entry, layout: Layout, now: number, step: number) {
   const ease = 1 - Math.exp(-step / 120), ratio = devicePixelRatio, canvas = entry.canvas!;
-  entry.tilt = entry.tilt.map((tilt, axis) => tilt + (entry.aim[axis] - tilt) * ease);
+  entry.tilt = entry.tilt.map((tilt, axis) => {
+    const next = tilt + (entry.aim[axis] - tilt) * ease;
+    return Math.abs(entry.aim[axis] - next) < .002 ? entry.aim[axis] : next;
+  });
   // The drawing rises over its shadows by whole device pixels, so its words stay sharp.
   const [x, y] = entry.tilt.map(tilt => Math.round(-tilt * LIFT * ratio) / ratio), lift = x || y ? `${x}px ${y}px` : '';
   if (lift !== entry.lift) entry.svg.style.translate = entry.lift = lift;
@@ -295,41 +330,55 @@ function draw(entry: Entry, layout: Layout, now: number, step: number) {
   const width = Math.round(wide * scale), height = Math.round(tall * scale);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   painter!.paint(entry.key, layout, entry.paint!, {
-    time: Math.min(now - (entrances.get(entry.source) ?? -Infinity), 1e6), clock: now, ratio: scale, lift: [x, y],
+    time: Math.min(now - (entrances.get(entry.source) ?? -Infinity), 1e6), clock: entry.flow.clock, ratio: scale, lift: [x, y],
     shade: [entry.tilt[0] * SHADE, DROP + entry.tilt[1] * SHADE],
   });
+  entry.ratio = ratio;
 }
 
 function frame(now: number) {
   raf = 0;
-  if (stopped()) { if (!barred()) drawLayers(now, 0, true); return update(); }
-  const started = performance.now(), step = now - (last || now);
-  let moving = 0;
-  for (const entry of [...entries.values()]) {
-    if (!entry.picture.isConnected) { forget(entry); continue; }
-    if (entry.view) continue;
-    const layout = layouts.get(entry.key);
-    if (!entry.visible || !entry.canvas || entry.canvas.hidden || !layout) continue;
-    moving++;
-    if (entry.picture.classList.contains('is-entering') && now - (entrances.get(entry.source) ?? -Infinity) >= layout.settled) settle(entry.picture);
-    if (painter) draw(entry, layout, now, step);
-  }
-  moving += drawLayers(now, step, false);
+  if (stopped()) { last = 0; if (drawable()) drawDue(now, 0, true); return update(); }
+  const started = performance.now(), step = Math.min(now - (last || now), LONGEST);
+  for (const entry of [...entries.values()]) if (!entry.picture.isConnected) forget(entry);
+  const drew = drawDue(now, step, false);
   // Frames that keep costing more than the budget would slow the conversation's scrolling: the diagrams go still.
   const cost = Math.min(performance.now() - started, STALL);
-  if (painter && moving) spent = frames++ ? spent * .95 + cost * .05 : cost;
+  if (painter && drew) spent = frames++ ? spent * .95 + cost * .05 : cost;
   if (frames > 60 && spent > BUDGET) { broken = true; return update(); }
-  last = moving ? now : 0;
-  if (moving) raf = requestAnimationFrame(frame);
+  // The last frame of the last diagram under way asks for no other.
+  const more = [...entries.values()].some(due);
+  last = more ? now : 0;
+  if (more) raf ||= requestAnimationFrame(frame);
+}
+
+// What the pointer or the focus is on now, null for nothing: only a diagram it came to or left has something new to draw.
+function touch(kind: 'pointed' | 'focused', on: Element | null) {
+  let changed = false;
+  for (const { picture, flow } of entries.values()) {
+    if (flow[kind] === (picture === on)) continue;
+    flow[kind] = !flow[kind]; changed = true;
+  }
+  if (changed) update();
 }
 
 function aimAt(event: PointerEvent) {
-  const over = (event.target as Element).closest?.('.reading-diagram');
+  const over = (event.target as Element).closest?.('.reading-diagram') ?? null;
   for (const entry of entries.values()) {
     const box = entry.picture === over && entry.canvas && !entry.canvas.hidden ? entry.canvas.getBoundingClientRect() : null;
     const unit = (at: number, from: number, size: number) => Math.max(-1, Math.min(1, (at - from) / size * 2 - 1));
     entry.aim = box ? [unit(event.clientX, box.left, box.width), unit(event.clientY, box.top, box.height)] : [0, 0];
   }
+  touch('pointed', over);
+}
+// A press focuses a drawing that scrolls too: only the keyboard's focus, the one that shows, counts.
+const focusOn = (target: EventTarget | null) => touch('focused', (target as Element | null)?.closest?.('.reading-diagram:focus-visible') ?? null);
+
+// Another scale of the screen, which need not change the window's size: what stands still is drawn once more.
+function rescale() { for (const { view } of entries.values()) view?.outdate(); update(); }
+function watchScale() {
+  const scale = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+  scale.onchange = () => { scale.onchange = null; watchScale(); rescale(); };
 }
 
 function watch() {
@@ -338,7 +387,7 @@ function watch() {
     for (const { target, isIntersecting } of seen) {
       const entry = entries.get(target as HTMLElement);
       if (!entry) continue;
-      if (isIntersecting && !entry.visible) entry.view?.wake();
+      if (isIntersecting && !entry.visible) entry.flow.left = RUN;
       entry.visible = isIntersecting;
     }
     update();
@@ -347,12 +396,13 @@ function watch() {
   addEventListener('focus', () => { focused = true; update(); });
   addEventListener('blur', () => { focused = false; update(); });
   document.addEventListener('visibilitychange', update);
-  // Another scale of the screen: what stands still is drawn once more.
-  addEventListener('resize', () => { for (const { view } of entries.values()) view?.outdate(); update(); });
+  addEventListener('resize', rescale); watchScale();
   observeMotion(update);
   new MutationObserver(update).observe(document.documentElement, { attributes: true, attributeFilter: ['data-renderer'] });
-  addEventListener('pointermove', aimAt, { passive: true });
-  document.documentElement.addEventListener('pointerleave', () => entries.forEach(entry => { entry.aim = [0, 0]; }));
+  // The page can scroll a diagram away from under a resting pointer, which then only comes over something else.
+  for (const kind of ['pointermove', 'pointerover'] as const) addEventListener(kind, aimAt, { passive: true });
+  document.documentElement.addEventListener('pointerleave', () => { entries.forEach(entry => { entry.aim = [0, 0]; }); touch('pointed', null); });
+  addEventListener('focusin', ({ target }) => focusOn(target)); addEventListener('focusout', ({ relatedTarget }) => focusOn(relatedTarget));
 }
 
 // Called with each picture markdown-diagram.ts puts in place. still: the block was written "mermaid static". Only a
@@ -363,17 +413,18 @@ export function stageDiagram(picture: HTMLElement, key: string, source: string, 
   if (shown) forget(shown);
   if (still || !svg || !/^flowchart/.test(svg.getAttribute('aria-roledescription') ?? '')) return;
   watch();
-  const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
+  const flow = { left: 0, speed: 0, clock: 0, pointed: false, ...prior?.flow, focused: document.activeElement === picture };
+  const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', flow, ratio: 0, aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
   if (layers) entry.view = prior?.view ?? createLayersView(layers.layered, layers.hint, update, redraw);
   entries.set(picture, entry); observer!.observe(picture);
   if (entry.view) { showLayers(entry); if (prior) prior.view = undefined; }
   // The reply's other diagrams still to come find their own last pictures; the frame and update() sweep the rest.
   if (prior) forget(prior);
-  // A reply that grows is laid out anew: the new picture of a moving diagram takes its last frame at once, never blinking still.
-  if (!prior?.canvas || prior.canvas.hidden || stopped() || !stage(entry)) return;
+  // A reply that grows is laid out anew: the new picture of a diagram with its layer takes its last frame at once, never blinking still.
+  if (!prior?.canvas || prior.canvas.hidden || !stage(entry)) return;
   Object.assign(entry.canvas!, { width: prior.canvas.width, height: prior.canvas.height });
   entry.paint!.drawImage(prior.canvas, 0, 0);
-  entry.svg.style.translate = entry.lift = prior.lift;
+  entry.svg.style.translate = entry.lift = prior.lift; entry.ratio = prior.ratio;
 }
 
 // A block whose picture waits for its turn to go in has its height already.
@@ -385,5 +436,5 @@ export function sweepStage() { for (const entry of [...entries.values()]) if (!e
 export const diagramStageState = () => ({
   contexts: gl ? 1 : 0, layouts: measured, scenes: painter?.built() ?? 0, running: raf !== 0, frameMs: spent, held: painter?.held(),
   layered: [...entries.values()].filter(({ view }) => view?.shown()).length,
-  moving: [...entries.values()].filter(entry => entry.canvas && !entry.canvas.hidden).length,
+  moving: [...entries.values()].filter(entry => entry.canvas && !entry.canvas.hidden && moves(entry)).length,
 });

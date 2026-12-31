@@ -154,7 +154,11 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
       return window.harness.inside('.reading-diagram-stage:not([hidden])').length;
     }), text);
     assert.deepEqual(kept, [3, 3, 3]);
+    // Pointed at it runs however long the page took; left, all come to rest with their layers in place.
+    await page.mouse.move(100, 60);
     await page.waitForFunction(() => window.harness.state().running);
+    await page.mouse.move(1000, 10);
+    await page.waitForFunction(() => !window.harness.state().running && window.harness.inside('.reading-diagram-stage:not([hidden])').length === 3);
     const after = await page.evaluate(() => [window.harness.state(), window.__contexts.length, document.querySelector('.reading-code pre').textContent]);
     assert.deepEqual([after[0].layouts, after[0].scenes, after[1]], [3, 3, 1]);
     assert.equal(after[2], 'flowchart LR\n  A[一开始] --> B{检查}\n  B -->|通过| C[完成]\n  B -->|失败| A\n');
@@ -343,6 +347,8 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
     const { page, errors } = await open();
     await page.evaluate(text => window.harness.show(text), flow('慢'));
     await moving(page);
+    // Pointed at, it never comes to rest before its frames are counted.
+    await page.mouse.move(100, 60);
     await page.evaluate(() => { window.__frameCost = 5; });
     await still(page);
     await page.evaluate(text => window.harness.show(text), flow('再'));
