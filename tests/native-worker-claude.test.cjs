@@ -299,7 +299,7 @@ test('M8: a correction rejected by an already-ended runtime resumes the same ses
 test('B2: broker loss during finalization cannot turn its failed outcome into success', { timeout: 15000 }, async t => {
   const f = await fixture(t, { disconnectAtFinish: true }); await until(() => f.stdout().includes('[dispatch] started'));
   fs.writeFileSync(path.join(f.repo, 'outside.txt'), 'outside edit'); f.sdk.finish('Completed before disconnect');
-  assert.equal(await f.result, 1); assert.match(f.stdout(), /reason error .*OUT OF SCOPE: outside\.txt/);
+  assert.equal(await f.result, 1); assert.match(f.stdout(), /reason restart-interrupted .*OUT OF SCOPE: outside\.txt/);
   assert.equal(fs.readFileSync(path.join(f.repo, 'outside.txt'), 'utf8'), 'original');
 });
 
