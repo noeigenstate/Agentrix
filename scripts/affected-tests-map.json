@@ -907,7 +907,7 @@
         "electron/features/codex-app-server/history-list.cjs"
       ],
       "reason": "Loads desktop history paging, the record of this process's own turns, the refused commands and the end of an app-server's own programs only for non-dispatch sessions, keeping them out of the SSH dispatch runtime.",
-      "digest": "07d87e223bfbcfec7f43a51039d2a308aacdea61f7b13f1bf286433a765f4968"
+      "digest": "69dc22557b31106a8ba5403c30d2f420bb2595bdcf1b5b3a7ca26c7e7e0baeef"
     },
     "electron/features/agy-acp/index.cjs": {
       "digest": "71e2b128f6bcc066da2e443b2ac6728c694f290f1ed5d531c2ca6259f6483661",

@@ -12,6 +12,7 @@ const { captureRoomSnapshot, modelOf, rememberRoomInput, SNAPSHOT_ENTRIES } = re
 const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, supportsNative } = require('../cli-adapters/registry.cjs');
 const { locate, writtenIds, savedIds } = require('./arrivals.cjs');
 const { retainLimits } = require('../agents/agent-usage.cjs');
+const { programWhy, whyText } = require('../../shared/program-refused.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
 const { isLetterText, isNoticeText, rememberOwnerInput, trackLeadTurn, writeLeadPosition, writeLeadTurn } = require('../agents/lead-runs.cjs');
@@ -73,7 +74,15 @@ function folderGone({ kind, owner, cwd }, ...said) {
   if (kind === 'ssh' || owner === 'dispatch' || !cwd || !said.some(text => /\bENOENT\b/.test(text))) return false;
   try { return !statSync(cwd, { throwIfNoEntry: false })?.isDirectory(); } catch (error) { return error.code === 'ENOTDIR'; }
 }
-const startWords = (nativePolicy, error, spec) => error?.message === FOLDER_GONE ? FOLDER_GONE : nativePolicy?.startupMessage?.(error, spec);
+// A program file on this computer that the system refused to run, which a CLI's own words tell as a failed connection. A Codex failure of a
+// later stage has lost what it was about, so its code proves nothing of the program.
+function programRefused(error, spec) {
+  if (!spec || spec.kind === 'ssh' || !['spawn', 'initialize'].includes(error?.stage ?? 'spawn')) return null;
+  const why = programWhy(adapterOf(spec.agent)?.manifest.label, error);
+  return why && whyText(why);
+}
+const startWords = (nativePolicy, error, spec) => error?.message === FOLDER_GONE ? FOLDER_GONE
+  : programRefused(error, spec) ?? nativePolicy?.startupMessage?.(error, spec);
 // What a failure itself says to the owner of a message it stopped: its sentence, else a code the page can word.
 function ownReason(error, { nativePolicy, spec }, fallback) {
   const { code, message, syscall } = error ?? {};

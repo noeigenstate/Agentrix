@@ -157,7 +157,7 @@ function rejectSandbox(requested, applied, place, phase = 'start') {
 // A rejected request can echo the whole configuration, even in a malformed error code. Only carry known
 // classifications across the startup boundary, after any protocol-specific handling of the reply.
 const STARTUP_CODES = new Set([
-  'ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND',
+  'ENOENT', 'EACCES', 'EPERM', 'UNKNOWN', 'EFTYPE', 'ENOEXEC', 'EINVAL', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND',
   'codex_cli_required', 'remote_transport_required', 'invalid_cwd', 'closed', 'session_closed', 'process_failed', 'process_exited',
   'disconnected', 'write_failed', 'rpc_timeout', 'frame_limit', 'history_frame_limit', 'invalid_response', 'invalid_json', 'invalid_id',
   'invalid_frame', 'invalid_payload', 'truncated_frame', 'unsupported_codex_version', 'unsupported_codex_capabilities', 'capability_probe_failed',

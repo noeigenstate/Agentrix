@@ -447,7 +447,7 @@ test('an unread billing source says why: a slow initialize with its wait, a fail
   const killed = await failing(Object.assign(new Error('x'), { errorClass: 'process_killed_by_signal', signal: 'SIGKILL' }));
   assert.equal(killed.reason, 'Claude Code 启动后被终止（信号 SIGKILL），尚未发送消息，也没有错误输出。');
   const spawned = await failing(Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }));
-  assert.equal(spawned.reason, 'Claude Code 没能启动（EPERM），尚未发送消息，也没有错误输出。');
+  assert.equal(spawned.reason, '没有权限运行 Claude Code（EPERM），尚未发送消息。请检查程序文件的权限，以及它是否被安全软件拦下，然后再发送一次。');
   const unverified = await probeWith(root, null, { resolveExecutable: async () => { throw Object.assign(new Error('Claude Code 检查没有通过，无法通过 API 运行'), { code: 'native_cli_required', unverified: true }); } });
   assert.equal(unverified.reason, 'Claude Code 检查没有通过，无法通过 API 运行');
   const absent = await probeWith(root, null, { resolveExecutable: async () => null });

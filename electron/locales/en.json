@@ -5142,5 +5142,12 @@
   "停止命令": "Stop the command",
   "结束输入": "End input",
   "暂停命令": "Suspend the command",
-  "「{action}」的 {key} 与「{use}」冲突，目前仍有效，建议换一个。": "{key} for “{action}” conflicts with “{use}”. It still works, but consider choosing another key."
+  "「{action}」的 {key} 与「{use}」冲突，目前仍有效，建议换一个。": "{key} for “{action}” conflicts with “{use}”. It still works, but consider choosing another key.",
+  "没有权限运行 {name}（{code}），尚未发送消息。请检查程序文件的权限，以及它是否被安全软件拦下，然后再发送一次。": "No permission to run {name} ({code}); nothing was sent. Check the program file's permissions and whether security software blocked it, then send again.",
+  "{name} 的程序文件无法运行（{code}），尚未发送消息。文件可能已损坏，或被安全软件拦下。请检查或重新安装，然后再发送一次。": "The program file of {name} cannot be run ({code}); nothing was sent. It may be damaged or blocked by security software. Check it or install it again, then send again.",
+  "没有找到 Claude Code 的程序（{code}），尚未发送消息。它可能已被卸载或移动。请重新安装，或检查它的位置，然后再发送一次。": "The Claude Code program was not found ({code}); nothing was sent. It may have been uninstalled or moved. Install it again or check where it is, then send again.",
+  "Claude Code 的程序还在，但没能启动（{code}），尚未发送消息。对话所在的文件夹可能已被移动或删除。请检查后再发送一次。": "The Claude Code program is there but did not start ({code}); nothing was sent. This conversation's folder may have been moved or deleted. Check it, then send again.",
+  "服务器不允许运行 Claude Code，或不允许打开对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者的权限，然后再发送一次。": "The server does not allow running Claude Code or opening this conversation's folder ({code}); nothing was sent. Check the permissions of both on the server, then send again.",
+  "服务器上没有找到 Claude Code 的程序，或对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者是否还在，缺少程序时重新安装，然后再发送一次。": "The Claude Code program or this conversation's folder was not found on the server ({code}); nothing was sent. Check on the server that both are there, install the program again if it is missing, then send again.",
+  "服务器上 Claude Code 的程序文件无法运行（{code}），尚未发送消息。文件可能已损坏。请在服务器上重新安装，然后再发送一次。": "The Claude Code program file on the server cannot be run ({code}); nothing was sent. It may be damaged. Install it again on the server, then send again."
 }

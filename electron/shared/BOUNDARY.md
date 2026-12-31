@@ -7,11 +7,11 @@ Carries newline-delimited JSON-RPC over a child process or equivalent byte strea
 - `electron/shared/native-events.cjs`
 - `electron/shared/privacy-scrub.cjs`
 - `electron/shared/readable-text.cjs`
+- `electron/shared/program-refused.cjs`
 
 ## Interface
 - `createRpc` (`electron/shared/stdio-rpc.cjs`) — connects stdin, stdout and process events. Set jsonrpc to true to tag outgoing frames with version 2.0.
-- `MAX_FRAME` (`electron/shared/stdio-rpc.cjs`) — the 64 MiB frame limit.
-- `SILENCE_DEADLINE` (`electron/shared/stdio-rpc.cjs`) — the default `{ silenceMs: 30000, limitMs: 300000 }` a request may take as its deadline instead of milliseconds.
+- `MAX_FRAME` (`electron/shared/stdio-rpc.cjs`) — the 64 MiB frame limit; `SILENCE_DEADLINE` — the default `{ silenceMs: 30000, limitMs: 300000 }` a request may take as its deadline instead of milliseconds.
 - `createEventStream` (`electron/shared/native-events.cjs`) — publishes and snapshots events using the caller's explicit provider and transport.
 - `scrubText` (`electron/shared/privacy-scrub.cjs`) — pure redactor `scrubText(text, { homes, users, hosts, words, secretsOnly })` that masks private keys, credentials, tokens, emails, ID numbers, phones, IPv4 addresses, home paths, and caller literals; re-exported by `electron/features/agents/skill-privacy.cjs`.
 - `cutMiddle` (`electron/shared/readable-text.cjs`) — an agent's text as the owner reads it, hidden characters written out and a run of over 10 blank lines or 200 blanks as a …; of over 400 lines the first and last 200; over its limit its beginning and end; and how many of the agent's own characters are left out. `oneLine` keeps a name on one line that cannot look like two.
@@ -21,6 +21,7 @@ Carries newline-delimited JSON-RPC over a child process or equivalent byte strea
 - `fit` (`electron/shared/readable-text.cjs`) — the pieces of a card’s preview (words, `[head, words, mark]`, or a `lineRow` of one line) within one limit, every head kept, and how much is left out; `NAMES_LIMIT` is the most characters of names a card lists.
 - `fieldsOf` (`electron/shared/readable-text.cjs`) — a piece for each field a call was given, masked by the caller’s `clean(text)`; `untold` picks the fields a card does not tell yet, `jsonOf` writes a value as JSON.
 - `changeRow` (`electron/shared/readable-text.cjs`) — a piece for the rows of a change, each with its `- ` or `+ `.
+- `programWhy` (`electron/shared/program-refused.cjs`) — the owner's words, as a text and its values, for a program file the system refused to run, and null for any other failure; `whyText` fills them in, `fromSpawn` tells a failed start from a failed file.
 
 ## May import
 - `electron/oversized-record.cjs` (bounded frame reader)

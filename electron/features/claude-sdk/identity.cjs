@@ -1,4 +1,5 @@
 const { stderrTail } = require('../agents/start-failure.cjs');
+const { fromSpawn, programWhy, whyText } = require('../../shared/program-refused.cjs');
 const sources = new Set(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', 'none', 'user', 'project', 'org', 'temporary', 'oauth']);
 const billingSource = source => sources.has(source) ? source : null;
 // A name the CLI reported is echoed only when it is one of the values Claude Code is known to report; any other
@@ -26,7 +27,6 @@ const LIMIT_MESSAGES = { credits_exhausted: CREDITS_LOW,
   rate_limited: 'API 请求达到速率限制，请稍后重试。', account_limit: 'Claude 账号或组织的 API 用量已达上限，请检查控制台的用量限制。' };
 const creditsLow = text => /credit balance is too low/i.test(String(text ?? ''));
 
-const whyText = ({ text, values }) => text.replace(/\{(\w+)\}/g, (match, name) => name in values ? String(values[name]) : match);
 // What the owner can check for each credential Claude Code reported in place of the saved key, as a template the view
 // translates; the first match wins. The native API channel clears a user apiKeyHelper and ANTHROPIC_AUTH_TOKEN in its
 // flag settings (proved against the real 2.1.322: the init then reports tokenSource=none and requests carry only the
@@ -83,6 +83,25 @@ function endedWords(error, { stderr = '', key = null } = {}) {
   return `Claude Code 的连接断开了，请重新连接后继续。${output}`;
 }
 
+// The system says ENOENT of a missing program and of a missing folder alike; the SDK looks whether the program is there. The code stays in
+// the words: the router knows a folder that is gone by it.
+const PROGRAM_GONE = '没有找到 Claude Code 的程序（{code}），尚未发送消息。它可能已被卸载或移动。请重新安装，或检查它的位置，然后再发送一次。';
+const FOLDER_GONE = 'Claude Code 的程序还在，但没能启动（{code}），尚未发送消息。对话所在的文件夹可能已被移动或删除。请检查后再发送一次。';
+// A server's worker tells the system's refusal by its number, without what it was about (remote-worker.py): the words name both. The SDK
+// reports that start as an exit whose whole error output is the worker's line.
+const SERVER_NOT_ALLOWED = '服务器不允许运行 Claude Code，或不允许打开对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者的权限，然后再发送一次。';
+const SERVER_REFUSALS = {
+  1: ['EPERM', SERVER_NOT_ALLOWED], 13: ['EACCES', SERVER_NOT_ALLOWED],
+  2: ['ENOENT', '服务器上没有找到 Claude Code 的程序，或对话所在的文件夹（{code}），尚未发送消息。请在服务器上检查两者是否还在，缺少程序时重新安装，然后再发送一次。'],
+  8: ['ENOEXEC', '服务器上 Claude Code 的程序文件无法运行（{code}），尚未发送消息。文件可能已损坏。请在服务器上重新安装，然后再发送一次。'],
+};
+function notRun(error, stderr) {
+  const [code, text] = SERVER_REFUSALS[/^\[Errno (\d+)\] .*$/.exec(stderr.trim())?.[1]] ?? [];
+  if (text) return { text, values: { code } };
+  if (error?.code !== 'ENOENT' || !fromSpawn(error)) return programWhy('Claude Code', error);
+  return { text: error.errorClass === 'executable_launch_failed' ? FOLDER_GONE : PROGRAM_GONE, values: { code: error.code } };
+}
+
 // Why a start failed before any input, from the SDK error's own fields (errorClass, exitCode, signal; an errno code
 // for a process that never ran), the redacted end of the stderr the caller collected, or the SDK's own error in one
 // redacted line. The saved key never appears.
@@ -92,6 +111,8 @@ function startWhy(error, stderr, key) {
     return { text: 'Claude Code 初始化 {seconds} 秒仍未完成，尚未发送消息。请稍后重试。', values: { seconds: Math.max(1, Math.round((error.elapsedMs ?? 0) / 1000)) } };
   }
   if (error?.code === 'process_stop_timeout') return { text: '上一个 Claude Code 还没有退出，尚未发送消息。请稍后再发送一次。', values: {} };
+  const refused = notRun(error, String(stderr));
+  if (refused) return refused;
   const tail = stderrTail(String(stderr), { mask }), output = tail ? '，尚未发送消息。错误输出：{stderr}' : '，尚未发送消息，也没有错误输出。';
   if (exitedNonzero(error)) {
     return { text: `Claude Code 启动后退出（退出码 {code}）${output}`, values: { stderr: tail, code: error.exitCode } };
