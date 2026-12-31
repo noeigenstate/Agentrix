@@ -52,8 +52,10 @@ test('a folder a process still holds is removed once it lets go, and a refusal p
   const fs = require('node:fs'), os = require('node:os'), lifetime = resources(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-held-')), held = path.join(root, 'held');
   fs.mkdirSync(held); fs.writeFileSync(path.join(held, 'note.txt'), 'x');
-  const holder = lifetime.child(spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { cwd: held, stdio: 'ignore', windowsHide: true }));
-  await once(holder, 'spawn');
+  const holder = lifetime.child(spawn(process.execPath, ['-e', "process.stdout.write('at work'); setInterval(() => {}, 60000)"],
+    { cwd: held, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }));
+  // A process that was only just made may not hold its folder yet: its own word says that it does.
+  await once(holder.stdout, 'data');
   await assert.rejects(removeTree(root, Date.now()), error => /still held after 1 attempts: (EBUSY|EPERM) at .*held; \d+ entries left: .*held/.test(error.message));
   const closed = once(holder, 'close'); holder.kill('SIGKILL'); await closed;
   await removeTree(root); assert.equal(fs.existsSync(root), false);
