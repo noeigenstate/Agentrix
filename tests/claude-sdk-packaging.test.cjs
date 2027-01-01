@@ -54,7 +54,7 @@ test('build configuration pins the SDK, keeps its dependency graph and cleans ig
   assert.equal(require('../package-lock.json').packages['node_modules/@anthropic-ai/claude-agent-sdk'].version, dependencies['@anthropic-ai/claude-agent-sdk']);
   assert.ok(scripts.postinstall.includes('claude-sdk-pack.cjs --clean'));
   assert.ok(build.asarUnpack.includes('node_modules/@anthropic-ai/claude-agent-sdk/**/*'));
-  assert.ok(![...build.asarUnpack, ...build.mac.asarUnpack].includes('node_modules/**/*'));
+  assert.ok(![...build.asarUnpack, ...build.mac.asarUnpack ?? []].includes('node_modules/**/*'));
   assert.ok(!build.files.includes('!node_modules/argparse/**/*'));
   assert.ok(build.files.some(value => value.includes('claude-agent-sdk-*')));
   const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/build-windows.yml'), 'utf8');

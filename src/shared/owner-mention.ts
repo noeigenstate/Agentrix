@@ -59,7 +59,7 @@ export function decisionAnchors(decision: OwnerDecision): string[] {
 }
 
 const FLASH_MS = 1200, TRIES = 30, STEP_MS = 50;
-// The owner's click on 需要你决定: the message scrolled into view in its project and lit for a moment, as a quote's jump does. An expanding project
+// The owner's click on the word of a wait: the message scrolled into view in its project and lit for a moment, as a quote's jump does. An expanding project
 // draws its pane a moment later, so the message is looked for a few times; one not on the page (an earlier page not loaded) leaves the pane as it is.
 // With motion reduced the message is placed at once instead of glided to.
 export function revealDecision(projectId: string, decision: OwnerDecision, tries = TRIES) {

@@ -22,6 +22,7 @@ import { routingRoleName } from '../../shared/routing-command.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
+import { WAIT_WORDS } from '../../shared/wait-words.ts';
 import { failureText } from '../agents/AgentCalls';
 import { leftOpenStep, openStepWord } from '../agents/member-window.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
@@ -55,7 +56,7 @@ export type Resend = { recorded: ReadonlyMap<string, readonly string[]>; alone?:
 
 const IN_PROGRESS = new Set<RunState>(['running', 'waiting']);
 // The words of the eight phases a run goes through (electron/features/run-steps/run-steps.mjs); the member window uses the same words.
-const PHASES: Record<Phase, string> = { learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: '等你确认', report: '写汇报' };
+const PHASES: Record<Phase, string> = { learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: WAIT_WORDS.permission, report: '写汇报' };
 const verified = (speaker: RoomAgentSpeaker | null) => speaker?.modelVerified && speaker.model ? speaker.model : null;
 // The lead by its seat's name in the team (总指挥 / Orchestrator), as the history's switch line names it.
 const leadOf = (team: Team) => roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
@@ -102,7 +103,7 @@ function useRunPhase(runId: string, live: boolean) {
   return phase;
 }
 
-// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", "等你确认 任务标题" while it waits on the owner, or "等待系统资源（内存剩余 8%） 任务标题"
+// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", "待批准 任务标题" while it waits on the owner, or "等待系统资源（内存剩余 8%） 任务标题"
 // with no clock while it is held until the computer has room for it. Only this line holds the
 // clock (while running and visible) and listens for its run's steps, so a second's tick or a new step redraws it and nothing else of the conversation. A click
 // opens the member window on this run.
@@ -114,7 +115,7 @@ function RunLine({ item, dispatch, projectId, paused, pauseSignal }: {
   const now = useNow(Date.now, live), phase = useRunPhase(item.runId, live);
   return <button type="button" className="room-run-line" title={t('查看进度')} onClick={openMember(projectId, item)}>
     <i className={`room-run-dot is-${running && wait ? 'held' : dispatch.state}`} aria-hidden="true" />
-    <span className="room-run-what"><span className="room-run-state">{running && wait ? resourceWords(wait, t) : t(running ? '正在处理' : '等你确认')}</span> {dispatch.title}
+    <span className="room-run-what"><span className="room-run-state">{running && wait ? resourceWords(wait, t) : t(running ? '正在处理' : WAIT_WORDS.permission)}</span> {dispatch.title}
       {atWork && phase && <><Dot /><span className="room-run-phase">{t(PHASES[phase])}</span></>}
       {item.others > 0 && <><Dot />{t('另有 {count} 个进行中', { count: item.others })}</>}</span>
     {atWork && Number.isFinite(dispatch.startedAt) && <time className="room-run-clock">{elapsedClock(now - dispatch.startedAt)}</time>}
@@ -283,7 +284,7 @@ function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSign
 // How far one researcher is, in words. One at work or waiting says it as a role's line does; a failed one says why where main tells it; one that handed back
 // a question says who decides, as its report's label does, and one with a step to approve says so as the member list does.
 function researcherState({ question, dispatch, handback }: RunItem, end: ReturnType<typeof useRunEnd>, wait: ReturnType<typeof useRunWait>, team: Team) {
-  if (dispatch?.state === 'waiting') return question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : t('等你确认');
+  if (dispatch?.state === 'waiting') return question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : t(WAIT_WORDS.permission);
   if (dispatch?.state === 'running') return wait ? resourceWords(wait, t) : t('正在处理');
   if (end.failed) return [t('失败'), end.why && failureText(end.why)].filter(Boolean).join(' · ');
   if (handback && handback.block.needsDecision > 0) return t('待{lead}决定', { lead: leadOf(team) });
@@ -446,7 +447,7 @@ type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Pro
 // answer and mine: what shows on a small card beside the newest item in progress (room-live.css).
 function LiveBox({ item, answer, mine, children }: { item: LiveItem; answer?: boolean; mine?: boolean; children: ReactNode }) {
   const enter = useInsertEnter(), current = (item.kind === 'run' || item.kind === 'discussion') && item.current;
-  // A change of the team that waits for the owner is where 需要你决定 goes (decisionAnchors, src/shared/owner-mention.ts).
+  // A change of the team that waits for the owner is where the word of its wait goes (decisionAnchors, src/shared/owner-mention.ts).
   const asks = asking(item) ? item.change.changeId : undefined;
   return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}${mine ? ' is-mine' : ''}${asks ? ' is-asking' : ''}`}
     data-room-entry={item.key} data-reading-entry={asks} data-enter={enter}>

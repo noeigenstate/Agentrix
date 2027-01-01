@@ -739,7 +739,7 @@ test('a new test file always lands in one part, and the latency files run one at
   const quiet = parts.find(part => part.latency.length);
   assert.deepEqual(quiet.latency, ['tests/pace-a.test.cjs', 'tests/pace-b.test.cjs']);
   const { setup, runs } = partCommands(quiet, suite);
-  assert.deepEqual(setup, [['scripts/build-ssh-askpass.cjs'], ['scripts/build-mac-titlebar.cjs', '--optional']]);
+  assert.deepEqual(setup, [['scripts/build-ssh-askpass.cjs']]);
   assert.deepEqual(runs[0], ['--test', '--test-concurrency=1', ...quiet.latency]);
   assert.ok(parts.flatMap(part => partCommands(part, suite).runs.slice(part.latency.length ? 1 : 0)).every(argv => argv[1] === '--test-concurrency=4'));
 });

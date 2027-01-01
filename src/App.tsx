@@ -1,12 +1,12 @@
-import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { Activity, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { ChatCircleDots, SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
-import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
+import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, WarningCircle } from '@phosphor-icons/react';
+import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
-import { ProjectExplorer, type ProjectLine } from './features/files/ProjectExplorer';
+import { ProjectExplorer, TabBehind } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
 import { SeatsHost } from './features/agents/ActivityPane';
-import { guardDrafts, placeColumn, TEAM_COLUMN } from './features/agents/team-column.ts';
+import { guardDrafts, placeColumn } from './features/agents/team-column.ts';
 import { followUnsaved, keepDrafts, unsavedOf } from './features/agents/seats-draft.ts';
 import { AgentSidebar, OverviewMemberWindow } from './features/agents/AgentSidebar';
 import { AddProjectDialog } from './features/workspace/AddProjectDialog';
@@ -15,7 +15,8 @@ import { useProjectReorder } from './features/workspace/useProjectReorder';
 import { pruneSplits } from './features/agents/subagent-splits';
 import { positionPanes } from './shared/position-panes.ts';
 import { answerSeen } from './shared/position-state.ts';
-import { projectState } from './shared/project-state.ts';
+import { askingPanes } from './shared/wait-words.ts';
+import { useNativeValue } from './features/native-session/native-store.ts';
 import { workspaceShown } from './shared/workspace-gone.ts';
 import { pick, positionShown, watchPicks } from './features/terminal/position-shown.ts';
 import { useProjectFocusMotion } from './features/workspace/useProjectFocusMotion';
@@ -33,7 +34,8 @@ import { quickDictation } from './features/voice/voice-input';
 import { UsageGuide } from './features/guide/UsageGuide';
 import { GuideTour } from './features/guide/GuideTour';
 import { AppMenu } from './features/titlebar/AppMenu';
-import { NAV_ICON_SIZE, useNativeTitlebarStyle } from './features/titlebar/native-style';
+import { ProjectPath } from './features/titlebar/ProjectPath';
+import { projectLine, type ProjectLine } from './features/titlebar/project-line.ts';
 import { IconButton } from './shared/IconButton';
 import { closePopup, showPopup, usePopup } from './features/files/file-popup';
 import { revealInTree } from './features/files/tree-reveal.ts';
@@ -42,35 +44,24 @@ import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { loadViewsAhead, readyView } from './shared/ready-view';
 import { SettingsDialog } from './features/settings/SettingsDialog';
-import { useNativeValue } from './features/native-session/native-store.ts';
-import { followShown, openRequests, questionsShown, showQuestions } from './features/owner-questions/question-list.ts';
-import { keepPlaces } from './features/owner-questions/keep-places.ts';
-import { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } from './app-commands';
+import { ColumnQuestions } from './features/owner-questions/ColumnQuestions';
+import { handleAppShortcut, handleMenuCommand } from './app-commands';
 import type { EditorGuard } from './features/files/FilePreview';
 const FilePreview = readyView(() => import('./features/files/FilePreview'), module => module.FilePreview, { place: 'page', close: view => view.onClose() });
 const FilePopup = readyView(() => import('./features/files/FilePopup'), module => module.FilePopup, { place: 'overlay', close: () => closePopup() });
 const GitDiffView = readyView(() => import('./features/git/GitDiffView'), module => module.GitDiffView, { place: 'page', close: view => view.onClose() });
-const QuestionsPanel = readyView(() => import('./features/owner-questions/QuestionsPanel'), module => module.QuestionsPanel,
-  { place: 'overlay', close: () => showQuestions(false) });
 // The views' code loads ahead in idle moments this long after the window shows its projects, which has its own work to do first.
 const VIEWS_DELAY = 1000;
 // Mounted all the time for the screen reader; the same element while no switch is announced.
 const NO_SWITCH = <ProjectSwitchHud target={null} />;
 
 const NO_QUESTIONS: readonly OwnerQuestion[] = [];
-// Beside the list of questions, an open project has less room for its conversation and the activity pane than a 1024px window leaves them without the list
-// (workspace.css): the pane gives way until the list closes.
-const CROWDED = '(max-width: 1479px)';
-// Where the right column of two positions folds, to open over the conversation, and where the list of questions lies over the window as well (owner-questions.css).
-const NARROW = '(width < 1200px)', ONE_OVER = '(max-width: 1000px)';
+// Where the right column folds, to open over the conversation (workspace.css).
+const NARROW = '(width < 1200px)';
 const followWidth = (listener: () => void) => { window.addEventListener('resize', listener); return () => window.removeEventListener('resize', listener); };
-// The title bar's way to the list of questions, with how many wait: it alone hears of a session's requests, so they draw nothing else of the window.
-export function QuestionsButton({ questions }: { questions: readonly OwnerQuestion[] }) {
-  const shown = useSyncExternalStore(followShown, questionsShown, questionsShown);
-  const count = useNativeValue(all => openRequests(all).length) + questions.filter(question => !question.written).length;
-  return <button type="button" className="questions-toggle" aria-expanded={shown} aria-controls="owner-questions" onClick={() => showQuestions(!shown)}
-    aria-label={count ? t('问题，{count} 个等你回答', { count }) : undefined}>
-    <ChatCircleDots size={16} />{t('问题')}{count > 0 && <span className="questions-count">{count}</span>}</button>;
+// The questions at the top of the left column: behind the first tab none of them opens by itself.
+function QuestionsInColumn(props: Omit<ComponentProps<typeof ColumnQuestions>, 'folded'>) {
+  return <ColumnQuestions {...props} folded={useContext(TabBehind)} />;
 }
 
 // The button of the right column that sets the team: at every width, with a dot while a change waits unseen in the folded column.
@@ -78,7 +69,7 @@ function TeamColumnButton({ projectId, open, toggle }: { projectId: string; open
   const unsaved = useSyncExternalStore(followUnsaved, () => unsavedOf(projectId), () => 0), waits = !open && unsaved > 0;
   const label = open ? t('隐藏活动栏') : t('显示活动栏：用量、团队与模型');
   const words = waits ? `${label} · ${unsaved === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count: unsaved })}` : label;
-  return <button type="button" className={`icon-button activity-toggle is-team${open ? ' is-active' : ''}`} title={words} aria-label={words} aria-expanded={open} onClick={toggle}>
+  return <button type="button" className={`icon-button activity-toggle${open ? ' is-active' : ''}`} title={words} aria-label={words} aria-expanded={open} onClick={toggle}>
     <ListChecks size={16} />{waits && <i className="activity-unsaved" aria-hidden="true" />}</button>;
 }
 
@@ -226,14 +217,6 @@ export function App() {
     showPopup({ kind: result.kind === 'file' ? 'file' : 'folder', projectId: id, path: result.path });
   }, [perform]);
   const popup = usePopup();
-  // The list of questions, from its first opening on: closed it keeps the words in its fields and the projects it last showed, and is not drawn for new ones.
-  const questions = workspace?.ownerQuestions ?? NO_QUESTIONS, listShown = useSyncExternalStore(followShown, questionsShown, questionsShown);
-  const listed = useRef<Workspace['projects'] | null>(null);
-  if (listShown && workspace) listed.current = workspace.projects;
-  const listProjects = listed.current;
-  const crowded = useSyncExternalStore(followWidth, () => listShown && matchMedia(CROWDED).matches);
-  // Told before the window is drawn anew with the list or without it.
-  useEffect(() => followShown(keepPlaces), []);
   const revealProject = useCallback(async (id: string) => {
     await showProjectLocation(id, await perform(api.revealProject(id)));
   }, [perform, showProjectLocation]);
@@ -373,18 +356,10 @@ export function App() {
     return () => document.removeEventListener('keydown', handler, true);
   }, [runAction]);
 
-  // The title bar's two pages: 总览, the grid of every project, and 工作台, one project expanded. The native title bar
-  // still calls the overview 'decisions': the IPC keeps that value until the main process renames it.
-  const page: TitlebarView = focusedId ? 'workspace' : 'decisions';
-  // 工作台 from the overview expands the project last expanded, or the first one; with no project the overview stays.
+  // The project open last, which the title bar leads back to from the overview.
   const lastFocused = useRef<string | null>(null);
-  useEffect(() => { if (focusedId) lastFocused.current = focusedId; }, [focusedId]);
+  if (focusedId) lastFocused.current = focusedId;
   const latestProjects = useRef(workspace?.projects); latestProjects.current = workspace?.projects;
-  const openWorkbench = useCallback(() => {
-    const ids = latestProjects.current?.map(project => project.id) ?? [];
-    const id = ids.find(known => known === lastFocused.current) ?? ids[0];
-    if (!focusedId && id) void focusProject(id);
-  }, [focusedId, focusProject]);
   const installUpdate = useCallback(() => { perform(api.installUpdate()); }, [perform]);
 
   // The main process hands a sub-agent's intervention to the planner's terminal through this window, for the app's whole life.
@@ -393,21 +368,6 @@ export function App() {
     if (!isMac || !api) return;
     return api.onMenuCommand(command => handleMenuCommand(document, command, runAction, installUpdate));
   }, [installUpdate, runAction]);
-  // macOS's native title-bar buttons (总览 / 工作台) show the page from here and ask for a page through the same state. No count: no page lists decisions.
-  const nativeTitlebar = !!workspace?.nativeTitlebar;
-  const titlebarStyle = useNativeTitlebarStyle(nativeTitlebar, workspace?.uiZoom);
-  const sentStyle = useRef(titlebarStyle);
-  useEffect(() => {
-    if (!nativeTitlebar) return;
-    const style = titlebarStyle !== sentStyle.current && titlebarStyle;
-    sentStyle.current = titlebarStyle;
-    api.setTitlebarState({ view: page, decisions: 0, ...(style && { style }) });
-  }, [nativeTitlebar, page, titlebarStyle]);
-  useEffect(() => {
-    if (!nativeTitlebar) return;
-    const show = (target: TitlebarView) => { if (target === 'workspace') openWorkbench(); else void returnToGrid(); };
-    return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, show));
-  }, [nativeTitlebar, openWorkbench, returnToGrid]);
   // Set before the parts below and the children render, so every t() in this render uses the chosen language.
   if (workspace) { applyLanguage(workspace.settings.language); applyShortcuts(workspace.settings.shortcuts); }
   const setPreference = useCallback((patch: Partial<Settings>, failed?: (message: string) => string) => { perform(api.settings(patch), failed); }, [perform]);
@@ -422,64 +382,50 @@ export function App() {
   const position = useSyncExternalStore(watchPicks, () => positionShown(focus));
   const seesRound = !!focus && inFront && !popup && previewFile?.projectId !== focus.id && (position ? answerSeen(focus, position) : roundToSee(focus));
   useEffect(() => { if (seesRound && focusedId) void perform(api.acknowledge(focusedId)); }, [seesRound, focusedId, focus?.unread, focus?.lastCompletedAt, perform]);
-  // Two positions: the right column sets the team. Without room beside the conversation it folds, and opens over it for the project it was asked for.
-  const team = position !== null, folded = useSyncExternalStore(followWidth, () => team && (crowded || matchMedia(NARROW).matches));
+  // A project with a conversation has the right column. Without room beside the conversation it folds, and opens over it for the project it was asked for.
+  const hasColumn = !!focus?.terminals.some(({ ownerShell }) => !ownerShell), folded = useSyncExternalStore(followWidth, () => hasColumn && matchMedia(NARROW).matches);
   const [columnOver, setColumnOver] = useState<string | null>(null), over = folded && !!focusedId && columnOver === focusedId && !previewFile;
-  const columnOpen = team && !previewFile && (folded ? over : !!activityPane);
+  const columnOpen = hasColumn && !previewFile && (folded ? over : !!activityPane);
   useEffect(() => { setColumnOver(id => folded && id === focusedId ? id : null); }, [folded, focusedId]);
-  // Where the list of questions lies over the window too, one of the two shows.
-  const oneOver = useSyncExternalStore(followWidth, () => team && listShown && matchMedia(ONE_OVER).matches);
-  useEffect(() => { if (oneOver) setColumnOver(null); }, [oneOver]);
-  const openColumn = useCallback((id: string) => { if (questionsShown() && matchMedia(ONE_OVER).matches) showQuestions(false); setColumnOver(id); }, []);
   const toggleColumn = useCallback(() => {
-    if (!folded) setPreference({ activityPane: !activityPane }); else if (over || !focusedId) setColumnOver(null); else openColumn(focusedId);
-  }, [folded, over, activityPane, focusedId, openColumn, setPreference]);
+    if (folded) setColumnOver(over ? null : focusedId); else setPreference({ activityPane: !activityPane });
+  }, [folded, over, activityPane, focusedId, setPreference]);
   const closeColumn = useCallback(() => { setColumnOver(null); document.querySelector<HTMLElement>('.titlebar .activity-toggle')?.focus(); }, []);
-  useLayoutEffect(() => { placeColumn(team && focusedId ? { projectId: focusedId, over, close: closeColumn, onError: reportError } : null); },
-    [team, focusedId, over, closeColumn, reportError]);
-  const showColumn = useRef((_id: string) => {});
-  showColumn.current = id => { if (matchMedia(NARROW).matches || questionsShown() && matchMedia(CROWDED).matches) openColumn(id); else setPreference({ activityPane: true }); };
-  useEffect(() => {
-    const show = (event: Event) => {
-      const id = (event as CustomEvent<{ projectId?: string } | null>).detail?.projectId;
-      if (id) void focusProjectRef.current(id, null).then(shown => { if (shown) showColumn.current(id); });
-    };
-    window.addEventListener(TEAM_COLUMN, show);
-    return () => window.removeEventListener(TEAM_COLUMN, show);
-  }, []);
+  useLayoutEffect(() => { placeColumn(hasColumn && focusedId ? { projectId: focusedId, over, close: closeColumn, onError: reportError } : null); },
+    [hasColumn, focusedId, over, closeColumn, reportError]);
   useEffect(() => guardDrafts(), []);
-  const expanded = !!focusedId, updateReady = updates?.status === 'ready', paneToggle = !!focus && !previewFile && !crowded && !team;
+  const expanded = !!focusedId, updateReady = updates?.status === 'ready';
+  // Every project's name and state for the title bar's list: the same object while they read the same, however often main sends the projects.
+  const asking = useNativeValue(all => askingPanes((workspace?.projects ?? []).flatMap(({ terminals }) => terminals), all));
+  const told = useMemo(() => JSON.stringify((workspace?.projects ?? []).map(project => projectLine(project, asking))), [workspace?.projects, asking]);
+  const projectLines = useMemo<ProjectLine[]>(() => JSON.parse(told), [told]);
+  // While a card is dragged the hint over the title bar needs the room (workspace.css, .reorder-hint).
+  const backTo = expanded || reorder.drag ? null : lastFocused.current;
   const searchShown = !expanded && (searchOpen || !!query);
-  // macOS full screen has no title bar of its own (the system menu bar slides over the page's top edge, so a bar that hid there would only flash); the search box brings it back, in flow.
-  const bareTitlebar = isMac && fullScreen && !searchShown;
-  const titlebar = useMemo(() => !bareTitlebar && <div className="titlebar">
+  const titlebar = useMemo(() => <div className="titlebar">
     {!isMac && <AppMenu fullScreen={fullScreen} canReturn={expanded} updateReady={updateReady}
       onAddProject={() => setAddOpen(true)} onSearch={openSearch} onReturn={returnToGrid} onFullScreen={() => api.toggleFullScreen()}
       onSettings={() => setSettingsOpen(true)} onInstallUpdate={installUpdate} />}
-    {!nativeTitlebar && <nav className="home-nav" aria-label={t('页面')}>
-      <button type="button" aria-current={expanded ? undefined : 'page'} aria-label={t('返回总览')} title={t('返回总览 · {key}', { key: shortcut('overview') })} onClick={() => void returnToGrid()}><SquaresFour size={NAV_ICON_SIZE} />{t('总览')}</button>
-      <button type="button" aria-current={expanded ? 'page' : undefined} onClick={openWorkbench}><CirclesFour size={NAV_ICON_SIZE} />{t('工作台')}</button>
-    </nav>}
+    <ProjectPath projects={projectLines} openId={focusedId} backTo={backTo} onAll={() => void returnToGrid()} onOpen={id => void focusProject(id)} />
     <div className="titlebar-space" />
     <div className="titlebar-tools">
       {/* Search opens from its shortcut (Ctrl+Shift+F by default, configurable) or the app menu and shows while in use. Settings and adding a project are in
-          the app menu; with a project open, the activity pane's toggle sits here, where the pane is also hidden below 1001px (workspace.css). */}
+          the app menu; with a project open, the button of its right column sits here. */}
       {searchShown && <div className="search-input"><MagnifyingGlass size={16} /><input ref={queryInput} placeholder={t('搜索项目或路径…')} aria-label={t('搜索项目')} value={query} onChange={e => setQuery(e.target.value)} onBlur={() => { if (!query) setSearchOpen(false); }} onKeyDown={event => { if (event.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} />{query ? <IconButton label={t('清除搜索')} onClick={() => setQuery('')}><X size={16} /></IconButton> : <kbd>{shortcut('search')}</kbd>}</div>}
-      <QuestionsButton questions={questions} />
-      {paneToggle && <IconButton label={activityPane ? t('隐藏活动栏') : t('显示活动栏：用量、团队与模型')} className={`activity-toggle ${activityPane ? 'is-active' : ''}`} onClick={() => setPreference({ activityPane: !activityPane })}><ListChecks size={16} /></IconButton>}
-      {team && focusedId && !previewFile && <TeamColumnButton projectId={focusedId} open={columnOpen} toggle={toggleColumn} />}
+      {hasColumn && focusedId && !previewFile && <TeamColumnButton projectId={focusedId} open={columnOpen} toggle={toggleColumn} />}
     </div>
     <div className="window-actions"><IconButton label={t('最小化')} onClick={() => api.minimize()}><Minus size={16} /></IconButton><IconButton label={t('最大化或还原')} onClick={() => api.maximize()}><Square size={12} /></IconButton><IconButton label={t('关闭窗口')} className="window-close" onClick={() => api.close()}><X size={16} /></IconButton></div>
   </div>,
-  [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, questions, paneToggle, activityPane, team, focusedId, previewFile, columnOpen, toggleColumn,
-    openSearch, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
-  // Every project's name and state for the head of the sidebar: the same object while they read the same, however often main sends the projects.
-  const told = useMemo(() => JSON.stringify((workspace?.projects ?? []).map((project): ProjectLine => ({ id: project.id, name: project.name, state: projectState(project).kind }))),
-    [workspace?.projects]);
-  const projectLines = useMemo<ProjectLine[]>(() => JSON.parse(told), [told]);
+  [fullScreen, expanded, updateReady, projectLines, backTo, searchShown, query, hasColumn, focusedId, previewFile, columnOpen, toggleColumn,
+    openSearch, returnToGrid, focusProject, installUpdate, language, shortcuts]);
+  // The same while what the questions' cards say of a project (its name, who asks there and on which model) reads the same.
+  const askers = useMemo(() => JSON.stringify((workspace?.projects ?? []).map(({ id, name, kind, positions, terminals }) =>
+    [id, name, kind, positions, terminals.map(({ id, agent, agentSettings }) => [id, agent, agentSettings?.model])])), [workspace?.projects]);
+  const askProjects = useMemo(() => workspace?.projects ?? [], [askers]), questions = workspace?.ownerQuestions ?? NO_QUESTIONS;
+  const waiting = useMemo(() => focusedId && <QuestionsInColumn projectId={focusedId} questions={questions} projects={askProjects} language={language ?? 'en'}
+    onOpenProject={id => focusProjectRef.current(id, null)} />, [focusedId, questions, askProjects, language]);
   const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
-    {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} foot={agent.foot}
-    projects={projectLines} onOpenProject={(id, talk) => void focusProjectRef.current(id, talk ? null : undefined)}
+    {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} foot={agent.foot} questions={waiting}
     talk={position && { shown: position === 'researcher' && previewFile?.projectId !== focus.id,
       open: () => void showRoom().then(shown => { if (shown) pick(focus.id, positionPanes(focus)!.researcher); }) }}
     hideNoise={!!hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
@@ -489,7 +435,7 @@ export function App() {
     onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
     onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
     onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>,
-  [focus, projectLines, position, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
+  [focus, waiting, position, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
   // The sidebars shown before stay behind this one: hidden, each keeps its state, runs nothing and is not drawn again.
   const sidebars = useMemo(() => {
     places.current = keepSidebars(places.current, focus && sidebar ? { id: focus.id, view: sidebar } : null, new Set(projectIds?.split('\n')));
@@ -509,8 +455,6 @@ export function App() {
   const loadNotice = useMemo(() => <SystemLoadNotice />, [language]);
   // No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded.
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
-  const questionsPanel = useMemo(() => listProjects
-    && <QuestionsPanel questions={questions} projects={listProjects} language={language ?? 'en'} onOpenProject={showConversation} />, [questions, listProjects, showConversation, language]);
   // A project the dialog added takes the keyboard to its message box in the commit the dialog goes with, so no key typed after it is lost. Not over another
   // window, and its card stays folded.
   const beforeAdd = useRef<{ ids: ReadonlySet<string>; added: boolean } | null>(null);
@@ -546,7 +490,8 @@ export function App() {
   </div>;
 
   const autoHideTitlebar = fullScreen && !isMac && workspace.autoHideTitlebar;
-  return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''} ${listShown ? 'has-questions' : ''}${team ? ' has-team-column' : ''}${over ? ' has-team-over' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
+  const shell = `app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''}`;
+  return <div ref={focusMotionRoot} className={`${shell}${hasColumn ? ' has-team-column' : ''}${over ? ' has-team-over' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
     {titlebar}
     <div ref={layout} className="workspace-layout">
@@ -571,7 +516,7 @@ export function App() {
                 return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
                   hidden={hidden} focused={focused}
                   // Only the expanded card has the pane, which shows what is installed: the others are not drawn for either.
-                  activityOpen={focused && (team ? columnOpen : settings.activityPane && !crowded)} installations={focused ? agents : undefined}
+                  activityOpen={focused && columnOpen} installations={focused ? agents : undefined}
                   // Another project is expanded: this card's conversation and clocks rest until it shows again (a card a search hides keeps them).
                   paused={Boolean(focusedId && focusedId !== project.id)}
                   roleNotice={cardNotice?.projectId === project.id ? cardNotice : undefined}
@@ -585,7 +530,6 @@ export function App() {
           </>}
         </div>
       </main>
-      {questionsPanel}
     </div>
     {loadNotice}
     {filePopup}

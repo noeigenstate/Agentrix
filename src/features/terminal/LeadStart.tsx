@@ -17,6 +17,7 @@ import { attachedWords, draftsOf, firstDraft, firstGoes, fitsPane, hasFirst, hol
 import { useAttaching } from '../native-session/FileChips';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
+import { settleClicks } from '../native-session/NativeRequestCard';
 import { PlacedWords } from '../native-session/composer-text.ts';
 import { asksSignIn, knownCause, returnedWords, unexplained } from '../native-session/native-words.ts';
 import { aboutUnsent, picturesLost, readsLost, unsentList, waitsFor, whyUnsent, type UnsentRow, type UnsentWords } from '../native-session/unsent-list.ts';
@@ -64,25 +65,32 @@ function signedOutOf({ cliStates, catalogErrors, catalogPending }: SeatsInfo) {
   return ready.find(id => catalogErrors?.[id] === 'auth_required') ?? (ready.some(id => catalogPending?.[id] && !catalogErrors?.[id]) ? undefined : null);
 }
 
+// The pane's program: its saved conversation's own, else the orchestrator seat's. Undefined while main still looks for the programs it depends on.
+function programOf(info: SeatsInfo, terminalId: string): Seat | undefined {
+  const model = info.effective[info.lead]?.model, saved = info.savedLeads?.[terminalId];
+  const agent = saved ?? (model ? agentOfModel(model) : info.leadAgent);
+  return !saved && info.leadPending || agent && info.looking?.includes(agent) ? undefined : agent;
+}
+
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
 // pane: the Researcher's, whose seat is another one. signedOut: with no CLI to lead on this computer, the one to sign in to; `check` has main look at it
 // again, and the seat is not known meanwhile.
 type SeatNow = { projectId: string; agent: Seat | undefined; signedOut: AgentProvider | null };
-function useSeat(projectId: string, pane: string | null, remote: boolean) {
+function useSeat(projectId: string, terminalId: string, pane: string | null, remote: boolean) {
   const [seat, setSeat] = useState<SeatNow | null>(null), checks = useRef(0);
   // The same seat stays the same object, so a team that changed elsewhere draws nothing here.
   const settle = (agent: Seat | undefined, signedOut: AgentProvider | null = null) => setSeat(known => known?.projectId === projectId && known.agent === agent
     && known.signedOut === signedOut ? known : { projectId, agent, signedOut });
   const read = (info: SeatsInfo | null) => {
-    const model = info?.effective[info.lead]?.model, agent = !info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent;
-    const signedOut = info && !agent && !remote ? signedOutOf(info) : null;
+    const agent = info ? programOf(info, terminalId) : 'unreadable';
+    const signedOut = info && agent === null && !remote ? signedOutOf(info) : null;
     settle(signedOut === undefined ? undefined : agent, signedOut);
   };
   useEffect(() => {
     checks.current = 0;
     if (!window.agentrix?.routingSeats) { settle('unreadable'); return; }
     return followSeats(projectId, pane, info => { if (!checks.current) read(info); });
-  }, [projectId, pane]); // eslint-disable-line react-hooks/exhaustive-deps -- a project stays on its computer
+  }, [projectId, pane, terminalId]); // eslint-disable-line react-hooks/exhaustive-deps -- a project stays on its computer
   const known = seat?.projectId === projectId ? seat : null;
   const check = async () => {
     const mine = checks.current = Date.now() + Math.random();
@@ -257,7 +265,7 @@ export function LeadStart({
   opening?: boolean;
 }) {
   const lead = position && t(POSITION_NAMES[position]), writable = position !== 'manager';
-  const remote = kind === 'ssh', { seat, signedOut, check } = useSeat(projectId, position === 'researcher' ? terminalId : null, remote);
+  const remote = kind === 'ssh', { seat, signedOut, check } = useSeat(projectId, terminalId, position === 'researcher' ? terminalId : null, remote);
   const [wanted, setWanted] = useState(false);
   // Whether the pane's CLI kept exiting, and main's reason the owner has asked past (a message or 重试); a reason that has not been is told and
   // holds the start. Both are the pane's own: a box handed another pane (a small card's) takes that pane's, not those of the pane it left.
@@ -299,6 +307,8 @@ export function LeadStart({
     if (to !== from) moveBox(from, to);
     leaveTyping(to, box.current);
   }, []);
+  // The history's questions and team changes answer as they do in the conversation: only a button that has stood still takes a press.
+  useLayoutEffect(() => scroller.current ? settleClicks(scroller.current) : undefined, []);
   useDictation(terminalId, drawn, box, writable);
   const { paste, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box: draft, writable, input: box, hold: holdPane });
   const shown = position ? researcherHints(t) : hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);

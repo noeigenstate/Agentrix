@@ -180,7 +180,7 @@ test('public state shows saved light-ink SVG pictures in #f2f2f2 without rewriti
     const ctx = vm.createContext({ restorePlans: new Map(), readingHistory: { summary: () => null }, store: target, sessions: new Map(), startupErrors: new Map(), dispatchedOnly: () => null,
       terminalIds: p => [p.id], shownTerminalIds: p => [p.id], getBranch: () => 'main', t: text => text,
       localShell: () => ({ kind: 'powershell' }), process: { platform: 'win32', env: { AGENTRIX_DATA_DIR: 'isolated' } },
-      app: { getVersion: () => '1' }, windowZoom: null, macTitlebar: null });
+      app: { getVersion: () => '1' }, windowZoom: null });
     return Object.assign(ctx, createPublicState(ctx));
   };
   const context = makeContext(store);

@@ -840,7 +840,8 @@ test('a run that ended without handing back reads 没交回结果 with its last 
 
 // The owner: a role often hangs; its card should say so in red, and a click should offer to end it, end it and carry on, or wait.
 test('a stuck member has one red dot and its reason on the card and in the window head, and its card opens the stuck dialog with three actions', async t => {
-  const stuck = { since: NOW - 12 * 60_000 - 5_000, reason: 'silent', runId: 's' };
+  // Counted from now: on a slow computer the file is minutes old by this test.
+  const stuck = { since: Date.now() - 12 * 60_000 - 5_000, reason: 'silent', runId: 's' };
   const runs = { s: view('s', [step('say', 'learn', { said: '我在等测试跑完' })]) };
   const win = await open(t, { items: [task('s', 'frontend', { stuck })], runs, seat: null, panel: true });
   const calls = [], api = globalThis.window.agentrix;
@@ -942,17 +943,17 @@ test('a run whose process exited on its own reads 未完成 in its row, reason l
   }
 });
 
-test('a member whose run waits for the owner is amber with 等你确认 on its card, first in the list, and in its window head and task', async t => {
+test('a member whose run waits for the owner is amber with 待批准 on its card, first in the list, and in its window head and task', async t => {
   const items = [task('w', 'designer', { awaiting: 'owner' }), task('r', 'frontend')];
   const win = await open(t, { items, runs: { w: view('w', []) }, seat: null, panel: true });
   const cards = win.ui.all().filter(node => node.type === 'li' && classes(node).includes('team-member'));
   assert.deepEqual(cards.slice(1, 3).map(node => [String(node.props.title).split('\n')[0], classes(node)[1]]), [['设计师', 'is-awaiting'], ['前端', 'is-working']]);
-  assert.equal(win.ui.text(win.ui.byClass('team-member-badge')[0]), '等你确认');
+  assert.equal(win.ui.text(win.ui.byClass('team-member-badge')[0]), '待批准');
   win.windowRules.openMemberWindow({ projectId: 'p', seat: 'designer' }); await win.redraw();
   const head = win.ui.byClass('member-window-head')[0];
   assert.deepEqual(win.ui.all(head).filter(node => classes(node).includes('member-window-dot')).map(node => classes(node)[1]), ['is-waiting']);
-  assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '等你确认');
-  assert.deepEqual(win.ui.byClass('member-window-badge').map(node => [classes(node).includes('soft-tag'), win.ui.text(node)]), [[true, '等你确认']], 'the tag its card has');
+  assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '待批准');
+  assert.deepEqual(win.ui.byClass('member-window-badge').map(node => [classes(node).includes('soft-tag'), win.ui.text(node)]), [[true, '待批准']], 'the tag its card has');
   assert.deepEqual(classes(win.ui.byClass('member-window-tag')[0]).slice(1), ['is-waiting']);
   // The run's own record can say it first: a live row it reads as waiting is no longer drawn as running.
   assert.equal(win.windowRules.taskState({ terminalId: 't1', call: call([]), item: items[1] }, view('r', [], { state: 'waiting' })), 'waiting');

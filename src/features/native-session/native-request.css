@@ -19,7 +19,10 @@
 .native-request .native-stated:not(:last-child) > .native-facts { min-height: 0; margin-bottom: 0; overflow: auto; scrollbar-gutter: stable; }
 .native-request .native-facts:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control); }
 .native-request .native-facts > li + li { margin-top: 4px; }
-.native-request .native-more { display: none; }
+/* The mark that more follows lies over the last line in sight and takes no height. Where a box is cut short (a low card below, a card of the left column in
+   owner-questions.css) it is shown until the end is reached. */
+.native-request .native-more { display: none; align-self: flex-end; height: 20px; margin: -20px 0 0; padding: 0 8px; border-radius: var(--radius-control);
+  background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; pointer-events: none; }
 /* A question in a low card (the overview with 4 or more projects): its words stay pinned over the buttons while its options scroll under them, each question's
    over its own. They lie over the conversation's top fade and as wide as an option's hover ground. A long question scrolls by itself: --ask-title is what the
    card's header, one-line message box and buttons (163px together) leave of its height, one line at the least and never so much that no option fits under it.
@@ -61,10 +64,8 @@
   .native-request.is-command .native-stated:not(:last-child) { flex: none; height: auto; margin-bottom: 0; }
   .native-request.is-command .native-by { margin-top: 8px; }
   .native-request.is-command .native-stated + .native-by { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
-  /* What is cut says so over the last line in sight, taking no height, until the end is reached. */
   @container scroll-state(scrollable: bottom) {
-    .native-request.is-approval .native-more { display: block; order: 1; position: sticky; bottom: 0; align-self: flex-end; height: 20px; margin: -20px 0 0; padding: 0 8px;
-      border-radius: var(--radius-control); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; pointer-events: none; }
+    .native-request.is-approval .native-more { display: block; order: 1; position: sticky; bottom: 0; pointer-events: none; }
   }
 }
 @container project-slot (max-height: 244px) {

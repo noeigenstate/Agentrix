@@ -2,6 +2,7 @@ const { buildMacMenuTemplate } = require('./mac-menu.cjs');
 const { APP_NAME } = require('../shared/app-name.cjs');
 const { translate } = require('../i18n.cjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { placeWindowButtons } = require('./mac-titlebar.cjs');
 
 const createTranslator = getStore => (text, values) => translate(getStore()?.settings.language, text, values);
 
@@ -13,7 +14,7 @@ function createWindowHost(host) {
   // macOS draws its own window parts (the full-screen title strip, menus, dialogs) in the system appearance unless given dark.
   function applyNativeTheme() { if (platform() === 'darwin') host.nativeTheme.themeSource = 'dark'; }
   function updateStoreSettings(patch) {
-    const { store, sessions, updateBootstrapBackground, report, windowZoom, macTitlebar } = host;
+    const { store, sessions, updateBootstrapBackground, report, windowZoom } = host;
     const { uiZoom, language, shortcuts, claudeBackgroundTasks, autoUpdate } = store.settings || {};
     store.updateSettings(patch);
     if (claudeBackgroundTasks !== store.settings?.claudeBackgroundTasks) for (const session of sessions.values()) {
@@ -22,14 +23,14 @@ function createWindowHost(host) {
       }
     }
     // The settings IPC broadcasts after applying the window's new zoom.
-    if (uiZoom !== store.settings.uiZoom) windowZoom?.update();
+    if (uiZoom !== store.settings.uiZoom) {
+      windowZoom?.update();
+      placeWindowButtons(host);
+    }
     if (autoUpdate !== store.settings.autoUpdate) host.autoInstall?.settingsChanged();
     const languageChanged = language !== store.settings.language;
     if (languageChanged) trayMenu();
-    if (languageChanged || JSON.stringify(shortcuts) !== JSON.stringify(store.settings.shortcuts)) {
-      macTitlebar?.refresh();
-      if (platform() === 'darwin') rebuildMacMenu();
-    }
+    if (platform() === 'darwin' && (languageChanged || JSON.stringify(shortcuts) !== JSON.stringify(store.settings.shortcuts))) rebuildMacMenu();
   }
   let indicatorWindow = null, lastTitle = null, indicatorTray = null, lastIcon = null, lastTip = null;
   const trayIcons = new Map();

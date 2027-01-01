@@ -119,8 +119,8 @@
     "tests/motion-bounds.test.cjs",
     "tests/native-approval-probe.test.cjs",
     "tests/native-entries-update.test.cjs",
-    "tests/native-titlebar-style.test.cjs",
     "tests/newcomer-words.test.cjs",
+    "tests/open-latency-fixtures.test.cjs",
     "tests/oversized-record.test.cjs",
     "tests/owner-question-answer.test.cjs",
     "tests/owner-question-list.test.cjs",
@@ -183,7 +183,6 @@
     "tests/test-memory.test.cjs",
     "tests/test-output.test.cjs",
     "tests/themes-dialog-ground.test.cjs",
-    "tests/titlebar-navigate.test.cjs",
     "tests/typed-drafts.test.cjs",
     "tests/undeclared-names.test.cjs",
     "tests/update-countdown-view.test.cjs",
@@ -924,12 +923,6 @@
     }
   },
   "unresolvedImports": {
-    "electron/app/mac-titlebar.cjs": {
-      "targets": [
-        "../../native/mac-titlebar/build/Release/mac_titlebar.node"
-      ],
-      "reason": "Generated macOS native binary; native/build infrastructure changes are unowned and force a full run."
-    },
     "integration/role-artifacts.cjs": {
       "targets": [
         "./electron/session-files.cjs",

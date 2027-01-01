@@ -45,14 +45,14 @@ for (const agents of [1, 4, 8]) test(`${agents} working agents wake the window o
   assert.deepEqual([repeating.size, held.listeners], [0, 0], 'the last view closed leaves no timer and no listener');
 });
 
-test('a quota card in a minimized window reads nothing, and reads once when the window is back', t => {
+test('the usage in a minimized window reads nothing, and reads once when the window is back', t => {
   const { page, repeating, change, wakes } = idlePage(t);
   let reads = 0;
   const view = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: text => text },
     './native-bridge.ts': { nativeBridge: () => ({ usage: () => { reads++; return new Promise(() => {}); } }) },
-    './native-store.ts': { useUsageRevision: () => 0 }, './native-billing-link.ts': {}, './ResetQuota': {}, './Metric': {}, './cli-updates.ts': {} });
+    './native-store.ts': { useUsageRevision: () => 0 }, './cli-updates.ts': {} });
   stubGlobals(t, {}, () => view.dispose());
-  view.render('ApiUsage', { terminal: { id: 't', prompts: [] }, projectId: 'p' });
+  view.render('useProjectUsage', 'p');
   t.mock.timers.tick(0);
   assert.equal(reads, 1, 'read as it opens');
   page.documentElement.unseen = true; change();

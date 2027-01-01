@@ -5,6 +5,7 @@ import type { Count, Phase, RemoteRunView, RunProgress, RunStep, RunView } from 
 import { memoryLine } from '../../shared/memory-steps.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import type { Position } from '../../shared/position-panes.ts';
+import { WAIT_WORDS } from '../../shared/wait-words.ts';
 import type { CallRow } from './subagent-splits.ts';
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -76,7 +77,7 @@ export function taskState(row: CallRow | null, view: RunView | null): TaskState 
 // work in the waiting colour, never a failure.
 export const leftOpenStep = (run: object | null | undefined) => !!run && 'openStep' in run && run.openStep === true;
 export const openStepWord = (t: Translate) => t('已交回，有一步等确认');
-export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: '等你确认', done: '完成', failed: '未完成', stopped: '已停止' };
+export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: WAIT_WORDS.permission, done: '完成', failed: '未完成', stopped: '已停止' };
 // The run's state in words; a held one says what it waits for.
 export const heldFor = (row: CallRow | null) => row && isLiveRow(row) ? row.item.waitingFor ?? null : null;
 export function stateText(row: CallRow | null, state: TaskState, t: Translate, open = leftOpenStep(row?.item)) {
@@ -96,7 +97,7 @@ export function settledView(view: RunView | null, state: TaskState): RunView | n
 
 // ---- stages, 经过 and the counts ------------------------------------------------------------------------------------------------------------
 export const PHASE_WORDS: Record<Phase, string> = {
-  learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: '等你确认', report: '写汇报',
+  learn: '了解情况', research: '查资料', edit: '改文件', command: '运行命令', check: '跑检查', look: '看界面', ask: WAIT_WORDS.permission, report: '写汇报',
 };
 const phaseVisit = (phase: Phase, visit: number, t: Translate) => visit > 1 ? t('{phase}（第 {count} 次）', { phase: t(PHASE_WORDS[phase]), count: visit }) : t(PHASE_WORDS[phase]);
 

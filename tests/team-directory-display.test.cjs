@@ -24,9 +24,7 @@ const hooks = {
   useSyncExternalStore: (_subscribe, snapshot) => snapshot(), useRef: current => ({ current }), useMemo: make => make(),
   useCallback: callback => callback, useEffect: run => { const undo = run(); if (typeof undo === 'function') cleanups.push(undo); }, useLayoutEffect() {},
 };
-const keyCard = () => null;
-const stubs = new Map([['./RoutingKeyCard', { RoutingKeyCard: keyCard }], ['./ApiUsage', { ApiUsage: () => null }], ['./SeatsHost', { SeatsHost: () => null }],
-  ['./useRunView.ts', { useRunView: () => ({ view: null }) }]]);
+const stubs = new Map([['./useRunView.ts', { useRunView: () => ({ view: null }) }]]);
 const compiled = new Map();
 const resolveFrom = (from, name) => [name, `${name}.ts`, `${name}.tsx`].map(candidate => path.resolve(path.dirname(from), candidate))
   .find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
@@ -118,13 +116,6 @@ test('the Orchestrator’s idle line names its model by its catalog label, as ev
   assert.equal(indicator(html, '总指挥')[1], '待命 · Opus 5 (1M)');
 });
 
-test('the activity pane does not count a stuck run or one waiting for the owner as working', () => {
-  const { ActivityPane } = source('features/agents/ActivityPane.tsx');
-  const terminal = { id: 't1', cliActive: false, agentUsage: { calls: [call([item('a', 'developer'), item('b', 'designer', { stuck }), item('c', 'qa', { awaiting: 'y' })])] } };
-  const card = React.Children.toArray(ActivityPane({ terminal }).props.children).find(child => child.type === keyCard);
-  assert.deepEqual([...card.props.workingSeats], ['developer']);
-});
-
 test('in the stuck dialog 再等等 is a secondary button, as tall as the two ends and on the left', t => {
   stubWindow(t);
   const { StuckDialog } = source('features/agents/StuckDialog.tsx');
@@ -204,7 +195,7 @@ test('a member who handed back with a step open reads as handed back in the wait
   const cardOf = name => html.split('<li ').find(part => part.includes(`${name}</b>`));
   assert.match(cardOf('设计师'), /^class="team-member is-awaiting is-unread"/);
   assert.match(cardOf('设计师'), /team-member-preview">已交回，有一步等确认 · Task d</);
-  assert.doesNotMatch(cardOf('设计师'), /等你确认|未完成|出错需看/, 'the lead may settle it, so it does not claim the owner must');
+  assert.doesNotMatch(cardOf('设计师'), /待批准|未完成|出错需看/, 'the lead may settle it, so it does not claim the owner must');
   assert.match(cardOf('测试'), /^class="team-member is-failed is-unread"/);
   assert.match(cardOf('测试'), /未完成：尝试执行禁止的 Git 操作 · Task q/);
 });

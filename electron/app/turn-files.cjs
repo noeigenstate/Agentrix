@@ -29,9 +29,9 @@ const validTurn = turn => typeof turn?.id === 'string' && [turn.at, turn.end, tu
 const overlaps = (one, other) => one.at <= other.end && other.at <= one.end;
 const ours = file => file !== '.agentrix' && !file.startsWith('.agentrix/');
 
-// place: the project's folder and the time each call of Git has, { cwd, ms }.
-async function git({ cwd, ms }, ...args) {
-  return (await exec('git', args, { cwd, env: gitEnvironment(), windowsHide: true, timeout: ms, maxBuffer: GIT_BYTES })).stdout;
+// place: the project's folder, the time each call of Git has and what runs it, { cwd, ms, run }.
+async function git({ cwd, ms, run }, ...args) {
+  return (await run('git', args, { cwd, env: gitEnvironment(), windowsHide: true, timeout: ms, maxBuffer: GIT_BYTES })).stdout;
 }
 async function gitNames(place, command, ...args) {
   const names = (await git(place, command, '--name-only', '-z', '--no-renames', '--relative', ...args, '--', '.')).split('\0').map(name => name.trimStart());
@@ -117,7 +117,7 @@ function recordedTurns(project, userData, pane, from, until) {
 }
 
 // host: the app shell (main.cjs), read on every call. Nothing here makes a turn or the page wait, and nothing throws into them.
-function createTurnFiles(host, { folder, userData, now = Date.now, gitMs = () => GIT_MS }) {
+function createTurnFiles(host, { folder, userData, now = Date.now, gitMs = () => GIT_MS, runGit = exec }) {
   // states, by project: its turns, and up to when the project's record still has to be asked for earlier ones (`before`, null once it was).
   // A kept turn stands once for each of its tasks. `lost`: nothing says which of several its files belong to. `partial`: its commands were not compared,
   // as long as it runs, for good where it was cut off or Git gave no answer.
@@ -227,7 +227,7 @@ function createTurnFiles(host, { folder, userData, now = Date.now, gitMs = () =>
   // What a look at the project gives, null where there was none: the next turn tries again, but for a Git that is too slow again and again.
   async function attempt(project, work) {
     try {
-      const found = await work({ cwd: project.path, ms: gitMs() });
+      const found = await work({ cwd: project.path, ms: gitMs(), run: runGit });
       slow.delete(project.id);
       return found;
     } catch (error) {

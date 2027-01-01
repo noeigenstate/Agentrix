@@ -17,7 +17,7 @@ const load = rendererLoader({ '@phosphor-icons/react': icons, './Markdown': { Ma
   './useRunView.ts': { useRunView: () => ({ loaded: true, view: { runId: 'a', state: 'starting', steps: [], missing: 'not-started', progress: { counts: [], phases: [], stretches: [], current: null } } }) }, './useSeatNames.ts': { useTeam: () => team, useSeatNames: () => team.names } }, relative);
 
 const memory = { kind: 'resources', reason: 'memory', freePercent: 8 }, WORDS = '等待系统资源（内存剩余 8%）';
-const OWNERS = /等你确认|需要你决定|启动中 · 未确认|再等等|is-awaiting|is-waiting|is-unread/, CLOCK = /\d:\d\d/;
+const OWNERS = /待回答|待批准|待决定|启动中 · 未确认|再等等|is-awaiting|is-waiting|is-unread/, CLOCK = /\d:\d\d/;
 const started = Date.now() - 60_000;
 const item = (id, patch = {}) => ({ id: `dispatch:${id}`, state: 'starting', role: '执行', title: `任务 ${id}`, startedAt: started, endedAt: null, viewable: true, hidden: false,
   seat: 'backend', seatName: '后端', seatSource: 'declared', expected: null, ...patch });
@@ -46,6 +46,7 @@ test('the member card says the wait in place of the start, in the neutral mark, 
   assert.match(beside, /^class="team-member is-working"/);
   assert.match(beside, /team-member-preview">任务 b</);
   assert.match(beside, /activity-call-notice is-held"><span>任务 a<\/span>/, 'the 停止 names its run');
+  assert.match(card([item('a', { state: 'running', awaiting: 'owner' })]), OWNERS, 'one that does wait for the owner says so');
   assert.match(card([item('a')]), /is-working.*正在启动 · 任务 a/s, 'room again: it starts as before');
   const { heldStop } = load('src/features/agents/AgentCalls.tsx');
   elements(heldStop('t1', 'dispatch:a', '任务 a')).find(node => node.type === 'button').props.onClick();

@@ -12,6 +12,7 @@ import { ActivityPane } from '../agents/ActivityPane';
 import { SubagentChip } from '../agents/SubagentChip';
 import { followColumn, teamColumn } from '../agents/team-column.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
+import { followSeats } from '../../shared/routing-store.ts';
 import { brandIconOf } from '../agents/AgentBrandIcon.ts';
 import { toggleDictation, useVoice } from '../voice/voice-input';
 import { t } from '../../shared/i18n';
@@ -21,6 +22,8 @@ import { skipUnseenInCard } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
 import { projectState, resourceWords, type ProjectState } from '../../shared/project-state.ts';
+import { askingPanes, decisionWait, holdsRound, TaskMessages, taskMessages, WAIT_WORDS } from '../../shared/wait-words.ts';
+import { askQuestion } from '../owner-questions/question-list.ts';
 import { POSITION_NAMES, positionPanes } from '../../../electron/shared/positions.mjs';
 import { pressingPosition, type Pressing } from './position-badge.ts';
 
@@ -39,10 +42,9 @@ function membersText(items: ProjectState['items'], one: string, many: string) {
 const STATE_CLASS: Record<ProjectState['kind'], string> = { decide: 'is-decide soft-tag', awaiting: 'is-decide soft-tag', stuck: 'is-error', resources: '',
   working: 'is-working', review: 'is-review', error: 'is-error', complete: 'is-complete', idle: '' };
 
-function statusText(project: Project, { kind, items }: ProjectState, failed: boolean) {
+function statusText(project: Project, { kind, items, asks }: ProjectState, failed: boolean) {
   // What waits on the owner's answer comes first: an agent's message that calls the owner (@主人), an open question or a permission request.
-  if (kind === 'decide') return t('需要你决定');
-  if (kind === 'awaiting') return t('等你确认');
+  if (asks) return t(WAIT_WORDS[asks]);
   if (kind === 'stuck') return membersText(items, '{name} 卡住了', '{count} 个角色卡住了');
   if (kind === 'resources') return t('等待系统资源');
   if (kind === 'working') return items.length ? membersText(items, '{seat}处理中', '{count} 个角色处理中') : t('正在处理');
@@ -75,19 +77,29 @@ export function CompletedAgo({ at, live, title }: { at: number; live: boolean; t
 }
 
 // Expands a project as it was left, or (null) without the file left open in it, which would cover the conversation a badge or a terminal leads to.
-type OpenProject = (id: string, file?: null) => void;
+// false: the owner keeps what is open instead.
+type OpenProject = (id: string, file?: null) => void | Promise<boolean>;
+
+// The message the project's state is about, null while a request that holds a round comes before it.
+const askedIn = (project: Project) => project.terminals.some(holdsRound) ? null : project.awaitingDecision ?? null;
+// A badge that waits for the owner leads to the card of the question in the left column of its project, which is opened first. A change of the team has no card
+// there: its line in the conversation is gone to.
+async function showWait(project: Project, focused: boolean, onFocus: OpenProject) {
+  if (!focused && await onFocus(project.id, null) === false) return;
+  const decision = askedIn(project);
+  if (decision && decisionWait(decision, '') === 'permission') revealDecision(project.id, decision); else askQuestion(project.id);
+}
 
 // With two positions a badge that waits for the owner, by a question or a new answer, is the way to the conversation it waits in; it expands a small card.
 function PositionBadge({ project, pressing, className, status, focused, onFocus, children }: {
   project: Project; pressing: Pressing; className: string; status: string; focused: boolean; onFocus: OpenProject; children: ReactNode;
 }) {
-  const name = t(POSITION_NAMES[pressing.position]), decision = project.awaitingDecision;
-  const title = `${name} · ${pressing.badge.wait ? resourceWords(pressing.badge.wait, t) : decision?.excerpt || status}`;
+  const name = t(POSITION_NAMES[pressing.position]);
+  const title = `${name} · ${pressing.badge.wait ? resourceWords(pressing.badge.wait, t) : askedIn(project)?.excerpt || status}`;
   if (pressing.state !== 'decide' && pressing.state !== 'unread') return <span className={className} title={title}>{children}</span>;
   const show = () => {
-    if (!focused) onFocus(project.id, null);
+    if (pressing.state === 'decide') void showWait(project, focused, onFocus); else if (!focused) void onFocus(project.id, null);
     showPosition(project.id, pressing.position);
-    if (decision && decisionTerminal(project)?.id === pressing.pane.id) revealDecision(project.id, decision);
   };
   return <button type="button" className={`${className} status-button`} title={title} onClick={show} aria-label={[project.name, name, status].join(t('，'))}>{children}</button>;
 }
@@ -159,7 +171,7 @@ const layerOpen = () => [...document.querySelectorAll(LAYERS)].some(node => node
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
 
 // The right column over the conversation goes with an Esc or a click outside it, and its button gets the focus (ColumnPlace.close). Heard before the page:
-// the Esc would also stop the reply of the conversation under it. An Esc inside the column is its own (ActivityPane), one in the list of questions the list's.
+// the Esc would also stop the reply of the conversation under it. An Esc inside the column is its own (ActivityPane), and one in a question's card the card's.
 export function ColumnDismiss({ projectId }: { projectId: string }) {
   const covers = () => teamColumn()?.projectId === projectId && !!teamColumn()?.over, over = useSyncExternalStore(followColumn, covers, covers);
   useEffect(() => {
@@ -167,7 +179,7 @@ export function ColumnDismiss({ projectId }: { projectId: string }) {
     let outside = false;
     const keyed = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || layerOpen()
-        || (event.target as Element).closest('.activity-pane, dialog, .owner-questions')) return;
+        || (event.target as Element).closest('.activity-pane, dialog, .column-questions')) return;
       event.preventDefault(); event.stopPropagation();
       teamColumn()?.close();
     };
@@ -193,6 +205,13 @@ export function ColumnDismiss({ projectId }: { projectId: string }) {
     };
   }, [over]);
   return null;
+}
+
+// The called models of a lead that works alone. With a team (conductor mode) the right column tells of them.
+export function WithoutTeam({ projectId, children }: { projectId: string; children: ReactNode }) {
+  const [alone, setAlone] = useState(false);
+  useEffect(() => followSeats(projectId, null, info => setAlone(!info?.conductor)), [projectId]);
+  return alone ? children : null;
 }
 
 // Built after the click that expands the card, in a render of its own: with it, the flight's first frame waited for the whole pane. The card keeps its column free.
@@ -248,10 +267,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const restartable = project.terminals.some(terminal => terminal.status !== 'stopped');
   // A server's terminal that ended has lost its connection: its button says what the menu says.
   const reconnect = project.kind === 'ssh' && t('重新连接 SSH');
-  // A narrow window hides the pane in CSS; only its title-bar toggle hides these actions.
+  // Without the right column an expanded project keeps the menu alone of these; CSS shows it only where that column folds, or where there is none (workspace.css).
   const showHeaderActions = !focused || activityOpen;
-  // With two positions the menu stays without the right column; CSS shows it only where that column folds (workspace.css).
-  const showMenu = showHeaderActions || !!positionPanes(project);
   const hasTerminal = !!first?.sessionId;
   const stopped = first?.status === 'stopped' || first?.status === 'exited';
   const addTerminal = async () => {
@@ -260,9 +277,10 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   };
   const completionAge = project.lastCompletedAt === null ? Infinity : Date.now() - project.lastCompletedAt;
   // An answer of the Researcher shows as one while the manager works on.
-  const pressing = pressingPosition(project), working = pressing?.state !== 'unread' && project.cliActive && project.codexActivity === 'working';
+  const asking = useNativeValue(all => askingPanes(project.terminals, all));
+  const pressing = pressingPosition(project, asking), working = pressing?.state !== 'unread' && project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
-  const state = pressing?.badge ?? projectState(project), byMembers = state.items.length > 0;
+  const state = pressing?.badge ?? projectState(project, asking), byMembers = state.items.length > 0;
   // The time a round finished stands beside the words of one that did, and of a session at rest: not one that was stopped or not started (尚未启动).
   const halted = project.status === 'stopped' || (pressing ? pressing.state === 'stopped' : project.codexActivity === 'interrupted');
   const finished = state.kind === 'complete' || state.kind === 'review' || state.kind === 'idle' && !halted;
@@ -275,7 +293,6 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   }, [freshCompletion, project.lastCompletedAt]);
   // A new turn starts the edge and dot together; ordinary renders keep their clock.
   const signalKey = `${working ? 'working' : 'rest'}:${project.lastCompletedAt}`;
-  const decision = project.awaitingDecision ?? null;
   // Only a stop is an interruption: a turn that ended by an error failed, as the native session of the same run says (MainModel).
   const failed = useNativeValue(all => project.terminals.some(({ id, codexActivity, nativeRuntimeSessionId }) => {
     const native = codexActivity === 'interrupted' && nativeRuntimeSessionId ? all.get(id)?.model : null;
@@ -287,23 +304,20 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // A state of the members is not the Orchestrator's: a neutral mark stands in for its brand there.
   const speaker = pressing?.pane ?? project, Brand = byMembers ? UsersThree : speaker.cliActive && speaker.agent ? brandIconOf(speaker.agent) : null;
   const badge = <><span key={signalKey} className="status-dot" aria-hidden="true" />{Brand && <Brand size={12} aria-hidden="true" />}<span>{status}</span></>;
-  // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
+  // The word of a wait is the way to its question: it expands a small card (an explicit action, as the header is) and picks the pane that asks.
   const showDecision = () => {
-    if (!decision) return;
-    if (!focused) onFocus(project.id, null);
-    const terminal = decisionTerminal(project);
+    void showWait(project, focused, onFocus);
+    const terminal = project.terminals.find(holdsRound) ?? decisionTerminal(project);
     if (terminal) setActiveTerminal(project.id, terminal.id);
-    revealDecision(project.id, decision);
   };
   useEffect(() => {
     if (!menuOpen) return;
-    if (!showMenu) { setMenuOpen(false); return; }
     const dismiss = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) setMenuOpen(false); };
     document.addEventListener('pointerdown', dismiss);
     return () => document.removeEventListener('pointerdown', dismiss);
-  }, [menuOpen, showMenu]);
-  // A shortcut can open or leave the project under its menu, which would wait there, placed for the card's old size.
-  useEffect(() => setMenuOpen(false), [focused, hidden]);
+  }, [menuOpen]);
+  // A shortcut can open or leave the project under its menu, which would wait there, placed for the card's old size; so it would as the column goes.
+  useEffect(() => setMenuOpen(false), [focused, hidden, activityOpen]);
   // The chosen row goes with the menu, so the menu's button takes the focus first; a dialog the row opens gives it back there.
   const action = (callback: () => void) => { menu.current?.querySelector('button')?.focus({ preventScroll: true }); setMenuOpen(false); callback(); };
   const move = (step: -1 | 1) => action(() => {
@@ -331,7 +345,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
-    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''} ${reading ? 'has-reading' : ''} ${menuOpen && showMenu ? 'has-menu' : ''}`}
+    className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${state.kind === 'complete' ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''} ${reading ? 'has-reading' : ''} ${menuOpen ? 'has-menu' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
     tabIndex={-1}
     style={{ display: hidden ? 'none' : undefined }}
@@ -351,17 +365,18 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
       {finished && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {showHeaderActions && (pressing
         ? <PositionBadge project={project} pressing={pressing} className={badgeClass} status={status} focused={focused} onFocus={onFocus}>{badge}</PositionBadge>
-        : decision
-        ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
+        : state.kind === 'decide'
+        ? <button type="button" className={`${badgeClass} status-button`} title={askedIn(project)?.excerpt || status} onClick={showDecision}
+          aria-label={[project.name, status].join(t('，'))}>{badge}</button>
         : state.kind === 'review' && !focused
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id, null)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
-      {/* With two positions the first tab's parts lead to the members. */}
-      {focused && currentTerminal && !positionPanes(project) && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
+      {focused && currentTerminal && !positionPanes(project) && <WithoutTeam projectId={project.id}>
+        <SubagentChip terminal={currentTerminal} terminals={project.terminals} /></WithoutTeam>}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
         onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
-      {showMenu && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
+      <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
         <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
         {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
@@ -379,14 +394,14 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           <div className="menu-divider" />
           <button role="menuitem" className="danger-text" onClick={() => action(() => { onAction(api.removeProject(project.id)); })}><X size={16} />{t('移除项目')}<span className="menu-shortcut" aria-hidden="true">{shortcut('removeProject')}</span></button>
         </div>}
-      </div>}
+      </div>
     </header>
-    {focused && positionPanes(project) && <ColumnDismiss projectId={project.id} />}
+    {focused && <ColumnDismiss projectId={project.id} />}
     {imageHost && createPortal(<ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />, imageHost)}
-    <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
+    <TaskMessages.Provider value={taskMessages(project.work)}><ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id, null)} onAction={onAction}
-      onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} />
-    {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
+      onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} /></TaskMessages.Provider>
+    {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id} work={project.work}
       installations={project.kind === 'ssh' ? undefined : installations} />}
     {error && !told && <div className="panel-error"><Info size={12} /><span>{t(error)}</span></div>}
   </article>;

@@ -96,6 +96,16 @@ export async function switchContracts(output, stages) {
   }, timeout + 5000);
 }
 
+/** Waits until a button has stood still for as long as a press on an answer needs (settleClicks, src/features/native-session/NativeRequestCard.tsx). */
+export async function atRest(button) {
+  let place = '', since = 0;
+  await waitFor(async () => {
+    const now = JSON.stringify(await button.boundingBox());
+    if (now !== place) { place = now; since = Date.now(); }
+    return place !== 'null' && Date.now() - since >= 800;
+  }, 'the button to answer with stands still');
+}
+
 export async function prepareProviders(directory) {
   const bin = path.join(directory, 'bin'), cli = path.join(directory, 'fake-cli.cjs');
   await fs.mkdir(bin, { recursive: true });
@@ -726,7 +736,7 @@ async function recheckApp(output, stages) {
     await page.locator(`[data-project-id="${projects[1].id}"] .panel-name`).click(); await page.waitForTimeout(1200);
     measures.escCExpanded = { panelsWhileBExpanded: await panels(), aVisible: await views[0].evaluate(el => el.checkVisibility({ visibilityProperty: true })).catch(() => null) };
     await shot('esc-c-b-expanded');
-    await page.getByText('总览', { exact: true }).first().click(); await page.waitForTimeout(1200);
+    await page.locator('[data-nav="all"]').click(); await page.waitForTimeout(1200);
     measures.escCBack = { panelsAfterReturn: await panels(), aVisible: await views[0].evaluate(el => el.checkVisibility({ visibilityProperty: true })).catch(() => null) };
     await shot('esc-c-back-in-a');
     // (d) a dialog above: Esc in Settings is not the panel's.
@@ -830,7 +840,8 @@ async function run(output, stages) {
     await unsent.getByRole('button', { name: '取回', exact: true }).click();
     await waitFor(async () => (await box.inputValue()) === 'hello' && await unsent.count() === 0, '取回 brings the refused words back into the box');
     assert.equal(await page.locator('.activity-pane').count(), 0, 'typing in the card did not expand the project');
-    await request.getByRole('button', { name: '允许本次', exact: true }).click();
+    const allow = request.getByRole('button', { name: '允许本次', exact: true });
+    await atRest(allow); await allow.click();
     await waitFor(async () => request.locator('[role="alert"]').count().then(count => count > 0), 'an answer the main process refuses shows its reason and the card stays');
     await page.screenshot({ path: path.join(output, 'native-small-card.png') });
     checks.push('small card: a refused send waits among the unsent messages and comes back by 取回, the project stays small, a refused answer keeps the card');
@@ -846,12 +857,16 @@ async function run(output, stages) {
 
     await panelStage({ app, page, view, box, emit, event, output, checks, agent: 'claude' });
 
-    // Expanded: the activity pane shows the path and API usage card.
+    // Expanded: the settings of the right column show the path and API usage card.
     await page.locator(`[data-project-id="${project.id}"] .panel-name`).click();
-    await page.locator('.activity-api').waitFor({ timeout: 15000 });
-    assert.match(await page.locator('.activity-api').innerText(), /运行方式与额度/); assert.doesNotMatch(await page.locator('.activity-api').innerText(), /最近切换/, 'a switch that never happened has no row');
+    await page.locator('.team-settings-button:visible').click({ timeout: 15000 });
+    const team = page.locator('.team-settings:visible');
+    await team.getByText('运行方式与额度').first().waitFor({ timeout: 15000 });
+    assert.doesNotMatch(await team.innerText(), /最近切换/, 'a switch that never happened has no row');
     await page.screenshot({ path: path.join(output, 'native-expanded.png') });
-    checks.push('activity pane shows the usage card');
+    await page.keyboard.press('Escape');
+    await team.waitFor({ state: 'detached' });
+    checks.push('the right column’s settings show the usage card and close with Esc');
 
     // The settings page: the key field is a password field, nothing is saved here.
     await chooseFromAppMenu(page, '设置');

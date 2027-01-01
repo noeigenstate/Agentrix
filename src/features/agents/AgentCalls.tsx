@@ -391,7 +391,7 @@ function useRoutingInfo(projectId: string, terminalId: string) {
 }
 
 // The Agent tab's foot without a team: 团队与模型 stays at the bottom, so a routing file waiting for confirmation can always be opened and
-// confirmed (the activity pane's routing card is read-only), with the reason in words above the button.
+// confirmed, with the reason in words above the button.
 function TeamFoot({ projectId, terminalId }: { projectId: string; terminalId: string }) {
   const info = useRoutingInfo(projectId, terminalId), pending = routingUnsettled(info), hint = `team-config-hint-${projectId}`;
   return <div className="agent-team-foot">

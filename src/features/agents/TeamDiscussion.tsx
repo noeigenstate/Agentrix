@@ -8,22 +8,22 @@ import { allowedEffortsFor } from './routing-seats';
 import { routingError } from './RoutingReview';
 import { listed } from './SeatsBatch';
 import { ChangedMark } from './SeatsDetails';
-import type { ColumnState } from './TeamColumn';
+import type { SettingsState } from './TeamSettings';
 import { modelOptions } from './TeamColumnSeat';
 
-// The right column's row for how the project's researchers discuss a question: how many, who and on which models. It is part of the team's draft.
+// The row of the right column's settings for how the project's researchers discuss a question: how many, who and on which models. It is part of the team's draft.
 
-type Part = { state: ColumnState };
+type Part = { state: SettingsState };
 const headcount = (count: number) => t('{count} 人', { count });
 const numbers = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => ({ value: String(from + at), label: headcount(from + at) }));
 
-function settingText({ source }: ColumnState, setting?: DiscussionSetting) {
+function settingText({ source }: SettingsState, setting?: DiscussionSetting) {
   const { members, models } = setting ?? {}, several = !!models && models.length > 1;
   const modelText = models?.map(({ model, effort, count }) => [source.label(model), effortWord(effort, t)].filter(Boolean).join(' ') + (several ? ` × ${count ?? '?'}` : ''));
   return [!setting && t('默认'), headcount(people(setting)), members && listed(members.map(source.seatName)), modelText ? listed(modelText) : t('各用自己的模型')].filter(Boolean).join(' · ');
 }
 
-function problemText({ source }: ColumnState, problem: DiscussionProblem) {
+function problemText({ source }: SettingsState, problem: DiscussionProblem) {
   switch (problem.code) {
     case 'nobody': return t('团队里没有只读成员，现在讨论不了。请先添加一个只读角色。');
     case 'members': return t('{names} 已停用或能改文件，不能参加讨论。请在上面取消选择。', { names: listed(problem.ids.map(source.seatName)) });

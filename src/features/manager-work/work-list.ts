@@ -1,6 +1,7 @@
 // What the tasks handed to the manager say on the page (Project.work, electron/app/manager-work.cjs): their groups, their words and what is counted of them. Pure.
 import type { ManagerWork, OwnerQuestion, ProjectTerminal, WorkPart, WorkTask } from '../../shared/types';
 import { MARK_WORDS } from '../../shared/member-state.ts';
+import { WAIT_WORDS } from '../../shared/wait-words.ts';
 import type { PositionState } from '../../shared/position-state.ts';
 import { leadWorking } from '../../shared/project-state.ts';
 
@@ -16,7 +17,7 @@ export type ShownTask = Omit<WorkTask, 'parts'> & { parts: ShownPart[] };
 /** stopped: when a paused task was stopped, null where nobody knows. */
 export type WorkRow = { task: ShownTask; mark: WorkMark; stopped: number | null };
 /** The words of each state, in Chinese for t(). */
-export const WORK_WORDS: Readonly<Record<WorkMark, string>> = { asks: '需要你回答', working: '正在处理', settling: '正在商量', waiting: '等待开始',
+export const WORK_WORDS: Readonly<Record<WorkMark, string>> = { asks: WAIT_WORDS.task, working: '正在处理', settling: '正在商量', waiting: '等待开始',
   paused: '已暂停', done: '已完成', failed: '没有完成',
   awaiting: MARK_WORDS.awaiting, stuck: MARK_WORDS.stuck };
 export const PART_WORDS: Readonly<Record<PartMark, string>> = { waiting: '等待开始', working: '正在处理', done: '已交回', failed: '没有完成', stopped: '已停止',

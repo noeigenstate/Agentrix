@@ -81,7 +81,7 @@ test('the badge tells the more pressing position, and an unread answer shows whi
 
 test('a click on a waiting badge opens the position that waits; a working one is no button', t => {
   const asking = card(t, project(busy, { ...busy, needsInput: '允许运行命令？' }, { unread: 1 }));
-  assert.deepEqual([asking.badge.type, asking.badge.props['aria-label']], ['button', '示例商店，工程经理，需要你决定']);
+  assert.deepEqual([asking.badge.type, asking.badge.props['aria-label']], ['button', '示例商店，工程经理，待批准']);
   asking.badge.props.onClick();
   assert.deepEqual([asking.opened, asking.drawn.shown], [['p1'], [['p1', 'manager']]]);
   assert.equal(card(t, project(busy, busy)).badge.type, 'span');

@@ -176,15 +176,15 @@ function localShell(deps, shellCache, fresh = false) {
   return shellCache.current;
 }
 
-// A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the orchestrator seat's
-// (the seat was changed while the pane was not running) is resumed where it was and then moved to the seat with a
-// handoff, like any seat change: the settings never name a lead other than the one that runs.
+// A switch the last run left pending goes on. Without one, a conversation saved on another CLI than the one the owner chose as lead
+// (while the pane was not running) is resumed where it was and then moved to the seat with a handoff, like any seat change. A lead
+// nobody chose moves none: the conversation goes on with its own program (`savedLeads`).
 function reconcileSavedLead(deps, id, project, saved) {
   if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
   // The Researcher runs on a seat of its own.
   const pane = positionOf(project, id) === 'researcher' ? [id] : [];
-  const seat = saved?.nativeTransport && deps.routing?.seatsInfo?.(project?.id, ...pane)?.leadAgent;
-  if (seat && seat !== (saved.agent || deps.legacyRestoreAgent)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
+  const seats = saved?.nativeTransport && deps.routing?.seatsInfo?.(project?.id, ...pane), seat = seats?.leadAgent;
+  if (seat && !seats.savedLeads?.[id] && seat !== (saved.agent || deps.legacyRestoreAgent)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
 }
 
 function startSaved(deps, id, project, saved) {

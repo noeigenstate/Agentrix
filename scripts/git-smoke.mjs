@@ -63,12 +63,12 @@ try {
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'GIT_DRAFT_STAYS'"), project.id);
   const session = (await state()).projects[0].sessionId;
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'src', exact: true }).click();
   const appFile = page.getByRole('treeitem', { name: 'app.ts', exact: true });
   await waitFor(async () => (await appFile.getAttribute('data-git-tone')) === 'modified', 'file tree Git decorations');
   assert.equal(await page.getByRole('treeitem', { name: '待提交.txt', exact: true }).getAttribute('data-git-tone'), 'added');
-  assert.equal(await page.locator('.focus-sidebar').getByRole('button', { name: /设置/ }).count(), 0);
+  assert.equal(await page.locator('.focus-sidebar:visible').getByRole('button', { name: /设置/ }).count(), 0);
   assert.ok(await page.locator('.titlebar').getByRole('button', { name: 'Kapelo', exact: true }).isVisible());
   await page.screenshot({ path: path.join(output, 'explorer-status.png') });
   // The editor marks the lines changed but not staged, as the working-tree list has them: app.ts has one.
@@ -149,7 +149,7 @@ try {
   assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'narrow Git panel has no horizontal overflow');
   assert.equal((await state()).projects[0].sessionId, session);
   assert.ok((await page.evaluate(id => window.agentrix.attachTerminal(id), project.id)).value.data.includes('GIT_DRAFT_STAYS'));
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const count = await app.evaluate(() => globalThis.gitReads.status);
   await new Promise(resolve => setTimeout(resolve, 3400));
@@ -161,7 +161,7 @@ try {
   assert.equal(await panel.locator('.git-working h3').textContent(), '未提交更改3');
   await panel.getByRole('button', { name: /查看提交.*合并工具栏功能/ }).click(); await panel.locator('.git-commit-detail').getByText('feature.txt', { exact: true }).waitFor();
   await page.screenshot({ path: path.join(output, 'ssh-git.png') });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.getByRole('button', { name: `进入 ${plain.name}`, exact: true }).click();
   await page.getByRole('button', { name: 'Git 历史', exact: true }).click();
   await panel.getByText('此项目不是 Git 工作区', { exact: true }).waitFor();
@@ -169,7 +169,7 @@ try {
   // is picked. The choice is an ordinary edit: Ctrl+Z undoes it, and it is saved like any other edit.
   const conflicted = 'top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nbottom\n', resolved = 'top\ntheirs\nbottom\n', conflictFile = path.join(plain.path, '冲突.txt');
   await fs.writeFile(conflictFile, conflicted);
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
   await page.getByRole('treeitem', { name: '冲突.txt', exact: true }).click();
   const conflictEditor = page.getByRole('textbox', { name: '文件编辑器', exact: true });

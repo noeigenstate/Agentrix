@@ -165,7 +165,7 @@ try {
   await panel(0).getByRole('button', { name: `进入 ${names[0]}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.screenshot({ path: path.join(output, 'focused-explorer.png') });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await release();
   await waitFor(async () => panel(0).evaluate(node => node.classList.contains('attention-active')), 'a new completion lights its card');

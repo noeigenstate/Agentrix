@@ -21,7 +21,7 @@ import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
 import { TeamButton, effortWord, failureText, heldStop, lateNotice, rateValue, stopLabel, stopNote, stopWorker } from './AgentCalls';
-import { useLeadSwitch, useMainTurn } from './MainModel';
+import { useLeadSwitch, useLeadWait, useMainTurn } from './MainModel';
 import { agentOfModel, modelRow, runningFast } from './routing-seats.ts';
 import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
@@ -30,13 +30,14 @@ import {
   type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, memberRequest, roomMention, seatModel, stuckChange,
   teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
+import { WAIT_WORDS } from '../../shared/wait-words.ts';
 import { canStop, leftOpenStep, openMemberWindow, openStepWord, stoppedEnd, taskKey } from './member-window.ts';
 import { stuckReason, useStuckDialog } from './StuckDialog';
 import './team-directory.css';
 
 type Status = Member['status'];
 type Menu = { seat: string; x: number; y: number; opener: HTMLElement | null };
-const STATUS_WORDS: Record<Status, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', resources: '等待系统资源', failed: '出错需看', offline: '离线', idle: '待命' };
+const STATUS_WORDS: Record<Status, string> = { awaiting: WAIT_WORDS.permission, stuck: '卡住了', working: '干活中', resources: '等待系统资源', failed: '出错需看', offline: '离线', idle: '待命' };
 
 // One card: avatar with its one status mark (a dot, or a clock while offline), the name (×N, 临时), one indicator, one line; the hover buttons and
 // anything under it follow. An unread reply draws its time and line stronger instead of a second dot.
@@ -65,8 +66,9 @@ function Card({ avatar, status, unread, name, count = 0, temporary, indicator, p
 }
 
 // A stuck call's time stands still at its whole minutes; a running one's says in its tooltip that it is time taken.
-function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number) {
-  if (kind.kind === 'awaiting') return <span className="team-member-badge soft-tag">{t('等你确认')}</span>;
+// waits: the word of what one that waits for the owner waits with.
+function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number, waits = STATUS_WORDS.awaiting) {
+  if (kind.kind === 'awaiting') return <span className="team-member-badge soft-tag">{t(waits)}</span>;
   if (kind.kind === 'stuck') return <span>{t('卡了 {minutes} 分钟', { minutes: kind.at! })}</span>;
   if (kind.kind === 'elapsed') { const clock = elapsedClock(kind.at!); return <time title={t('用时 {time}', { time: clock })}>{clock}</time>; }
   return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
@@ -167,7 +169,7 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   terminal: ProjectTerminal | undefined; info: SeatsInfo | null; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null;
   alone: boolean; act: Actions;
 }) {
-  const turn = useMainTurn(terminal), presence = leadPresence(info), switching = useLeadSwitch(terminal, info);
+  const turn = useMainTurn(terminal), presence = leadPresence(info), switching = useLeadSwitch(terminal, info), waits = useLeadWait(terminal);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
   // Named as every member's model is: its catalog label.
   const name = model ? modelLabel(info?.catalog ?? [], model) : null;
@@ -176,7 +178,7 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   const queued = turn?.prompts.filter(prompt => prompt.state !== 'working').length ?? 0;
   const doing = turn?.working ? t('处理中：{summary}', { summary: summaryShown(turn.working.summary, t) }) : turn?.background ? turn.summary
     : terminal?.action && !terminal.action.done ? actionText(terminal.action) : t('正在处理');
-  const preview = status === 'offline' && presence ? offlineWords(presence, t) : !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t('等待你确认')
+  const preview = status === 'offline' && presence ? offlineWords(presence, t) : !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t(waits)
     : status === 'working' ? doing + (queued ? t('（另有 {count} 条排队）', { count: queued }) : '') : name ? t('待命 · {model}', { model: name }) : t('待命');
   const since = knownTime(turn?.working?.at), ended = leadEndedAt(terminal);
   const indicator = status === 'awaiting' ? { kind: 'awaiting' as const } : status === 'working' && since ? { kind: 'elapsed' as const, at: now - since }
@@ -186,8 +188,8 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   const title = [t('总指挥'), [name, effortWord(settings?.effort), settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, switching, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
-  return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
-    label={[t('总指挥'), t(STATUS_WORDS[status]), preview, switching].filter(Boolean).join(t('，'))} onOpen={onOpen}
+  return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now, waits)} preview={preview} title={title}
+    label={[t('总指挥'), t(status === 'awaiting' ? waits : STATUS_WORDS[status]), turn?.cli.waiting && !turn.cli.message ? null : preview, switching].filter(Boolean).join(t('，'))} onOpen={onOpen}
     onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />}>
     {switching && <p className="team-member-notice" role="status">{switching}</p>}
   </Card>;

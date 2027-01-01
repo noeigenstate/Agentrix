@@ -144,7 +144,7 @@ try {
   assert.ok(await host.evaluate(node => node === globalThis.motionTerminal));
   const full = await panel.boundingBox();
   await holdMotion(panel);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForSelector('[data-focus-motion="closing"] [data-focus-flight]');
   await page.waitForFunction(({ id, viewport }) => {
     const panel = document.querySelector(`[data-project-id="${id}"]`);
@@ -212,10 +212,10 @@ try {
   assert.equal(await page.locator('.project-panel:visible').count(), projects.length);
   await page.locator(`[data-project-id="${projects[0].id}"] .panel-name`).click();
   await settled(true); await landed(projects[0].id);
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
   await page.getByLabel('文件编辑器', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1000, 700));
   await settled(false); await landed(projects[0].id);
   assert.equal(await page.locator('.file-preview').count(), 0);
@@ -225,7 +225,7 @@ try {
   await panel.locator('.panel-name').click();
   await page.waitForSelector('[data-focus-flight]');
   await settled(true); await landed(id);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   console.log('PASS: default smooth zoom remains enabled when Windows reduces system animations');
 
   await openSettings(page);
@@ -235,7 +235,7 @@ try {
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   await panel.locator('.panel-name').click(); await settled(true);
   assert.equal(await page.locator('[data-focus-flight]').count(), 0);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   await landed(id); assert.deepEqual(errors, []);
   console.log('PASS: choosing follow-system respects reduced motion');
 
@@ -245,7 +245,7 @@ try {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await panel.locator('.panel-name').click(); await settled(true);
   assert.equal(await page.locator('[data-focus-flight]').count(), 0);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   const persisted = JSON.parse(await fs.readFile(path.join(dataDir, 'workspace.json'), 'utf8'));
   assert.equal(persisted.settings.focusAnimation, 'off');
   console.log('PASS: animation can be disabled and the preference persists');

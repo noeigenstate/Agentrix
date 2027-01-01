@@ -55,7 +55,7 @@ export function TeamChange({ change, name, lead, projectId, terminalId }: {
     <div className={`room-wake room-team${asking ? ' is-asking' : ''}`} role="group" aria-labelledby={id}>
       <span ref={line} id={id} className="room-team-words" role="status" tabIndex={-1}>{changeWords(change, lead, name)}</span>
       {choices.length > 0 && <span className="room-team-answers">{choices.map(choice => <button key={choice} type="button" disabled={held}
-        className={asking ? 'button small' : 'room-wake-open'} onClick={(event: MouseEvent<HTMLElement>) => answer(choice, event.currentTarget)}>{t(ANSWERS[choice])}</button>)}</span>}
+        className={`press-settled ${asking ? 'button small' : 'room-wake-open'}`} onClick={(event: MouseEvent<HTMLElement>) => answer(choice, event.currentTarget)}>{t(ANSWERS[choice])}</button>)}</span>}
       {error && <span className="room-team-error" role="alert">{error}</span>}
     </div>
   </div>;

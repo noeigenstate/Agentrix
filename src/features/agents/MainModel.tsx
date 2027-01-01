@@ -13,6 +13,7 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { splitNotes, summaryShown } from '../../shared/message-notes.ts';
 import { routedLead } from '../../shared/lead-routing-notices.ts';
 import { leadState } from './lead-state.ts';
+import { paneWait, requestWait, WAIT_WORDS } from '../../shared/wait-words.ts';
 import { followSeats } from './routing-store.ts';
 
 const agentLabel = (agent: ProjectTerminal['agent']) => adapterOf(agent ?? 'codex')?.manifest.label ?? agent ?? 'codex';
@@ -41,6 +42,12 @@ export function useMainTurn(terminal: ProjectTerminal | undefined) {
   const last = source ? current : workedPrompts.get(terminal.id);
   const ended = !prompts.length && (activity === 'complete' || activity === 'interrupted') && last?.session === terminal.sessionId ? last : null;
   return { terminal, cli, activity, prompts, working, background, summary, ended };
+}
+
+// The word of what a lead that waits for the owner waits with.
+export function useLeadWait(terminal: ProjectTerminal | undefined) {
+  const asks = requestWait(useNativeEntry(terminal?.id ?? '')?.model?.requests) === 'question';
+  return WAIT_WORDS[terminal && paneWait(terminal, '', asks) || 'permission'];
 }
 
 // The routing the conversation was started under and the one saved now, for the heading and the lead's chosen model.
@@ -139,7 +146,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const native = useNativeEntry(terminal.id)?.model;
   const failedEnd = activity === 'interrupted' && !!terminal.nativeRuntimeSessionId
     && native?.identity?.runtimeSessionId === terminal.nativeRuntimeSessionId && native.turn.status === 'failed';
-  const switching = useLeadSwitch(terminal, seats);
+  const switching = useLeadSwitch(terminal, seats), waits = useLeadWait(terminal);
   const action = terminal.action, running = !!action && !action.done && activity === 'working';
   // A round with no time (null, or 0 from an older main) falls back to the last completion.
   const endedAt = terminal.mainTurn?.updatedAt || terminal.lastCompletedAt || null;
@@ -158,7 +165,8 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const held = terminal.nativeMode === 'agy-acp' ? '本轮结束后发出' : '排队中';
   const rows = [
     cli.waiting && <li key="waiting" className="is-idle" role="status">
-      <span className="activity-row-icon"><WarningCircle size={14} /></span><p>{terminal.needsInput == null && <span className="activity-call-role">{t('需要你决定')}</span>}{cli.message || t('等待你确认')}</p><span />
+      <span className="activity-row-icon"><WarningCircle size={14} /></span>
+      <p>{(terminal.needsInput == null || !cli.message) && <span className="activity-call-role">{t(waits)}</span>}{cli.message}</p><span />
     </li>,
     background && task(CALL_STATES.running.icon, 'is-working', '', summary, background.text, elapsedClock(now - background.at)),
     activity === 'working' && !working && !background && task(CALL_STATES.running.icon, 'is-working',
@@ -172,7 +180,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
     const summary = summaryShown(prompt.summary, t);
     const active = prompt.state === 'working' && activity === 'working', waiting = prompt === working && activity === 'waiting';
     return task(active ? CALL_STATES.running.icon : <Circle size={14} aria-hidden="true" />, active ? 'is-working' : waiting ? 'is-idle' : 'is-queued',
-      t(active ? '处理中' : waiting ? '等待你确认' : prompt.state === 'delivered' ? '已送达' : held), summary, splitNotes(prompt.text).text || summary, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
+      t(active ? '处理中' : waiting ? waits : prompt.state === 'delivered' ? '已送达' : held), summary, splitNotes(prompt.text).text || summary, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
   }
   return <section className="activity-card activity-main agent-team-group" aria-label={t('主模型')}>
     <h4>{seats?.conductor === false ? t('主模型') : currentLanguage() === 'en' ? t('Agent 面板 · 总指挥') : t('总指挥')}</h4>

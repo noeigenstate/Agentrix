@@ -33,7 +33,6 @@ const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
 const { registerWindowContents, registerWindowLifecycle, windowPlace, setShortcutRecording } = require('./app/window-events.cjs');
 const { registerWindowZoom } = require('./app/window-zoom.cjs');
-const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createAttachedFiles } = require('./app/attached-files.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
@@ -164,7 +163,6 @@ setConversationTranslator(t);
 // The one budget of memory and CPU every local child process asks before it starts.
 const processBudget = createProcessBudget({ report: error => report(t(String(error?.message || error))), onLoad: () => broadcast() });
 let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, autoInstall, projectImageAuto, windowZoom, dashboardWindow = null;
-let macTitlebar = null;
 const sessions = new Map();
 const memberAvailability = createMemberAvailability({
   getRouting: () => routing, getAgents: () => agents, getClaudeRuntime: () => claudeRuntime,
@@ -206,7 +204,7 @@ let updating = false;
 const refreshProxy = () => adoptSystemProxy({ session: electronSession.defaultSession }).catch(() => console.warn('System proxy unavailable'));
 const { findProject, folderOf, publicState: readPublicState, reorderTerminals, disposeProjectTerminals } = createPublicState({
   app, t, sessions, startupErrors, restorePlans, getBranch, processBudget,
-  get store() { return store; }, get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; },
+  get store() { return store; }, get windowZoom() { return windowZoom; },
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
   get nativeSessions() { return nativeSessions; }, get managerWork() { return host.managerWork; },
 });
@@ -254,7 +252,7 @@ const { windowBackgroundColor, applyNativeTheme, updateStoreSettings, updateIndi
   macMenu, trayMenu, showWindow, notifyCompletion, updateListener } = createWindowHost({
   nativeTheme, nativeImage, app, Menu, path, root, t, send, updateBootstrapBackground, sessions, report,
   get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; }, get autoInstall() { return autoInstall; },
-  get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; }, get updateManager() { return updateManager; },
+  get windowZoom() { return windowZoom; }, get updateManager() { return updateManager; },
   get dashboardWindow() { return dashboardWindow; },
   get requestQuit() { return requestQuit; }, get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
 });
@@ -715,7 +713,7 @@ app.whenReady()
       leadPositions: { split: host.leadPositions.splitAndOpen, join: host.leadPositions.join }, letters: host.letters, stopManager: host.stopManager,
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
-      get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
+      get window() { return window; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       get quitting() { return quitting; }, set quitting(value) { carryOn.installing(value); quitting = value; },
       set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; }, set voiceSegments(value) { voiceSegments = value; },
@@ -731,7 +729,7 @@ app.whenReady()
     const windowStartup = {
       // One the owner had in front comes back there, without the focus: with no windows listed it is put behind none.
       openAs, desktopCapturer: openAs?.front ? { getSources: async () => [] } : desktopCapturer,
-      store, applyNativeTheme, registerMacTitlebar,
+      store, applyNativeTheme,
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
@@ -739,7 +737,6 @@ app.whenReady()
       log: line => host.diagnosticLog?.record(line), showRendererFailure: () => dialog.showErrorBox(t('Kapelo 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Kapelo。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get updateManager() { return updateManager; }, get window() { return window; }, set window(value) { window = value; },
-      set macTitlebar(value) { macTitlebar = value; },
       get windowZoom() { return windowZoom; }, set windowZoom(value) { windowZoom = value; },
       set dashboardWindow(value) { dashboardWindow = value; },
       get tray() { return tray; }, set tray(value) { tray = value; },

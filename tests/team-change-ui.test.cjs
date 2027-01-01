@@ -73,7 +73,7 @@ test('one change is one item under its entry id: an answer updates it, and a lat
   assert.deepEqual([settled.items.length, settled.ids], [1, ['s:room:team:c1']], 'an earlier conversation’s change stays in its history');
 });
 
-test('a waiting change stays at the end of the conversation, shows on a small card and is where 需要你决定 goes; answered, it stands by its time', () => {
+test('a waiting change stays at the end of the conversation, shows on a small card and is where the badge goes; answered, it stands by its time', () => {
   const pushed = [];
   globalThis.window = { agentrix: { room: { onEntries: listener => { pushed.push(listener); return () => {}; } } } };
   const hooks = { ...React, useEffect: run => run(), useMemo: make => make(), useRef: current => ({ current }), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };

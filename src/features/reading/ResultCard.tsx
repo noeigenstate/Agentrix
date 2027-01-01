@@ -18,6 +18,7 @@ import { onReaderScroll } from './message-menu.ts';
 import { copyTold } from './useStickToBottom.ts';
 import { isTypedCommand } from './pending-prompts.ts';
 import { revealDecision } from '../../shared/owner-mention.ts';
+import { DecisionWord } from '../../shared/wait-words.ts';
 
 const MENU_WIDTH = 224, MENU_GAP = 4, EDGE = 8;
 // The slash command a line runs ("/effort" of "/effort high"), or '' for anything else.
@@ -233,13 +234,13 @@ export function StepState({ running, failed, filled = false, stopped = false, un
     : <CheckCircle size={16} weight={filled ? 'fill' : 'regular'} className="reading-step-state" aria-label={t('已完成')} />;
 }
 
-// 需要你决定 at the end of a pane's conversation, where its other waiting states are, while main waits on the owner's answer to an agent's message
+// What a message asks, in the word of its wait, at the end of a pane's conversation, where its other waiting states are, while main waits on the owner's answer to an agent's message
 // (@主人), with what it asks; a click goes to that message. It locks nothing: the message box stays open. History never carries it (main sets it for live messages only).
 export function OwnerDecisionLine({ projectId, decision }: { projectId: string; decision: OwnerDecision | null }) {
   if (!decision) return null;
   const asked = decision.excerpt.replace(/^@\S+[\s:：]*/, '');
   return <div className="reading-status is-waiting reading-decision" role="status">
-    <button type="button" className="text-button" title={decision.excerpt || undefined} onClick={() => revealDecision(projectId, decision)}>{t('需要你决定')}</button>
+    <button type="button" className="text-button" title={decision.excerpt || undefined} onClick={() => revealDecision(projectId, decision)}><DecisionWord decision={decision} t={t} /></button>
     {asked && <span>{asked}</span>}
   </div>;
 }

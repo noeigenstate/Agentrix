@@ -235,7 +235,7 @@ test('a run stopped midway is one note of the change of task, never the role’s
 test('the role’s line, question and own message stay under its name; a run that ended with nothing handed back says how it ended and how long it took', () => {
   const sent = role('backend', 'run-b');
   const waiting = drawRun(live.liveItems([dispatch('run-b', 'backend', 'waiting', 1, { speaker: sent }), question('run-b', 'backend', 3)])[0]);
-  assert.match(waiting.split('reading-step-label">后端')[1], /room-run-dot is-waiting.*等你确认<\/span> backend 的任务<\/span><\/button>.*用哪种颜色？.*去确认/s,
+  assert.match(waiting.split('reading-step-label">后端')[1], /room-run-dot is-waiting.*待批准<\/span> backend 的任务<\/span><\/button>.*用哪种颜色？.*去确认/s,
     'waiting: the line says so with no clock, the question under it');
   assert.doesNotMatch(waiting, /room-run-clock|收到，开始处理。/);
   const back = drawRun(live.liveItems([dispatch('run-b', 'backend', 'done', 1, { speaker: sent, endedAt: at(4) }), handback('run-b', 'backend', 4)])[0]);
@@ -324,7 +324,7 @@ test('the decision a report leaves stands apart under its opening, with main’s
   assert.doesNotMatch(draw([decided, earlier]), /报错提示放哪里/, 'a question asked while it worked is not taken for the decision');
   const css = readCss('src/features/room/room-report.css');
   assert.deepEqual(css.declarations.filter(({ selector, property }) => selector.includes('decide') && /^(?:background|border|box-shadow|color$)/.test(property)).map(({ selector, property, value }) => [selector, property, value]),
-    [['.room-report-decide-label', 'color', 'var(--text-2)']], 'no box: the look of the lead’s 需要你决定 line, its label in a text button’s ink');
+    [['.room-report-decide-label', 'color', 'var(--text-2)']], 'no box: the look of the lead’s 待回答 line, its label in a text button’s ink');
   assertRule(css, '.room-report-decide-head', { flex: 'none' });
 });
 

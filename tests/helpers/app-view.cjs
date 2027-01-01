@@ -10,6 +10,7 @@ function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bri
   const subscribe = () => noop, answer = async () => ({ ok: true });
   let view;
   stubGlobals(t, {
+    matchMedia: globalThis.matchMedia ?? (() => ({ matches: false })),
     document: { addEventListener: noop, removeEventListener: noop, ...dom },
     window: { addEventListener: (name, listener) => listeners.set(name, listener), removeEventListener: noop, agentrix: {
       onState(fn) { fn(workspace); return noop; },
@@ -28,7 +29,8 @@ function appView(t, { project = { id: 'p', name: 'Fixture', terminals: [] }, bri
     './useWorkspaceAppearance': { useWorkspaceAppearance: noop }, './VoiceButton': { VoiceOverlay: noop }, './SystemLoadNotice': { SystemLoadNotice: noop },
     './i18n': { t: text => text, applyLanguage: noop }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' }, './platform': {}, './shortcuts': { applyShortcuts: noop, shortcut: noop },
     './grid-navigation': { gridColumns: () => 1 }, './voice-input': {}, './UsageGuide': {}, './GuideTour': {},
-    './AppMenu': { AppMenu: noop }, './native-style': { useNativeTitlebarStyle: noop }, './IconButton': { IconButton: noop },
+    './AppMenu': { AppMenu: noop }, './ProjectPath': { ProjectPath: noop }, './ColumnQuestions': { ColumnQuestions: noop },
+    './native-store.ts': { useNativeValue: select => select(new Map()), nativeShown: () => true }, './IconButton': { IconButton: noop },
     './file-popup': { usePopup: noop }, './ProjectPanel': { ProjectCard: noop }, './keep-unchanged': require('../../src/shared/keep-unchanged.ts'),
     './SettingsDialog': { SettingsDialog }, './app-commands': {}, ...overrides,
   });

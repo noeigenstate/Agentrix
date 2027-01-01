@@ -1,6 +1,7 @@
 const path = require('node:path');
 const { minWidth, minHeight } = require('../window-zoom.json');
 const { APP_NAME } = require('../shared/app-name.cjs');
+const { placeWindowButtons } = require('./mac-titlebar.cjs');
 const electronDir = path.join(__dirname, '..');
 
 function createMainWindow({ BrowserWindow, t, windowBackgroundColor, root, process = globalThis.process }) {
@@ -29,18 +30,18 @@ async function putBehind(desktopCapturer, window) {
 }
 
 function openMainWindow(host, shellIcon) {
-  const { store, applyNativeTheme, registerMacTitlebar, t, send, broadcast, process = globalThis.process,
+  const { store, applyNativeTheme, t, send, broadcast, process = globalThis.process,
     appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow, ipcMain, devUrl,
     dashboard, windowBackgroundColor, registerWindowContents, Menu,
     clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators } = host;
   applyNativeTheme();
   const window = host.window = createMainWindow(host);
-  host.macTitlebar = registerMacTitlebar({ window, t, send, broadcast, getShortcuts: () => store.settings.shortcuts });
   if (process.platform === 'win32') window.setAppDetails({ appId: appUserModelId, appIconPath: shellIcon, appIconIndex: 0,
     relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${root}"`,
     relaunchDisplayName,
   });
-  host.windowZoom = registerWindowZoom({ window, screen, getZoom: () => store.settings.uiZoom, broadcast });
+  host.windowZoom = registerWindowZoom({ window, screen, getZoom: () => store.settings.uiZoom, broadcast: () => { placeWindowButtons(host); broadcast(); } });
+  placeWindowButtons(host);
   host.dashboardWindow = createDashboard({ app, root, BrowserWindow, ipcMain, devUrl, t, records: dashboard,
     getProjects: () => store.projects, getSettings: () => store.settings, getMainWindow: () => window,
     getUiZoom: () => host.windowZoom?.percent ?? 100, backgroundColor: windowBackgroundColor });

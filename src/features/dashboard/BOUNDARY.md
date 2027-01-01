@@ -24,6 +24,7 @@ content, not interface; a model is also told apart by its shape and its name, so
 ## May import
 - `src/shared/**`
 - `src/features/shortcuts/shortcuts.ts`
+- `src/features/titlebar/menu-keys.ts` (the arrows in the app menu)
 
 ## Invariants
 - The page is one page of three charts with only the project and time-range filters — the dashboard answers one question — test: `tests/dashboard-ui.test.cjs` › "one page with three charts top to bottom and only the project and time-range filters"

@@ -168,7 +168,7 @@
   background: linear-gradient(to right, var(--bg-titlebar), transparent) left / var(--space-2) 100% no-repeat var(--bg-aside); }
 .activity-pane { top: var(--pane-top); bottom: 0; display: flex; flex-direction: column; min-height: 0; }
 .project-panel.has-activity::before { content: ''; top: 0; height: var(--pane-top); }
-/* In focus with the pane open, the pane rises to the header's row: its first line (the 「运行方式与额度」 title) is centred on the 「···」 button and on the sidebar's first line (panel pad +
+/* In focus with the pane open, the pane rises to the header's row: its first line (the 「团队」 head) is centred on the 「···」 button and on the sidebar's first line (panel pad +
    6px padding + half its 20px line = the middle of the 40px header, raised 4px; files.css's .explorer-title stands there),
    and the header's state tag is not shown there. The 「···」 glyph's ink (its 20px icon has 6px of box and 3.4px of ink margin to the 32px button) ends on the
    pane's right text edge, the button overhanging into the gutter; the pane's first line stops 36px short of that edge so it never runs under the button. The header lets clicks through
@@ -187,19 +187,17 @@
   @container project-slot (max-width: 820px) { .focus-mode .project-panel.has-activity .reading-view { --reading-left: 12px; --reading-right: 12px; } }
 }
 @media (max-width: 1000px) { .project-panel.has-activity .panel-terminal-area { margin-right: 0; } .activity-pane, .project-panel.has-activity::before { display: none; } }
-/* The right column that sets the team (two positions, App.tsx): its longest English row needs 352px. Folded, it opens over the conversation, which keeps
+/* The right column (App.tsx). Folded, it opens over the conversation, which keeps
    the place it has without it; of the header's controls only the 「···」 button stands on it, and stays in that place as the column closes. */
-.has-team-column .project-panel { --activity-width: clamp(352px, 34cqi + 24px, 364px); }
 .app-shell.has-team-over .project-panel.has-activity .panel-terminal-area { margin-right: 0; }
 .app-shell.has-team-over .project-panel.has-activity::before { display: none; }
 .app-shell.has-team-over .project-panel.has-activity .panel-header { z-index: 6; margin: -4px 0 4px; padding-right: 0; pointer-events: none; }
 .app-shell.has-team-over .project-panel.has-activity .panel-header > * { visibility: hidden; }
 .app-shell.has-team-over .project-panel.has-activity .panel-header > .panel-menu-anchor { margin-right: calc(14.6px - var(--panel-pad)); visibility: visible; }
-/* Closed, the column leaves the button in its place, in the free margin beside the conversation, only where it folds (App.tsx, NARROW and CROWDED). */
+/* Closed, the column leaves the button in its place, in the free margin beside the conversation, only where it folds (App.tsx, NARROW). */
 .focus-mode.has-team-column .project-panel:not(.has-activity) .panel-header { margin: -4px 0 4px; padding-right: 0; }
 .focus-mode.has-team-column .project-panel:not(.has-activity) .panel-menu-anchor { margin-right: calc(14.6px - var(--panel-pad)); }
-@media (width >= 1200px) { .focus-mode.has-team-column:not(.has-questions) .project-panel:not(.has-activity) .panel-menu-anchor { display: none; } }
-@media (min-width: 1480px) { .focus-mode.has-team-column .project-panel:not(.has-activity) .panel-menu-anchor { display: none; } }
+@media (width >= 1200px) { .focus-mode.has-team-column .project-panel:not(.has-activity) .panel-menu-anchor { display: none; } }
 .app-shell.has-team-over .project-panel.has-activity .activity-pane { --activity-head-end: 36px; top: 0; z-index: 5; display: flex; width: 364px; max-width: 100%;
   padding-top: 18px; box-shadow: var(--shadow-dialog); }
 .app-shell.has-sidebar.has-team-over .project-panel.has-reading .panel-terminal-area { margin-top: calc(-1 * var(--pane-top)); }
@@ -211,8 +209,6 @@
 /* The header's sub-agent chip stands in for the pane, so it shows only where the rule above hides the pane. */
 .subagent-chip-anchor { display: none; position: relative; flex: none; }
 @media (max-width: 1000px) { .subagent-chip-anchor { display: block; } }
-/* And beside the list of questions, where the pane gives way (App.tsx, CROWDED). */
-@media (max-width: 1479px) { .has-questions .subagent-chip-anchor { display: block; } }
 /* With the explorer showing, the header holds nothing over the conversation (the project's name and image are in the explorer; with the pane open its cluster is on the pane strip, with the
    pane closed there is none): the reading view runs up under it to the panel's top, so a scrolling conversation is never cut off below an empty band. The header lets clicks through to it,
    except on its own controls. Where the pane is hidden by CSS the cluster is in the header, and the band stays. */

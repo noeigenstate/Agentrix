@@ -1,9 +1,9 @@
-import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
+import { Activity, createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
   type RefObject, type SetStateAction, type UIEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
-  ArrowsInLineVertical, ArrowClockwise, ArrowUpRight,
-  CaretDown, CaretRight, CaretUpDown, ChatCircleText, Check, Folder, FolderOpen, GitBranch, ListChecks, Question, UsersThree, Warning,
+  ArrowsInLineVertical, ArrowClockwise,
+  CaretDown, CaretRight, ChatCircleText, Folder, FolderOpen, GitBranch, ListChecks, UsersThree,
   DotsThree, Eye, EyeSlash, LinkSimple, SpinnerGap, FilePlus, FolderPlus, Clipboard,
 } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, Project } from '../../shared/types';
@@ -19,7 +19,6 @@ import { readyView } from '../../shared/ready-view';
 import { t } from '../../shared/i18n';
 import { askForTask, offerTasks } from '../../shared/message-jump.ts';
 import { positionPanes } from '../../shared/position-panes.ts';
-import type { ProjectState } from '../../shared/project-state.ts';
 import { changeMode, offerWays } from './column-ways.ts';
 import './column-head.css';
 
@@ -289,69 +288,10 @@ export function TreeNode(props: NodeProps) {
   </div>;
 }
 
-// A project as the head of the column tells it: its name and the one state its card shows too (projectState).
-export type ProjectLine = { id: string; name: string; state: ProjectState['kind'] };
-// talk: to its conversation, which a file left open would cover; without it the project is as it was left.
-type OpenProject = (id: string, talk: boolean) => void;
-// A project at rest has no word.
-const STATE_WORDS: Record<ProjectLine['state'], string> = { decide: '需要你回答', awaiting: '等你确认', stuck: '卡住了', resources: '等待系统资源', working: '正在处理',
-  review: '等待你查看', error: '需要检查', complete: '本轮已完成', idle: '' };
-const needsOwner = ({ state }: ProjectLine) => state === 'decide' || state === 'awaiting' || state === 'stuck';
-const StateMark = ({ state, size }: { state: ProjectLine['state']; size: number }) => <span className={`column-mark is-${state}`} aria-hidden="true">
-  {state === 'decide' || state === 'awaiting' ? <Question size={size} weight="fill" /> : state === 'stuck' ? <Warning size={size} weight="fill" /> : <i />}</span>;
-
-// The project's name, and under it the list of every project while it is open. Another button may open the list too: the focus goes back to the one that did.
-export function ProjectSwitcher({ id, name, projects, open, setOpen, onOpenProject }: {
-  id: string; name: string; projects: readonly ProjectLine[]; open: boolean; setOpen: (open: boolean) => void; onOpenProject: OpenProject;
-}) {
-  const box = useRef<HTMLDivElement>(null), opener = useRef<HTMLElement | null>(null);
-  const close = () => {
-    setOpen(false);
-    (opener.current?.isConnected ? opener.current : box.current?.querySelector<HTMLElement>('.column-name'))?.focus();
-  };
-  useEffect(() => {
-    if (!open) return;
-    opener.current = document.activeElement === document.body ? null : document.activeElement as HTMLElement | null;
-    box.current?.querySelector<HTMLElement>('[role="menu"] [aria-checked="true"], [role="menu"] button')?.focus();
-    const dismiss = (event: Event) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
-  }, [open]);
-  const keys = (event: KeyboardEvent<HTMLElement>) => {
-    moveInMenu(event);
-    // Tab goes on from the button.
-    if (event.key === 'Tab') close();
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
-  };
-  return <div ref={box} className="column-switch">
-    <h2><button type="button" className="column-name" aria-haspopup="menu" aria-expanded={open}
-      onClick={() => open ? close() : setOpen(true)}><span>{name}</span><CaretUpDown size={16} /></button></h2>
-    {open && <div className="dropdown column-projects" role="menu" tabIndex={-1} aria-label={t('项目列表')} onKeyDown={keys}>
-      <p aria-hidden="true">{t('项目列表')}</p>
-      {projects.map(project => <button key={project.id} type="button" role="menuitemradio" aria-checked={project.id === id} title={project.name}
-        onClick={() => { close(); if (project.id !== id) onOpenProject(project.id, false); }}>
-        {project.id === id ? <FolderOpen size={16} /> : <Folder size={16} />}
-        <span><b>{project.name}</b>{STATE_WORDS[project.state] && <small><StateMark state={project.state} size={12} />{t(STATE_WORDS[project.state])}</small>}</span>
-        {project.id === id && <Check size={16} />}</button>)}
-    </div>}
-  </div>;
-}
-
-// The other projects that need the owner, this many of them; the rest are in the list.
-const WAITS = 3;
-export function WaitingProjects({ id, projects, onMore, onOpenProject }: { id: string; projects: readonly ProjectLine[]; onMore: () => void; onOpenProject: OpenProject }) {
-  const waits = projects.filter(project => project.id !== id && needsOwner(project));
-  return waits.length > 0 && <div className="column-waits">
-    {waits.slice(0, WAITS).map(project => <button key={project.id} type="button" className="column-row" title={t('进入 {name}', { name: project.name })}
-      onClick={() => onOpenProject(project.id, true)}>
-      <StateMark state={project.state} size={16} /><span>{project.name}</span><small className={`is-${project.state}`}>{t(STATE_WORDS[project.state])}</small><ArrowUpRight size={16} /></button>)}
-    {waits.length > WAITS && <button type="button" className="column-row column-more" aria-haspopup="menu" onClick={onMore}>
-      <span>{t('还有 {count} 个项目', { count: waits.length - WAITS })}</span></button>}
-  </div>;
-}
-
 // The three contents of the bar; a project opens on Agent and keeps the last one chosen (kept-place.ts).
 type Tab = 'agent' | 'files' | 'git';
+/** For the questions above every tab: whether Files or Git is the one open. */
+export const TabBehind = createContext(false);
 
 // Where each list of the sidebar was left, noted as it scrolls and put back once as it shows again, by its tab or with its project. A list not shown has
 // no height and tells no place. Answers the sidebar's scroll listener.
@@ -366,11 +306,12 @@ function useScrollPlaces(tab: Tab) {
   return ({ target }: UIEvent) => { const list = target as HTMLElement; if (list.clientHeight) places.current.set(list, list.scrollTop); };
 }
 
-const NO_PROJECTS: readonly ProjectLine[] = [], nowhere = () => {};
-export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject = nowhere, talk, foot,
+const nowhere = () => {};
+export function ProjectExplorer({ project, questions, talk, foot,
   agentPanel, agentRunning, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
   project: Project;
-  projects?: readonly ProjectLine[]; onOpenProject?: OpenProject;
+  // What waits for the owner's answer in any project, above the content of every tab.
+  questions?: ReactNode;
   // With two positions: whether the Researcher's conversation is on screen, and the way to it; and what stands under every tab.
   talk?: { shown: boolean; open: () => void } | null; foot?: ReactNode;
   // The Agent tab's content (the models every terminal of the project called) arrives as a ready node, with how many of those calls are running; this module knows nothing of the agents behind it.
@@ -383,7 +324,7 @@ export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject
   onFilesRemoved: (paths: string[]) => void; onPathRenamed: (oldPath: string, newPath: string) => void;
 }) {
   const [revision, setRevision] = useState(0);
-  const [listOpen, setListOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('agent'), [gitOpened, setGitOpened] = useState(false), [gitRevision, setGitRevision] = useState(0);
   const noteScroll = useScrollPlaces(tab), agentShown = useRef(agentPanel);
   // Behind another tab the first one keeps its folds, and what it last showed: main's news draws nothing there.
@@ -394,7 +335,7 @@ export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject
   const decorations = useMemo(() => gitDecorations(git.status), [git.status]);
   const remote = project.kind === 'ssh';
   const location = remote ? `${project.ssh?.host}:${project.path}` : project.path;
-  // The title's folder button: a local project opens in the system file manager, an SSH one in the remote files dialog.
+  // The folder button: a local project opens in the system file manager, an SSH one in the remote files dialog.
   const [remoteOpen, setRemoteOpen] = useState(false), [folderError, setFolderError] = useState('');
   const folderLabel = remote ? t('浏览并下载远程文件') : t('在文件管理器中打开项目目录');
   const openFolder = async () => {
@@ -486,26 +427,24 @@ export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject
   const ways = useRef({ change: nowhere as (path: string) => void, git: nowhere });
   ways.current = { change: path => openChange(path, changeMode(git.status, path)), git: () => { openTab('git'); gitTab.current?.focus(); } };
   useEffect(() => offerWays(project.id, { change: path => ways.current.change(path), git: () => ways.current.git() }), [project.id]);
-  // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
+  // Which project this is and the way to others stand in the title bar. The folder button stands at the end of the first line: the conversation's row, or the tabs.
+  const folder = <button type="button" className="icon-button explorer-folder" aria-label={folderLabel} title={`${folderLabel}\n${location}`} onClick={openFolder}><FolderOpen size={16} /></button>;
   return <aside className="focus-sidebar" aria-label={t('项目侧边栏')} onScrollCapture={noteScroll}>
     <div className="explorer-content">
-      <header className="explorer-title" title={`${project.name}\n${location}`}>
-        <ProjectSwitcher id={project.id} name={project.name} projects={projects} open={listOpen} setOpen={setListOpen} onOpenProject={onOpenProject} />
-        <button className="icon-button explorer-folder" aria-label={folderLabel} title={folderLabel} onClick={openFolder}><FolderOpen size={16} /></button>
-      </header>
+      {talk && <div className="column-top"><button type="button" className="column-talk" aria-current={talk.shown || undefined} onClick={talk.open}>
+        <ChatCircleText size={16} /><span>{t('对话')}</span><small>{t('研究员')}</small></button>{folder}</div>}
       {folderError && <div className="tree-error" role="alert">{folderError}</div>}
-      <WaitingProjects id={project.id} projects={projects} onMore={() => setListOpen(true)} onOpenProject={onOpenProject} />
-      {talk && <button type="button" className="column-row column-talk" aria-current={talk.shown || undefined} onClick={talk.open}>
-        <ChatCircleText size={16} /><span>{t('对话')}</span><small>{t('研究员')}</small></button>}
       <div className="explorer-bar">
-        <div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
+        <div className="explorer-tabs-line"><div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
           <button aria-label={work ?? 'Agent'} title={work ? t('工程经理和它的任务') : t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>
             <span>{work ? <ListChecks size={16} /> : <UsersThree size={16} />}{work ?? 'Agent'}</span>{agentRunning > 0 && <span className="explorer-tab-count"
             title={work ? t('{count} 个任务需要你', { count: agentRunning }) : t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
           <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}><span><Folder size={16} />{t('文件')}</span></button>
           <button ref={gitTab} aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>
             <span><GitBranch size={16} />Git</span>{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
-        </div>
+        </div>{!talk && folder}</div>
+        {/* Between the tabs and the file actions, as they are seen and as the keyboard goes: over cards the actions stand under them (files.css). */}
+        <TabBehind.Provider value={tab !== 'agent'}>{questions}</TabBehind.Provider>
         {filesOpen && <div ref={tools} className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>
           <button className="icon-button" aria-label={t('新建文件')} title={t('新建文件')} onClick={() => files.openCreate('file')}><FilePlus size={16} /></button>
           <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={reread}><ArrowClockwise size={16} /></button>

@@ -214,8 +214,6 @@ export type SSHAuthPrompt = { id: string; host: string; message: string; kind: '
 export type Workspace = { projects: Project[]; ownerQuestions: OwnerQuestion[]; settings: Settings; warning: string | null; platform: string; version: string; guide: boolean; autoHideTitlebar: boolean;
   rolePermissionsNotice?: RolePermissionsNotice | null;
   systemLoad: SystemLoad | null;
-  // macOS: the native title-bar buttons 决策 / 工作台 are attached, so the page draws no copies of them.
-  nativeTitlebar: boolean;
   // macOS and Linux: the shell new local terminals use and whether zsh is installed.
   localShell: { kind: 'bash' | 'zsh'; zsh: boolean } | null;
   // The interface zoom in effect, in percent of the system scale: the chosen one, or what 自动 picked for the window's display.
@@ -443,6 +441,11 @@ export type SeatsInfo = {
   shippedOrder?: SeatId[];
   lead: SeatId;
   leadAgent: AgentProvider | null;
+  // The program each pane's saved conversation goes on with, by pane; a pane whose lead the owner chose on another CLI since has none.
+  savedLeads?: Partial<Record<string, AgentProvider>>;
+  // The CLIs not found yet whose first look still runs; leadPending: that look may still change the default lead.
+  looking?: AgentProvider[];
+  leadPending?: boolean;
   leads: Partial<Record<AgentProvider, Seat | null>>;
   authors: SeatId[];
   fresh: SeatId[];
@@ -515,18 +518,6 @@ export type FilePreview = { path: string; name: string; size: number; modifiedAt
 export type FileState = { state: 'same' | 'changed' | 'missing' | 'unknown'; remote: boolean };
 // What the macOS menu bar's Agentrix menu asks the window to do.
 export type MenuCommand = 'addProject' | 'settings' | 'installUpdate';
-// The page shown and the decisions waiting, which the native title-bar buttons display; they send back the page asked for.
-export type TitlebarView = 'decisions' | 'workspace';
-// How the native buttons are drawn, read by the page from its own CSS (colours are CSS hex, icons PNG data URLs used as template masks, lengths in CSS px before `scale`).
-export type TitlebarStyle = {
-  scale: number; font: { size: number; weight: number; family: string };
-  metrics: { height: number; paddingX: number; gap: number; itemGap: number; radius: number; iconSize: number; focusWidth: number; focusOffset: number; barHeight: number;
-    badge: { minWidth: number; paddingX: number; height: number; fontSize: number; fontWeight: number } };
-  colors: Record<'text' | 'textSelected' | 'hover' | 'selected' | 'badge' | 'badgeText' | 'focus', string>;
-  icons: Record<TitlebarView, string>;
-};
-// `style` rides along only when it changed.
-export type TitlebarState = { view: TitlebarView; decisions: number; style?: TitlebarStyle };
 export type ConnectionTest = {
   checkedAt: number;
   // `error` is Anthropic's own reason for refusing the key, with the key removed.
@@ -803,8 +794,6 @@ type Bridge = {
   onFrameEscape(callback: () => void): () => void;
   quit(): Promise<Result<boolean>>;
   onMenuCommand(callback: (command: MenuCommand) => void): () => void;
-  setTitlebarState(state: TitlebarState): void;
-  onTitlebarNavigate(callback: (view: TitlebarView) => void): () => void;
   runView(projectId: string, runId: string): Promise<RunView | RemoteRunView | null>;
   onRunSteps(callback: (change: RunStepsChange) => void): () => void;
   // restore: brings back an entry that was dropped; an app started before it was added has none.

@@ -152,7 +152,7 @@ test('the active project badge uses the CLI short name and retains the Codex fal
   }
 });
 
-test('only a focused project with the activity toggle off omits the header actions, at every window width, and no card header has a mode toggle', t => {
+test('only a focused project with the activity toggle off omits the status, at every window width, its menu stays, and no card header has a mode toggle', t => {
   const h = projectHeaderHarness(t);
   for (const width of [1600, 1000, 800]) for (const focused of [false, true]) for (const activityOpen of [false, true]) {
     window.innerWidth = width;
@@ -162,7 +162,7 @@ test('only a focused project with the activity toggle off omits the header actio
     assert.equal(nodes.some(node => node.props.className?.startsWith('status-badge')), visible, `status: ${label}`);
     // There is no terminal / reading switch anywhere: a conversation pane always reads.
     assert.equal(nodes.some(node => node.props.label === '切换到终端' || node.props.label === '阅读视图：按文档排版显示对话'), false, `no mode toggle: ${label}`);
-    assert.equal(nodes.some(node => node.props.className === 'panel-menu-anchor'), visible, `more menu: ${label}`);
+    assert.equal(nodes.some(node => node.props.className === 'panel-menu-anchor'), true, `more menu: ${label}`);
     assert.equal(nodes.find(node => node.props.className === 'panel-name').props.children[0].props.children, 'Example');
   }
 });
@@ -242,7 +242,9 @@ test('hiding the header actions closes its open menu and removes the dismiss lis
     assert.ok(h.render().some(node => node.props.role === 'menu'));
     assert.equal(h.listeners.size, 1);
   };
+  // The button stays, so the menu closes once the render that hid the actions is done.
   const closedMenu = () => {
+    h.render();
     assert.equal(h.render().some(node => node.props.role === 'menu'), false);
     assert.equal(h.listeners.size, 0);
   };

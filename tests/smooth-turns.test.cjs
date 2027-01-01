@@ -30,6 +30,24 @@ test('a long reply in sight settles by its blocks, a few in each frame, and no m
   assert.equal('turnsHeld' in shell.dataset, false);
 });
 
+// The browser keeps the words in view in their place only while the turns are held.
+test('an earlier page that lands while the turns settle settles too, a few in each frame, before they are let go', t => {
+  let frames = [], asked = 0;
+  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame() {} });
+  const tick = () => { const due = frames; frames = []; due.forEach(run => run()); };
+  const plain = () => Object.assign(unit(120), { querySelectorAll: () => [] }), turns = [plain(), plain()], landed = [plain(), plain()];
+  const conversation = { checkVisibility: () => { asked++; return true; }, querySelectorAll: () => turns };
+  const shell = { dataset: {}, querySelectorAll: selector => (selector === '.reading-scroll' ? [] : selector === '.reading-content' ? [conversation] : turns.filter(each =>
+    'turnSettled' in each.dataset)) };
+  rendererLoader()('src/shared/held-turns.ts').holdTurns(shell)(); tick(); tick();
+  turns.unshift(...landed);
+  const each = [];
+  while (frames.length) { tick(); each.push(['turnsHeld' in shell.dataset, landed.filter(turn => 'turnSettled' in turn.dataset).length]); }
+  assert.deepEqual(each, [[true, 0], [true, 0], [true, 1], [true, 2], [true, 2], [false, 0]],
+    'let go of in a frame that lays none of it out');
+  assert.equal(asked, 1, 'whether the conversation is shown is asked once');
+});
+
 test('the messages and blocks in and near the view are laid out with their turn, so none above it grows a step late; the rest waits', t => {
   stubGlobals(t, { innerHeight: 100 });
   const { holdTurns } = rendererLoader()('src/shared/held-turns.ts'), at = (top, height, parts = {}) => ({ ...unit(1), getBoundingClientRect: () => ({ top, bottom: top + height,

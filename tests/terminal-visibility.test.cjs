@@ -378,7 +378,7 @@ test('the card’s error bar leaves out the reason a session-less pane’s conve
   globalThis.window = { agentrix: {} };
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
   const { ProjectPanel } = loadUI('workspace/ProjectPanel.tsx', {
-    react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card },
+    react: { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {}, memo: card => card, useSyncExternalStore: (_follow, read) => read() },
     ProjectTerminals: { ProjectTerminals: () => null }, 'native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeTells: () => false, nativeShown: () => false }, ActivityPane: { ActivityPane: () => null },
     SubagentChip: { SubagentChip: () => null }, ProjectImageDialog: { ProjectImageDialog: () => null },
     IconButton: { IconButton: () => null }, shortcuts: { shortcut: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },

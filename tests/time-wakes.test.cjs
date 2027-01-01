@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+const { renderToStaticMarkup } = require('react-dom/server');
 const { elements } = require('./helpers/renderer-fixtures.cjs');
 
 const noop = () => null;
@@ -18,47 +19,44 @@ function fakeClock(t, now = NOW) {
   return { armed, restore() { globalThis.setTimeout = timeout; globalThis.setInterval = interval; } };
 }
 
-// One agent's section of 运行方式与额度, on real hooks; `woken` counts the renders its own timer asks for.
-function quotaSection(t, onWake) {
-  const metric = rendererLoader({ './i18n': { t: fill } })('src/features/agents/Metric.tsx');
-  const view = hookHarness('src/features/agents/ApiUsage.tsx', {
-    './i18n': { t: fill }, './native-bridge.ts': { nativeBridge: () => null }, './native-store.ts': { useUsageRevision: () => 0 },
-    './native-billing-link.ts': { BillingLink: noop }, './ResetQuota': { ResetQuota: noop }, './Metric': metric,
-    './cli-updates.ts': { subscribeCliUpdates: () => noop, cliUpdatesSnapshot: () => null, openAgentsSettings() {} },
-  }, {}, onWake);
+// The settings' usage on real hooks; `woken` counts the renders its own timer asks for.
+function usageView(t, onWake) {
+  const words = { './i18n': { t: fill }, './native-bridge.ts': { nativeBridge: () => ({}) }, './native-store.ts': { useUsageRevision: () => 0 },
+    './cli-updates.ts': { subscribeCliUpdates: () => noop, cliUpdatesSnapshot: () => null, openAgentsSettings() {} } };
+  const data = rendererLoader(words, /\/native-words$/)('src/features/agents/ApiUsage.tsx');
+  const view = hookHarness('src/features/agents/SettingsUsage.tsx', { ...words, './native-billing-link.ts': { BillingLink: noop },
+    './Metric': rendererLoader(words)('src/features/agents/Metric.tsx'), './ApiUsage': { ...data, useSeats: noop, useNewer: () => noop } }, {}, onWake);
   t.after(() => view.dispose());
   return limits => {
     const usage = { agents: { claude: { connection: { kind: 'subscription' }, limits } } };
-    return elements(view.render('AgentSection', { agent: 'claude', usage, terminal: { id: 't', cliActive: false, prompts: [] } }).result);
+    return elements(view.render('SettingsUsage', { terminal: { id: 't', cliActive: false, prompts: [] }, read: { usage, error: null } }).result);
   };
 }
-// The section's own parts drawn out (they hold no hooks), down to the bars.
-const drawn = nodes => nodes.flatMap(node => typeof node.type === 'function' && node.type.name === 'QuotaMetrics' ? [node, ...elements(node.type(node.props))] : [node]);
-const limit = nodes => drawn(nodes).find(node => node.props?.className === 'activity-limit')?.props;
+// The one window's figure and the words under it.
+const limit = nodes => /<b[^>]*>(.*?)<\/b>(?: <small>(.*?)<\/small>)?/.exec(renderToStaticMarkup(nodes.find(node => node.type?.name === 'Figure'))).slice(1);
 const window5h = resetsAtMs => ({ state: 'ready', observedAtMs: NOW, limitsById: { five: { primary: { usedPercent: 81, windowDurationMins: 300, resetsAtMs }, secondary: null } } });
 
-test('a quota bar whose reset time passes says so and hides its old percentage by itself, with one timeout and no repeating timer', t => {
+test('a quota figure whose reset time passes says so and hides its old percentage by itself, with one timeout and no repeating timer', t => {
   const clock = fakeClock(t);
   try {
     let woken = 0;
-    const draw = quotaSection(t, () => woken++), limits = window5h(NOW + 60_000);
-    assert.deepEqual([limit(draw(limits)).value, limit(draw(limits)).percent], ['81%', 81]);
-    assert.match(limit(draw(limits)).note, /重置$/);
+    const draw = usageView(t, () => woken++), limits = window5h(NOW + 60_000);
+    const [percent, reset] = limit(draw(limits));
+    assert.equal(percent, '81%'); assert.match(reset, /重置$/);
     t.mock.timers.tick(59_999);
     assert.equal(woken, 0, 'nothing redraws before the reset');
     t.mock.timers.tick(1);
-    assert.equal(woken, 1, 'the section wakes itself at the reset, with no new reading from main');
-    const after = limit(draw(limits));
-    assert.deepEqual([after.note, after.value, after.percent], ['已到重置时间，等待更新', '未知', undefined]);
+    assert.equal(woken, 1, 'the usage wakes itself at the reset, with no new reading from main');
+    assert.deepEqual(limit(draw(limits)), ['未知', '已到重置时间，等待更新']);
     assert.deepEqual([clock.armed.timeouts.length, clock.armed.intervals], [1, 0], 'one timeout for the reset, then none: the time has passed');
   } finally { clock.restore(); }
 });
 
-test('a quota bar with no reset time arms no timer at all', t => {
+test('a quota figure with no reset time arms no timer at all', t => {
   const clock = fakeClock(t);
   try {
-    const draw = quotaSection(t);
-    assert.equal(limit(draw(window5h(null))).value, '81%');
+    const draw = usageView(t);
+    assert.deepEqual(limit(draw(window5h(null))), ['81%', undefined]);
     t.mock.timers.tick(3_600_000);
     draw(window5h(null));
     assert.deepEqual([clock.armed.timeouts.length, clock.armed.intervals], [0, 0]);
@@ -69,7 +67,7 @@ test('the provider’s limit notice in 运行方式与额度 goes when it said t
   const clock = fakeClock(t);
   try {
     let woken = 0;
-    const draw = quotaSection(t, () => woken++);
+    const draw = usageView(t, () => woken++);
     const limits = { ...window5h(NOW + 3_600_000), notice: { code: 'rate_limited', message: '已达到使用上限。', resetsAtMs: NOW + 30_000 } };
     const notice = () => draw(limits).find(node => node.type === 'p' && node.props.role === 'status');
     assert.match(notice().props.children, /^已达到使用上限。 · 约 \d\d:\d\d 恢复$/);

@@ -42,7 +42,7 @@ test('a finished round with a member stuck, waiting or at work in any pane is no
     assert.deepEqual(at(pane('t1', [item('qa', '测试')])), ['测试处理中', 'is-working', 'span', true, false]);
     assert.deepEqual(at(pane('t1'), pane('t2', [stuck('qa', '测试'), item('backend', '后端')])), ['测试 卡住了', 'is-error', 'span', true, false]);
     assert.deepEqual(at(pane('t1', [stuck('qa', '测试')]), pane('t2', [stuck('backend', '后端')])), ['2 个角色卡住了', 'is-error', 'span', true, false]);
-    assert.deepEqual(at(pane('t1', [stuck('qa', '测试')]), pane('t2', [item('backend', '后端', { awaiting: 'owner' })])), ['等你确认', 'is-decide', 'span', true, false]);
+    assert.deepEqual(at(pane('t1', [stuck('qa', '测试')]), pane('t2', [item('backend', '后端', { awaiting: 'owner' })])), ['待批准', 'is-decide', 'span', true, false]);
   }
 });
 
@@ -54,7 +54,7 @@ test('members that ended, failed or are hidden leave the round complete, and onl
 
 test('the owner’s decision comes first, a stuck member before the Orchestrator’s round, and a working member hides no error', t => {
   const read = reader(t), busy = { codexActivity: 'working' }, lead = items => pane('t1', items, { ...busy, mainTurn: { state: 'working' } });
-  assert.equal(read(project([pane('t1', [stuck('qa', '测试')])], { awaitingDecision: { id: 'd', at: 1, excerpt: '?' } })).text, '需要你决定');
+  assert.equal(read(project([pane('t1', [stuck('qa', '测试')])], { awaitingDecision: { id: 'd', at: 1, excerpt: '?' } })).text, '待回答');
   assert.equal(read(project([lead([stuck('qa', '测试')])], busy)).text, '测试 卡住了');
   assert.equal(read(project([lead([item('qa', '测试')])], busy)).text, '正在处理');
   const crashed = read(project([pane('t1', [item('qa', '测试')], { cliActive: false, status: 'exited' })], { cliActive: false, status: 'exited', codexActivity: 'unknown', error: 'x' }));

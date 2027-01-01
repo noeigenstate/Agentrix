@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
-const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const state = rendererLoader()('src/features/files/remote-files-state.ts');
 
@@ -13,59 +12,22 @@ const text = node => [].concat(node.props.children ?? []).flat(Infinity)
   .map(part => part && typeof part === 'object' ? text(part) : typeof part === 'string' || typeof part === 'number' ? String(part) : '').join('');
 // A click whose stopPropagation calls are counted.
 const click = (extra = {}) => { const event = { stopped: 0, stopPropagation: () => { event.stopped++; }, ...extra }; return event; };
+const folder = nodes => nodes.find(node => `${node.props.className}`.includes('explorer-folder'));
 const ssh = { id: 'r', name: 'Remote', path: '/srv/app', kind: 'ssh', ssh: { host: '<host>', configFile: null } };
 
-// The title's name is a component with hooks of its own, so it is drawn apart, with the props the title gives it.
-function titleName(t, header, words) {
-  const switcher = elements(header.props.children).find(node => node.type.name === 'ProjectSwitcher');
-  const view = hookHarness('src/features/files/ProjectExplorer.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './file-icons': {}, './entry-noise': {},
-    './ExplorerFileActions': {}, './tree-reveal.ts': {}, './GitPanel': {}, './git-status': {}, './useGitStatus': {}, './i18n': { t: words } });
-  stubGlobals(t, { document: { addEventListener: noop, removeEventListener: noop, activeElement: null } }, () => view.dispose());
-  return props => elements(view.render('ProjectSwitcher', { ...switcher.props, ...props }).result);
-}
-
-test('the title is the project’s name alone, a button of the project list, with a folder button, and a local project opens in the file manager', async t => {
-  const { render } = explorerView(t);
-  const revealed = [];
+test('the folder button names the project’s place, and a local project opens in the file manager', async t => {
+  const { render } = explorerView(t), revealed = [];
   window.agentrix.revealProject = async id => { revealed.push(id); return { ok: true, value: { kind: 'external' } }; };
-  const header = render({}).find(node => node.props.className === 'explorer-title');
-  const title = titleName(t, header, value => value)({}).find(node => node.type === 'h2');
-  assert.equal(text(title), 'Fixture');
-  assert.deepEqual(elements(title.props.children).filter(node => node.type === 'button').map(node => [node.props.className, node.props['aria-haspopup']]), [['column-name', 'menu']],
-    'the whole name is the one button');
-  assertRule(readCss('src/features/files/column-head.css'), '.column-name', { color: 'var(--text-1)', font: 'var(--fw-strong) var(--fs-verdict)/var(--lh-verdict) var(--font-ui)' });
-  assert.equal(header.props.title, 'Fixture\n/project');
-  const inside = elements(header.props.children);
-  assert.equal(inside.some(node => node.props.className === 'explorer-path'), false);
-  const button = inside.find(node => node.type === 'button');
-  assert.equal(button.props['aria-label'], '在文件管理器中打开项目目录');
+  const button = folder(render({}));
+  assert.deepEqual([button.props['aria-label'], button.props.title], ['在文件管理器中打开项目目录', '在文件管理器中打开项目目录\n/project']);
   await button.props.onClick();
   assert.deepEqual(revealed, ['p']);
-});
-
-test('in English the title is the bare name too, and its list has an English name', t => {
-  const english = require('../electron/locales/en.json'), words = (value, values = {}) => (english[value] ?? value).replace(/\{(\w+)\}/g, (_, key) => values[key]);
-  const view = hookHarness('src/features/files/ProjectExplorer.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
-    './file-icons': {}, './entry-noise': {}, './ExplorerFileActions': { useExplorerFileActions: () => ({}) },
-    './tree-reveal.ts': { useTreeReveal: noop }, './GitPanel': { GitBadge: noop, GitPanel: noop },
-    './git-status': { gitDecorations: () => new Map() }, './useGitStatus': { useGitStatus: () => ({}) },
-    './shortcuts': { shortcut: noop }, './i18n': { t: words },
-  });
-  stubGlobals(t, { window: { addEventListener: noop, removeEventListener: noop, agentrix: { fileTreeFocus: noop } } }, () => view.dispose());
-  const project = { id: 'p', name: 'Fixture', path: '/project', kind: 'local' };
-  const header = elements(view.render('ProjectExplorer', { project, expandedPaths: [], onCollapse: noop }).result)
-    .find(node => node.props.className === 'explorer-title');
-  const open = titleName(t, header, words)({ open: true });
-  assert.equal(text(open.find(node => node.type === 'h2')), 'Fixture');
-  assert.equal(open.find(node => node.props.role === 'menu').props['aria-label'], 'Projects');
 });
 
 test('an SSH project\'s folder button opens the remote files dialog instead of the file manager', async t => {
   const { render } = explorerView(t);
   window.agentrix.revealProject = () => assert.fail('an SSH project never opens the file manager');
-  const find = () => render({ project: ssh }).find(node => node.props.className === 'explorer-title');
-  const button = elements(find().props.children).find(node => node.type === 'button');
+  const button = folder(render({ project: ssh }));
   assert.equal(button.props['aria-label'], '浏览并下载远程文件');
   assert.equal(render({ project: ssh }).some(node => node.props.project === ssh && node.props.onClose), false);
   await button.props.onClick();
@@ -127,7 +89,7 @@ test('the remote files dialog browses into a folder and downloads a file with it
 
 test('the explorer refreshes its tree when the remote files dialog changed the folder', async t => {
   const { render } = explorerView(t);
-  await elements(render({ project: ssh }).find(node => node.props.className === 'explorer-title').props.children).find(node => node.type === 'button').props.onClick();
+  await folder(render({ project: ssh })).props.onClick();
   assert.equal(typeof render({ project: ssh }).find(node => node.props.project === ssh && node.props.onClose).props.onChanged, 'function');
 });
 

@@ -36,7 +36,7 @@ test('for one Tab press a small card takes what its conversation hides out of th
   assert.equal(later, 0, 'a card with no conversation changes nothing');
 });
 
-test('the conversation shows a focus ring when Tab reaches it; a row not in effect keeps the secondary ink, never faded', () => {
+test('the conversation shows a focus ring when Tab reaches it; so does every control of the right column, where who stands by keeps the secondary ink, never faded', () => {
   const reading = readCss('src/features/reading/reading.css');
   assert.equal(reading.rule('.reading-scroll:focus-visible'), undefined, 'the scroller draws no outline its scrollbars or clipping could hide');
   assert.deepEqual(reading.rule('.reading-ring'), { display: 'none', position: 'absolute', inset: '2px', 'z-index': '2',
@@ -46,8 +46,9 @@ test('the conversation shows a focus ring when Tab reaches it; a row not in effe
     const view = fs.readFileSync(path.join(__dirname, '../src/features', file), 'utf8'), at = view.indexOf('<div className="reading-ring" aria-hidden="true" />');
     assert.ok(at > view.indexOf('<div className="reading-scroll" ref={scroller}'), `${file}: the ring comes after its scroller`);
   }
-  const pane = readCss('src/features/agents/activity-pane.css');
-  assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable'), { color: 'var(--flow-muted)' }, 'no opacity takes the row below its ink');
-  assert.deepEqual(pane.rule('.activity-routing-rows:has(.is-unavailable) .activity-routing-model-name'), { color: 'var(--flow-muted)' },
-    'the model’s name joins the row’s secondary ink (every name is regular), so the row still reads as off');
+  const work = readCss('src/features/agents/team-work.css'), settings = readCss('src/features/agents/team-column.css');
+  const ring = { outline: '2px solid var(--focus-ring)', 'outline-offset': '-2px' };
+  assert.deepEqual([work.rule('.team-column :focus-visible'), settings.rule('.team-settings :focus-visible')], [ring, ring], 'drawn inside the control, where the list cannot clip it');
+  assert.equal(work.rule(':is(.team-settings-button, .team-fold, .team-person, .team-foot)').color, 'var(--text-2)');
+  assert.deepEqual([work, settings].flatMap(sheet => sheet.declarations.filter(({ property }) => property === 'opacity')), [], 'no opacity takes a row below its ink');
 });

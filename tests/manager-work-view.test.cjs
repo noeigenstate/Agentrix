@@ -45,7 +45,7 @@ test('the tasks stand by where they are, count only what was handed back, and a 
   const tasks = [task(1, 'done'), task(2, 'failed', { last: { ...report, text: '**No account** yet.\nMore' } }), task(3, 'working', { parts, last: report, since: now - 65_000 }), task(4, 'question', { asks: 'q' }),
     ...[5, 6, 7, 8].map(no => task(no, 'waiting')), task(9, 'done', { files: ['a.ts'] }), task(null, 'working', { title: '' })];
   const { said, html, buttons } = panel(t, tasks, busy, 'running', looked);
-  assert.match(said, /^ 需要你 task 4 需要你回答 正在处理 1:05 task 3 1 \/ 3 部分已交回 3 原来的工作 已暂停 接下来 task 5 task 6 task 7 还有 1 条 新结果 2 task 9 有新结果 改动 task 2 没有完成 No account yet\. 更早 1 $/);
+  assert.match(said, /^ 需要你 task 4 待决定 正在处理 1:05 task 3 1 \/ 3 部分已交回 3 原来的工作 已暂停 接下来 task 5 task 6 task 7 还有 1 条 新结果 2 task 9 有新结果 改动 task 2 没有完成 No account yet\. 更早 1 $/);
   assert.equal(html.match(/class="work-bars".*?<\/span>/)[0].match(/<i/g).length, 3); assert.equal(html.match(/is-back/g).length, 1);
   assert.match(buttons.find(({ className }) => className === 'work-caret')['aria-label'], /^成员 3 · task 3$/);
   assert.doesNotMatch(html, /Two of three|class="work-part"/, 'the report and the members are folded');
@@ -72,7 +72,7 @@ test('a stuck part and one that waits for the owner say so, and a stuck one mark
   { ...busy, agentUsage: { calls: [{ agent: 'claude', model: 'm', items: [run('one', { stuck: stuck('one') }), run('two', held), run('asks', { awaiting: true }), run('fine', { step })] }] } });
   const { said, html, buttons, rows, opened, sent } = draw(1), [first, asked, other] = rows, at = {};
   assert.deepEqual(rows.map(({ props }) => props.mark), ['stuck', 'asks', 'working']);
-  assert.match(said, /task 1 卡住了 0 \/ 3 部分已交回 3 开发 卡住了 开发 卡住了 开发 等你确认 task 3 需要你回答 .*正在处理 [\d:]+ task 2 0 \/ 1/, 'its members stand unfolded, and no clock runs for them');
+  assert.match(said, /task 1 卡住了 0 \/ 3 部分已交回 3 开发 卡住了 开发 卡住了 开发 待批准 task 3 待决定 .*正在处理 [\d:]+ task 2 0 \/ 1/, 'its members stand unfolded, and no clock runs for them');
   assert.match(html, /work-mark is-stuck/); assert.match(html, /work-mark is-awaiting/);
   for (const name of ['two', 'asks', 'one']) buttons.find(({ title }) => title?.endsWith(`part ${name}`)).onClick({ currentTarget: at });
   assert.deepEqual(opened.map(([member, trigger, runId]) => [member.active.length, trigger === at, runId]), [[4, true, 'two'], [4, true, 'one']]);

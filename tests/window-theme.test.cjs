@@ -24,6 +24,7 @@ class FakeBrowserWindow extends EventEmitter {
   isMinimized() { return false; }
   show() {} focus() {} close() { this.destroyed = true; this.emit('closed'); }
   getContentSize() { return [this.options.width, this.options.height]; }
+  getWindowButtonPosition() { return this.options.trafficLightPosition; } setWindowButtonPosition() {}
   getMinimumSize() { return [this.options.minWidth, this.options.minHeight]; }
   setContentSize() {} setMinimumSize() {}
   setBackgroundColor(color) { this.backgrounds.push(color); }
@@ -41,7 +42,7 @@ function fixture(t, settings = {}, { platform = 'win32', root, open = false, ext
     store: new WorkspaceStore(file), minWidth, minHeight, path, root: root || directory, __dirname: directory, integrationDir: directory,
     app: { isPackaged: false, getVersion: () => '1.0.0' }, appUserModelId: 'agentrix.test', relaunchDisplayName: 'Agentrix',
     t: text => text, process: { platform, execPath: 'electron', env: { AGENTRIX_DATA_DIR: directory } },
-    nativeTheme: { shouldUseDarkColors: false, themeSource: 'system' }, macTitlebar: null, registerMacTitlebar: () => null,
+    nativeTheme: { shouldUseDarkColors: false, themeSource: 'system' },
     windowZoom: null, registerWindowZoom: () => ({ percent: 100 }), createDashboard: () => null,
     registerWindowContents: noop, registerWindowLifecycle: noop, screen: {}, ipcMain: {}, devUrl: null, dashboard: {},
     Menu: {}, clipboard: {}, previewResources: {}, pictureFrom: noop, requestQuit: noop, report: assert.fail,

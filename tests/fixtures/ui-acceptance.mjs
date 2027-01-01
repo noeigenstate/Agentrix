@@ -134,10 +134,11 @@ export async function installFixture(app, page, projectId) {
   await app.evaluate(({ ipcMain, BrowserWindow }, data) => {
     const wc = BrowserWindow.getAllWindows()[0].webContents, send = wc.send.bind(wc);
     // Startup and telemetry can publish another workspace snapshot. Keep the model stable across those events and reloads.
-    // The owner's own preferences (the activity pane's toggle) still pass through.
+    // The owner's own preferences (the activity pane's toggle) still pass through: main sends the whole state first, then only the fields that changed.
     wc.send = (channel, ...args) => {
       if (channel !== 'workspace:changed') return send(channel, ...args);
-      if (args[0]?.settings) data.workspace.settings = args[0].settings;
+      const settings = args[0]?.settings ?? args[0]?.fields?.settings;
+      if (settings) data.workspace.settings = settings;
       return send(channel, data.workspace);
     };
     const answer = (channel, value) => {

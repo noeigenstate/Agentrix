@@ -118,7 +118,7 @@ try {
     for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, -240); await sleep(30); }
     for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 240); await sleep(30); }
   }, 500);
-  await measure('activity-toggle', async () => { await page.getByRole('button', { name: '隐藏活动栏', exact: true }).click(); await sleep(700); await page.getByRole('button', { name: /显示活动栏/ }).click(); }, 700);
+  await measure('activity-toggle', async () => { const toggle = page.locator('.titlebar .activity-toggle'); await toggle.click(); await sleep(700); await toggle.click(); }, 700);
   // A plain shell opened beside the conversation and closed again.
   await measure('terminal-toggle', async () => {
     const added = await page.evaluate(id => window.agentrix.addTerminal(id, true), projects[3].id);
@@ -128,9 +128,9 @@ try {
   // Nothing done: what keeps repainting by itself (a light breathing, a spinner) shows here.
   await measure('idle', () => sleep(1400), 0);
   await measure('settings', async () => { await openSettings(page); await sleep(700); await page.keyboard.press('Escape'); }, 700);
-  const overview = () => page.getByRole('button', { name: '返回总览', exact: true }).click({ timeout: 3000 });
+  const overview = () => page.locator('[data-nav="all"]').click({ timeout: 3000 });
   await measure('restore', overview, 1000);
-  await measure('to-workbench', () => page.locator('.home-nav').getByRole('button', { name: '工作台' }).click({ timeout: 3000 }), 1100);
+  await measure('back-to-project', () => page.locator('[data-nav="back"]').click({ timeout: 3000 }), 1100);
   await measure('to-overview', overview, 1000);
   const janky = results.filter(result => result.dropped);
   const dropSummary = janky.map(result => `${result.name} ${result.dropped}×, worst ${result.worst} ms`).join('; ') || 'none';

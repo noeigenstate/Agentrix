@@ -1,12 +1,12 @@
-// What waits for the owner's answer, across all projects: the questions main lists (Workspace.ownerQuestions) and the requests the native sessions have open.
-// And whether the list is shown: the title bar's button and the panel read it here, so opening it draws no project.
+// What waits for the owner's answer, across all projects: the questions main lists (Workspace.ownerQuestions) and the requests the native sessions have open,
+// in the order of the left column, and which one of them is open there.
 import type { AgentProvider } from '../../shared/agent-events';
 import type { OwnerQuestion } from '../../shared/types';
 import { nativeShown, type NativeEntry } from '../native-session/native-store.ts';
 
 export type OpenRequest = { terminalId: string; sessionId: string; agent: AgentProvider; request: NativeEntry['model']['requests'][number] };
 // projectId: '' where no project is known for it.
-export type QuestionItem = { key: string; at: number; written: boolean; projectId: string } & ({ question: OwnerQuestion; open?: undefined } | { open: OpenRequest; question?: undefined });
+export type QuestionItem = { key: string; at: number; projectId: string } & ({ question: OwnerQuestion; asked?: undefined } | { asked: OpenRequest; question?: undefined });
 
 let last: readonly OpenRequest[] = [];
 // The same array while the same requests are open: a session's other news then draws nothing that reads them.
@@ -22,48 +22,69 @@ export function openRequests(all: ReadonlyMap<string, NativeEntry>) {
   return same ? last : last = found;
 }
 
-// The questions of a project stand together, newest first, and the projects by their newest one; those the owner has written about since come last, by project
-// too. held: the groups that keep their order, a new one coming before them.
-export const groupOf = ({ written, projectId }: QuestionItem) => `${written ? 'written' : 'waiting'}:${projectId}`;
-function byProject(rows: readonly Row[], held: readonly string[]): Row[] {
-  const groups = new Map<string, Row[]>();
-  for (const row of [...rows].sort((a, b) => Number(a.item.written) - Number(b.item.written) || b.item.at - a.item.at)) {
-    const group = groupOf(row.item);
-    if (!groups.get(group)?.push(row)) groups.set(group, [row]);
-  }
-  return [...groups].sort(([a, [first]], [b, [second]]) => Number(first.item.written) - Number(second.item.written) || held.indexOf(a) - held.indexOf(b)).flatMap(([, group]) => group);
-}
+export const questionKey = (id: string) => `question:${id}`;
+export const requestKey = ({ sessionId, request }: OpenRequest) => `request:${sessionId}:${request.id}`;
 
-// homes: each terminal's project. A question names its project itself: its terminal may be closed by now.
-export function questionItems(questions: readonly OwnerQuestion[], requests: readonly OpenRequest[], homes: ReadonlyMap<string, string>): QuestionItem[] {
+// own: the project whose column it is. Its items come first, then those of all others, each by the newest; after them, in the same order, the questions the owner
+// has written about in their conversation without answering them.
+const isWritten = ({ question }: QuestionItem) => !!question?.written;
+const inOrder = (own: string) => (a: QuestionItem, b: QuestionItem) =>
+  Number(isWritten(a)) - Number(isWritten(b)) || Number(b.projectId === own) - Number(a.projectId === own) || b.at - a.at;
+
+// homes: each terminal's project. A question names its project itself: its terminal may be closed by now. Written about, it has a card of another key: the one it
+// had leaves as if it were answered, with the focus going on, and a folded one comes at the end. Its typed words go by questionKey and are in both.
+export function questionItems(questions: readonly OwnerQuestion[], requests: readonly OpenRequest[], homes: ReadonlyMap<string, string>, own: string): QuestionItem[] {
   const items: QuestionItem[] = [
-    ...questions.map(question => ({ key: `question:${question.id}`, at: question.at, written: question.written, projectId: homes.get(question.terminalId) ?? question.projectId, question })),
-    ...requests.map(open => ({ key: `request:${open.sessionId}:${open.request.id}`, at: open.request.at, written: false, projectId: homes.get(open.terminalId) ?? '', open })),
+    ...questions.map(question => ({ key: question.written ? `written:${question.id}` : questionKey(question.id), at: question.at,
+      projectId: homes.get(question.terminalId) ?? question.projectId, question })),
+    ...requests.map(asked => ({ key: requestKey(asked), at: asked.request.at, projectId: homes.get(asked.terminalId) ?? '', asked })),
   ];
-  return byProject(items.map(item => ({ item, leaving: false })), []).map(({ item }) => item);
+  return items.sort(inOrder(own));
 }
 
-// What stands in the list: an item that has left stays where it was, marked, until its fade is over. hold: the list is open, and no project in it moves
-// under the owner's hands (a moved field would also drop what an input method is composing).
-export type Row = { item: QuestionItem; leaving: boolean };
-export function nextRows(rows: readonly Row[], items: readonly QuestionItem[], hold = false): Row[] {
-  const held = hold ? rows.map(row => groupOf(row.item)) : [], kept = new Set(items.map(item => item.key));
-  const next = byProject(items.map(item => ({ item, leaving: false })), held);
-  rows.forEach((row, at) => { if (!kept.has(row.item.key)) next.splice(at, 0, { ...row, leaving: true }); });
-  return byProject(next, held);
+/** answer: a question. approve: a request to allow something. decide: a question about a task. */
+export function waitOf({ question, asked }: QuestionItem): 'answer' | 'approve' | 'decide' {
+  if (question) return question.task === null ? 'answer' : 'decide';
+  const { kind, questions, link } = asked!.request;
+  return questions.length || link !== undefined || kind === 'question' || kind === 'elicitation' ? 'answer' : 'approve';
 }
-// The open item to go on with once the one at this place has left: the next one down, else the nearest above.
+
+// What stands in the column: an item that has left stays where it was, marked, until its fade is over.
+export type Row = { item: QuestionItem; leaving: boolean };
+export function nextRows(rows: readonly Row[], items: readonly QuestionItem[], own: string): Row[] {
+  const kept = new Set(items.map(item => item.key)), next = items.map(item => ({ item, leaving: false })), order = inOrder(own);
+  rows.forEach((row, at) => { if (!kept.has(row.item.key)) next.splice(at, 0, { ...row, leaving: true }); });
+  return next.sort((a, b) => order(a.item, b.item));
+}
+// The item to go on with once the one at this place has left: the next one down, else the nearest above.
 export function rowAfter(rows: readonly Row[], at: number) {
-  const waits = ({ item, leaving }: Row) => !leaving && !item.written;
+  const waits = ({ leaving }: Row) => !leaving;
   return rows.slice(at + 1).find(waits) ?? rows.slice(0, at).reverse().find(waits);
 }
 
-let shown = false;
-const listeners = new Set<() => void>();
-export const followShown = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const questionsShown = () => shown;
-export function showQuestions(show: boolean) {
-  if (shown === show) return;
-  shown = show;
-  listeners.forEach(listener => listener());
+/** The project's first card that may open without a click on it: not one of a question already written about. */
+export const firstOf = (rows: readonly Row[], own: string) => rows.find(({ item, leaving }) => !leaving && item.projectId === own && !isWritten(item))?.item.key ?? null;
+
+// Which card is open. first: the project's first one, which opens by itself and stays the one while it waits, so a newer question closes nothing under the
+// owner's hands. picked: one they opened. shut: they folded what was open, and nothing opens by itself before `first` is another one.
+export type Opened = { first: string | null; picked: string | null; shut: boolean };
+export const NONE_OPENED: Opened = { first: null, picked: null, shut: false };
+export function nextOpened({ first: before, picked, shut }: Opened, rows: readonly Row[], own: string): Opened {
+  const waits = (key: string | null) => rows.some(({ item, leaving }) => !leaving && item.key === key);
+  const first = waits(before) ? before : firstOf(rows, own);
+  return { first, picked: waits(picked) ? picked : null, shut: shut && first === before };
 }
+export const openKey = ({ first, picked, shut }: Opened, folded: boolean) => picked ?? (folded || shut ? null : first);
+/** A click on a card's line: opens it, or folds the open one. */
+export const toggled = (opened: Opened, key: string, folded: boolean): Opened =>
+  openKey(opened, folded) === key ? { ...opened, picked: null, shut: true } : { ...opened, picked: key, shut: false };
+
+// The project whose first card is asked for, until its column has opened it.
+let asked: string | null = null;
+const listeners = new Set<() => void>();
+const ask = (projectId: string | null) => { asked = projectId; listeners.forEach(listener => listener()); };
+export const followAsked = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+export const askedProject = () => asked;
+export const askDone = () => ask(null);
+/** Opens the project's first question card in its column and brings it into view. */
+export const askQuestion = (projectId: string) => ask(projectId);

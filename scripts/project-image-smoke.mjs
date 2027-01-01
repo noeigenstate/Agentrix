@@ -82,6 +82,16 @@ const upload = async filename => {
   await waitFor(async () => { const image = await preview.getAttribute('src').catch(() => null); return image?.startsWith('data:image/') && image !== previous; }, 'manual image decoded');
 };
 const save = async () => { await dialog().getByRole('button', { name: '保存', exact: true }).click(); await dialog().waitFor({ state: 'detached' }); };
+const overview = async () => {
+  await page.locator('[data-nav="all"]').click();
+  await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
+};
+const box = () => panel(0).locator('.reading-composer textarea');
+const dragOver = async bounds => {
+  assert.ok(bounds);
+  await page.mouse.move(bounds.x + 2, bounds.y + bounds.height / 2);
+  await page.mouse.down(); await page.mouse.move(bounds.x + 180, bounds.y + bounds.height / 2, { steps: 12 }); await page.mouse.up();
+};
 try {
   await launch();
   assert.equal(await page.locator('.panel-header .project-image').count(), 0);
@@ -96,6 +106,11 @@ try {
   await waitFor(() => panel(0).locator('.xterm-rows').innerText().then(text => text.replace(/\s/g, '').includes('PROJECT_IMAGE_KEEP_SESSION')), 'terminal receives real output');
   await page.evaluate(id => window.agentrix.writeTerminal(id, "echo PROJECT_IMAGE_UNSENT_DRAFT"), projects[0].id);
   await waitFor(() => panel(0).locator('.xterm-rows').innerText().then(text => text.replace(/\s/g, '').includes('PROJECT_IMAGE_UNSENT_DRAFT')), 'terminal keeps unsent draft');
+  // A plain shell shows in the open project alone: its text is selected there, and the small card is the message box.
+  const text = panel(0).locator('.xterm-rows > div').filter({ hasText: /^PROJECT_IMAGE_KEEP_SESSION$/ });
+  await dragOver(await text.boundingBox());
+  assert.ok(await panel(0).locator('.xterm-selection div').count());
+  await overview();
   const unchanged = async () => {
     assert.equal((await projectState(0)).sessionId, session);
     assert.equal(await panel(0).locator(`[data-terminal-id="${projects[0].id}"] .xterm`).evaluate(node => node === globalThis.projectImageOriginalTerminal), true);
@@ -158,7 +173,7 @@ try {
   await dialog().waitFor({ state: 'detached' }); await unchanged();
   report.checks.push('malformed image is reported; Escape only dismisses the image dialog');
   await capture('grey.png');
-  await panel(0).locator('.xterm-helper-textarea').focus();
+  await box().focus();
   await page.keyboard.press('Control+Shift+ArrowRight');
   const target = page.locator('.project-panel.is-nav-target');
   await target.locator('.panel-nav-hud .project-image').waitFor();
@@ -177,19 +192,16 @@ try {
   report.checks.push('keyboard project navigation preserves the terminal; visible switch HUD shows a 48px image');
   await panel(1).locator('.panel-header .project-image').click();
   await page.locator('.app-shell.focus-mode').waitFor();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode'));
-  await panel(0).locator('.xterm-helper-textarea').click();
-  await page.keyboard.type(' ');
+  await box().click();
+  await page.keyboard.type('PROJECT_IMAGE_CARD_DRAFT');
+  assert.equal(await box().inputValue(), 'PROJECT_IMAGE_CARD_DRAFT');
   assert.equal(await page.locator('.app-shell.focus-mode').count(), 0); await unchanged();
-  const text = panel(0).locator('.xterm-rows > div').filter({ hasText: /^PROJECT_IMAGE_KEEP_SESSION$/ });
-  const textBox = await text.boundingBox();
-  assert.ok(textBox);
-  await page.mouse.move(textBox.x + 2, textBox.y + textBox.height / 2);
-  await page.mouse.down(); await page.mouse.move(textBox.x + 180, textBox.y + textBox.height / 2, { steps: 12 }); await page.mouse.up();
-  assert.ok(await panel(0).locator('.xterm-selection div').count());
+  await dragOver(await box().boundingBox());
+  assert.ok(await box().evaluate(node => node.selectionEnd > node.selectionStart));
   assert.equal(await page.locator('.app-shell.focus-mode').count(), 0); await unchanged();
-  report.checks.push('image/header click still expands; terminal typing and text selection stay in the small card');
+  report.checks.push('image/header click still expands; typing and text selection stay in the small card');
   const dragFrom = await panel(0).locator('.panel-header .project-image').boundingBox(), dragTo = await panel(1).locator('.panel-header').boundingBox();
   await page.mouse.move(dragFrom.x + dragFrom.width / 2, dragFrom.y + dragFrom.height / 2);
   await page.mouse.down(); await page.mouse.move(dragFrom.x + 15, dragFrom.y + 12, { steps: 4 });
@@ -204,9 +216,12 @@ try {
   assert.ok(!(await projectState(0)).image); assert.equal(await panel(0).locator('.panel-index:visible').count(), 1); await unchanged();
   assert.equal((await projectState(0)).imageMode, 'number');
   report.checks.push('restore original removes only the picture and returns the original number, without restarting the terminal');
-  const added = await page.evaluate(id => window.agentrix.addTerminal(id), projects[0].id);
+  // Both splits show in the open project; the small card draws one conversation.
+  const added = await page.evaluate(id => window.agentrix.addTerminal(id, true), projects[0].id);
   assert.ok(added.ok);
+  await panel(0).locator('.panel-name').click();
   await waitFor(() => panel(0).locator('.terminal-split-tools').count().then(count => count === 2), 'two terminal splits');
+  await overview();
   await open(0); await dialog().getByRole('button', { name: '取消', exact: true }).click(); await unchanged();
   report.checks.push('editing project identity also preserves the first terminal when the card has multiple splits');
   for (const zoom of [1, 1.5, 2]) {

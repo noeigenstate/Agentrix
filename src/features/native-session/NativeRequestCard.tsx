@@ -1,10 +1,11 @@
 // What the agent waits for you to decide: allow a command, a file change or a permission once, start its plan, answer its questions or visit a page. Nothing is allowed by
 // itself — a card stays until you answer or the main process resolves it (stop and session end deny it there). The answer goes to the main
-// process by the request's id; a secret answer lives only in this card's fields until sent.
+// process by the request's id; a secret answer lives only in this card's work until sent.
 import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Check } from '@phosphor-icons/react';
 import { Lexer, walkTokens } from 'marked';
 import { t } from '../../shared/i18n';
+import { isSeen } from '../../shared/seen.ts';
 import { type NativeAnswer, nativeBridge, openProjectLink } from './native-bridge.ts';
 import { webAddress, type NativeRequest, type Payload } from './native-model.ts';
 import './native-request.css';
@@ -114,6 +115,7 @@ const keyOf = (question: Payload, index: number) => word(question.id) ?? word(qu
 // Two questions may read the same: a draft is kept by the question's place too.
 const draftKey = (question: Payload, index: number) => `${index}/${keyOf(question, index)}`;
 const isMultiple = (question: Payload) => question.multiSelect === true || question.multiple === true;
+export const isSecret = (question: Payload) => question.isSecret === true || question.secret === true;
 const isOptional = (question: Payload) => question.required === false;
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i, INTEGER = /^[+-]?\d+$/;
 // What is wrong with the number typed so far; an empty field is no mistake.
@@ -137,7 +139,7 @@ const STEPS: Record<string, number> = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1
 // one answer at a time, so what is checked is what goes: a pick empties your words and your words un-pick the option. Its options are a radio group: Tab
 // reaches the one picked (else the first) and an arrow picks the next one and moves the focus to it. closed: it takes no words of your own.
 function Question({ question, draft, onChange, disabled, closed }: { question: Payload; draft: Draft; onChange(draft: Draft): void; disabled: boolean; closed: boolean }) {
-  const choices = options(question), multiple = isMultiple(question), secret = question.isSecret === true || question.secret === true;
+  const choices = options(question), multiple = isMultiple(question), secret = isSecret(question);
   const title = word(question.question) ?? word(question.header) ?? '', toggle = (value: string) => onChange(multiple
     ? { ...draft, picked: draft.picked.includes(value) ? draft.picked.filter(entry => entry !== value) : [...draft.picked, value] }
     : { picked: draft.picked[0] === value ? [] : [value], typed: '' });
@@ -188,8 +190,8 @@ function QuestionForm({ request, drafts, onDraft, busy, onAnswer }: FormProps) {
         closed={question.allowFreeText === false} />;
     })}
     <div className="reading-question-actions">
-      <button type="button" className="button primary" disabled={busy || !complete} onClick={send}>{t('提交回答')}</button>
-      <button type="button" className="button" disabled={busy} onClick={() => onAnswer({ decision: 'deny' })}>{t('不回答')}</button>
+      <button type="button" className="button primary press-settled" disabled={busy || !complete} onClick={send}>{t('提交回答')}</button>
+      <button type="button" className="button press-settled" disabled={busy} onClick={() => onAnswer({ decision: 'deny' })}>{t('不回答')}</button>
     </div>
   </>;
 }
@@ -204,35 +206,104 @@ function LinkForm({ url, projectId, opened, busy, onOpen, onAnswer }: LinkProps)
     {!address && <p className="reading-choice-hint">{t('这不是可以打开的网页地址，只显示原文。')}</p>}
     <div className="reading-question-actions">
       {address && <>
-        <button type="button" className={`button${opened ? '' : ' primary'}`} disabled={busy}
+        <button type="button" className={`button press-settled${opened ? '' : ' primary'}`} disabled={busy}
           onClick={event => onOpen(projectId ?? event.currentTarget.closest<HTMLElement>('[data-project-id]')?.dataset.projectId ?? '', address)}>{t('打开网页')}</button>
-        <button type="button" className={`button${opened ? ' primary' : ''}`} disabled={busy || !opened} onClick={() => onAnswer({ decision: 'allow' })}>{t('我已完成')}</button>
+        <button type="button" className={`button press-settled${opened ? ' primary' : ''}`} disabled={busy || !opened} onClick={() => onAnswer({ decision: 'allow' })}>{t('我已完成')}</button>
       </>}
-      <button type="button" className="button" disabled={busy} onClick={() => onAnswer({ decision: 'deny' })}>{t('拒绝')}</button>
+      <button type="button" className="button press-settled" disabled={busy} onClick={() => onAnswer({ decision: 'deny' })}>{t('拒绝')}</button>
     </div>
   </>;
 }
 
 const refused = (failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) });
 
+// A press on a button that answers, allows, denies or dismisses (.press-settled) counts only where that button has stood still for this long, from before the
+// press began: the second click of a double click, or one aimed just before the cards moved, would answer what the owner has not read yet.
+const SETTLED_MS = 700, SETTLED = '.press-settled';
+type Stand = { top: number; left: number; since: number };
+// Where the button is laid out on the page, whatever motion it is drawn with.
+function standOf(button: HTMLElement) {
+  let top = 0, left = 0;
+  for (let node: HTMLElement | null = button; node; node = node.offsetParent as HTMLElement | null) { top += node.offsetTop; left += node.offsetLeft; }
+  return { top, left };
+}
+const holds = (node: Node) => node instanceof Element && (node.matches(SETTLED) || !!node.querySelector(SETTLED));
+/** Holds the rule for the buttons in a scroll box (the left column's cards, a conversation) until the returned function is called. Their places are read only as
+ * buttons come or go, something in the box changes its size or the owner types in it: a move by their own typing is none. The time counts only while the window is
+ * seen. A refused press changes nothing on screen; a key (a click without a count) is not held back. */
+export function settleClicks(box: HTMLElement) {
+  // own: how far the box was scrolled by anything but the owner, whose scrolling is told by its event alone and moves no button under this rule.
+  let stands = new Map<Element, Stand>(), scrolled = box.scrollTop, own = 0, pressedAt: number | null = null, seen = isSeen(), seenAt = -Infinity;
+  const look = (typed = false) => {
+    const now = performance.now(), before = stands;
+    own += box.scrollTop - scrolled; scrolled = box.scrollTop;
+    stands = new Map([...box.querySelectorAll<HTMLElement>(SETTLED)].map(button => {
+      const at = standOf(button), top = at.top - own, last = before.get(button);
+      if (last && Math.abs(last.top - top) <= 1 && Math.abs(last.left - at.left) <= 1) return [button, last];
+      return [button, { top, left: at.left, since: typed && last ? last.since : now }];
+    }));
+  };
+  const unsettled = (event: Event, began: number) => {
+    const button = (event.target as Element).closest(SETTLED);
+    if (!button) return false;
+    if (!stands.has(button)) look();
+    return began - Math.max(stands.get(button)?.since ?? began, seenAt) < SETTLED_MS;
+  };
+  const onSeen = () => {
+    if (!seen && isSeen()) seenAt = performance.now();
+    seen = isSeen();
+  };
+  // Before the key what else has moved is taken in, and after it, once React has drawn it (its listeners are below the document), what the key moved.
+  const onType = ({ type, target }: Event) => { if (box.contains(target as Node)) look(type === 'input'); };
+  const onScroll = () => { scrolled = box.scrollTop; }, onDown = (event: Event) => { pressedAt = event.timeStamp; };
+  // Nor does such a press take the focus, where a later Enter would answer.
+  const onMouse = (event: Event) => { if (unsettled(event, pressedAt ?? event.timeStamp)) event.preventDefault(); };
+  const onClick = (event: MouseEvent) => {
+    const began = pressedAt ?? event.timeStamp;
+    pressedAt = null;
+    if (event.detail && unsettled(event, began)) { event.preventDefault(); event.stopPropagation(); }
+  };
+  const sizes = new ResizeObserver(() => look()), watch = () => { for (const part of [box, ...box.children]) sizes.observe(part); };
+  const parts = new MutationObserver(changes => {
+    const cards = changes.some(({ target }) => target === box);
+    if (cards) watch();
+    if (cards || changes.some(({ addedNodes, removedNodes }) => [...addedNodes, ...removedNodes].some(holds))) look();
+  });
+  look(); watch(); parts.observe(box, { childList: true, subtree: true });
+  document.addEventListener('visibilitychange', onSeen); document.addEventListener('beforeinput', onType); document.addEventListener('input', onType);
+  box.addEventListener('scroll', onScroll, { passive: true });
+  box.addEventListener('pointerdown', onDown, true); box.addEventListener('mousedown', onMouse, true); box.addEventListener('click', onClick, true);
+  return () => {
+    sizes.disconnect(); parts.disconnect();
+    document.removeEventListener('visibilitychange', onSeen); document.removeEventListener('beforeinput', onType); document.removeEventListener('input', onType);
+    box.removeEventListener('scroll', onScroll);
+    box.removeEventListener('pointerdown', onDown, true); box.removeEventListener('mousedown', onMouse, true); box.removeEventListener('click', onClick, true);
+  };
+}
+
 // who and mark: the speaker that asks, as the conversation names it (the lead's role and the model's mark). projectId: whose request it is, for a card outside
-// its project's place in the page (the list of questions).
-type CardProps = { request: NativeRequest; terminalId: string; sessionId: string; projectId?: string; who?: string; mark?: ReactNode };
-export function NativeRequestCard({ request, terminalId, sessionId, projectId, who, mark }: CardProps) {
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [drafts, setDrafts] = useState<Drafts>({}), [opened, setOpened] = useState(false);
+// its project's place in the page (the left column), which also keeps the card's work, as it draws the card only while it is open.
+export type RequestWork = { busy: boolean; error: string | null; drafts: Drafts; opened: boolean };
+const FRESH: RequestWork = { busy: false, error: null, drafts: {}, opened: false };
+type CardProps = { request: NativeRequest; terminalId: string; sessionId: string; projectId?: string; who?: string; mark?: ReactNode;
+  work?: RequestWork; onWork?(change: (now: RequestWork | undefined) => RequestWork): void };
+export function NativeRequestCard({ request, terminalId, sessionId, projectId, who, mark, work, onWork }: CardProps) {
+  const [local, setLocal] = useState<RequestWork>(), { busy, error, drafts, opened } = (onWork ? work : local) ?? FRESH;
+  const change = onWork ?? setLocal, put = (patch: Partial<RequestWork>) => change((now = FRESH) => ({ ...now, ...patch }));
+  const keepDraft = (key: string, draft: Draft) => change((now = FRESH) => ({ ...now, drafts: { ...now.drafts, [key]: draft } }));
   const [source, setSource] = useState(() => request.kind === 'plan' && leavesOut(request.preview));
   // A sent answer keeps the card shut until the main process resolves the request; a refused one opens it again with the reason.
   const answer = async (value: NativeAnswer) => {
     const bridge = nativeBridge();
     if (busy || !bridge) return;
-    setBusy(true); setError(null);
+    put({ busy: true, error: null });
     const result = await bridge.answer(terminalId, sessionId, request.id, value).catch(refused);
-    if (!result.ok) { setError(result.error); setBusy(false); }
+    if (!result.ok) put({ error: result.error, busy: false });
   };
   const open = async (projectId: string, address: string) => {
-    setError(null);
+    put({ error: null });
     const result = await openProjectLink(projectId, address).catch(refused);
-    if (result.ok) setOpened(true); else setError(result.error);
+    put(result.ok ? { opened: true } : { error: result.error });
   };
   // A question has its own words and its options; the tool's name and its raw input are no part of it. A form's preview is its sender's message.
   const linked = request.link !== undefined, asking = !linked && request.questions.length > 0, form = request.kind === 'elicitation', plan = request.kind === 'plan';
@@ -246,10 +317,10 @@ export function NativeRequestCard({ request, terminalId, sessionId, projectId, w
     {request.asker && <p className="reading-choice-hint native-asker">{t('由助手 {name} 提出', { name: request.asker })}</p>}
     {(facts.length > 0 || preview) && <Told facts={facts} preview={preview} plan={plan} source={source} label={plan ? t('计划') : title} />}
     {linked ? <LinkForm url={request.link!} projectId={projectId} opened={opened} busy={busy} onOpen={(from, address) => void open(from, address)} onAnswer={value => void answer(value)} />
-      : asking ? <QuestionForm request={request} drafts={drafts} onDraft={(key, draft) => setDrafts(current => ({ ...current, [key]: draft }))} busy={busy} onAnswer={value => void answer(value)} />
+      : asking ? <QuestionForm request={request} drafts={drafts} onDraft={keepDraft} busy={busy} onAnswer={value => void answer(value)} />
       : <div className="reading-question-actions">
-        <button type="button" className="button primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{plan ? t('开始执行') : t('允许本次')}</button>
-        <button type="button" className="button" disabled={busy} onClick={() => void answer({ decision: 'deny' })}>{plan ? t('继续规划') : t('拒绝')}</button>
+        <button type="button" className="button primary press-settled" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{plan ? t('开始执行') : t('允许本次')}</button>
+        <button type="button" className="button press-settled" disabled={busy} onClick={() => void answer({ decision: 'deny' })}>{plan ? t('继续规划') : t('拒绝')}</button>
       </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;

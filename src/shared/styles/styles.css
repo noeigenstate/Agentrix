@@ -39,7 +39,7 @@ html:root, :root .reading-markdown { --scroll-use: 0; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .app-shell { display: flex; flex-direction: column; height: 100%; background: var(--bg-app); }
-.workspace-layout { --questions-width: clamp(340px, 30vw, 420px); position: relative; display: flex; flex: 1; min-height: 0; }
+.workspace-layout { position: relative; display: flex; flex: 1; min-height: 0; }
 .main-workspace { position: relative; flex: 1; display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg-app); }
 .main-workspace[inert] { visibility: hidden; }
 
@@ -62,37 +62,29 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .titlebar-space { flex: 1; min-width: 24px; anchor-name: --titlebar-space; }
 .titlebar-tools { display: flex; align-items: center; gap: 6px; margin-right: 8px; -webkit-app-region: no-drag; }
 .titlebar-tools input { -webkit-app-region: no-drag; }
-@media (max-width: 1000px) { .titlebar-tools .activity-toggle:not(.is-team) { display: none; } }
-/* The button of a team column that opens at every width; its dot: a change not saved in the folded column (App.tsx). */
-.activity-toggle.is-team { position: relative; }
+/* The right column's button; its dot: a change not saved in the folded column (App.tsx). */
+.activity-toggle { position: relative; }
 .activity-unsaved { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-1); }
-/* The way to the questions that wait for the owner: quiet without any, with their number in the primary fill otherwise. */
-.questions-toggle { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
-  background: none; color: var(--text-2); font: var(--fw-regular) var(--fs-ui) var(--font-ui); white-space: nowrap; }
-.questions-toggle:hover { background: var(--bg-hover); color: var(--text-1); }
-.questions-toggle[aria-expanded="true"] { background: var(--bg-selected); color: var(--text-1); }
-.questions-count { min-width: 18px; padding: 0 4px; border-radius: var(--radius-pill); background: var(--button-primary); color: var(--button-primary-text); font-size: var(--fs-meta);
-  font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; line-height: 18px; text-align: center; }
 .window-actions { flex-shrink: 0; display: flex; height: 100%; }
 .window-actions .icon-button { width: 42px; height: 100%; border-radius: 0; color: var(--text-1); }
 .window-actions .icon-button:hover { background: var(--bg-hover); }
 .window-actions .window-close:hover { background: #bd3d49; color: var(--text-1); }
 .window-actions .window-close:active { background: #a2323d; }
-.home-nav { display: flex; align-items: center; gap: var(--space-1); margin-left: 8px; padding: 0; -webkit-app-region: no-drag; }
-.home-nav button { display: inline-flex; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
-  font: var(--fw-regular) var(--fs-ui) var(--font-ui); color: var(--text-2); background: none; }
+.home-nav { display: flex; align-items: center; gap: var(--space-1); min-width: 0; margin-left: 8px; padding: 0; -webkit-app-region: no-drag; }
+.home-nav button { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); height: var(--h-control); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-control);
+  font: var(--fw-regular) var(--fs-ui) var(--font-ui); white-space: nowrap; color: var(--text-2); background: none; }
 .home-nav button:hover { color: var(--text-1); background: var(--bg-hover); }
 .home-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
-.home-nav-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); font-size: var(--fs-meta); font-weight: var(--fw-strong); line-height: 17px; text-align: center;
-  color: var(--button-primary-text); background: var(--button-primary); }
-/* Full screen (Windows and Linux): the title bar slides up out of the way; touching the top edge, tabbing into the bar or an open app menu (drawn on the page body) brings it back over the content.
+.home-nav-count { font-variant-numeric: tabular-nums; }
+/* Full screen (Windows and Linux): the title bar slides up out of the way; touching the top edge, tabbing into the bar or an open menu of its own
+   (drawn on the page body) brings it back over the content.
    Only keyboard focus counts: the focus a click leaves on a button would keep the bar down after the pointer has gone. */
 .app-shell.titlebar-auto .titlebar { position: fixed; top: 0; left: 0; right: 0; z-index: 300; transform: translateY(-100%); transition: transform var(--motion-enter) var(--ease-out); }
 .app-shell.titlebar-auto .titlebar-reveal { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 299; }
-.app-shell.titlebar-auto :is(.titlebar-reveal:hover + .titlebar, .titlebar:is(:hover, :has(:focus-visible, .titlebar-brand[aria-expanded="true"]))) { transform: none; }
+.app-shell.titlebar-auto :is(.titlebar-reveal:hover + .titlebar, .titlebar:is(:hover, :has(:focus-visible, :is(.titlebar-brand, .project-path-name)[aria-expanded="true"]))) { transform: none; }
 /* macOS draws its own window buttons at the left of the title bar, so the page's buttons go and the room for them is kept whenever the bar shows (windowed, or full screen while searching). */
 :root[data-platform="darwin"] .window-actions { display: none; }
-/* The window buttons end at x=68 (electron/main.cjs trafficLightPosition); 84 puts the first tab 16px after them, the space between the items (4px gap + 12px padding each side). */
+/* The window buttons end at x=68 (trafficLightPosition, electron/app/window-startup.cjs); 84 puts the path (ProjectPath.tsx) 16px after them. */
 :root[data-platform="darwin"] .home-nav { margin-left: 84px; }
 :root[data-platform="darwin"] .titlebar-tools { margin-right: 14px; }
 

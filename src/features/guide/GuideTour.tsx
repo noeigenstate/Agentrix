@@ -32,12 +32,11 @@ function listTop(list: HTMLElement, pad: number) {
   return Math.max(parent.getBoundingClientRect().top + parent.clientTop + list.offsetTop, pane.getBoundingClientRect().top + pad);
 }
 
-// What the last step says about the app menu: the logo menu on Windows and Linux; on macOS the menu bar, with the page buttons after the traffic lights.
-// The native buttons read 总览 / 工作台, as the page's own nav does.
+// What the last step says about the app menu: the logo menu on Windows and Linux; on macOS the menu bar, with the page's path after the window buttons.
 function settingsText() {
   const agents = cliNames('and');
   if (!isMac) return t('标志和标题是应用菜单：新建项目、返回项目、全屏、数据看板，以及设置（外观、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）。', { agents });
-  return t('功能在屏幕顶部的菜单栏：Kapelo 菜单里有新建项目、数据看板和设置（外观、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；总览和工作台在窗口左上角红绿灯之后，全屏时把鼠标移到屏幕顶端，它们随系统标题条出现。', { agents });
+  return t('功能在屏幕顶部的菜单栏：Kapelo 菜单里有新建项目、数据看板和设置（外观、快捷键、{agents} 的安装与更新，还能再看一遍这个教程）；窗口左上角红绿灯之后是全部项目，打开项目后点它的名字可以切换项目。', { agents });
 }
 
 // What Tab reaches in the target: its controls in sight. A conversation's links scrolled out of it are passed over, as in a small card (card-tab.ts).
@@ -94,7 +93,7 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
     {
       id: 'expand', title: t('展开项目'), interactive: true,
       body: [t('点击标题栏展开这个项目：中间是项目群聊，你、总指挥和团队成员都在这里说话；在消息里输入 @ 选成员，就能把活直接派给它。'),
-        t('左栏的 Agent 页签列出总指挥和成员在做什么，文件和 Git 页签可以预览文件、逐块保留或还原改动。'), t('按 {key} 返回总览。', { key: shortcut('overview') })],
+        t('左栏的 Agent 页签列出总指挥和成员在做什么，文件和 Git 页签可以预览文件、逐块保留或还原改动。'), t('按 {key} 返回全部项目。', { key: shortcut('overview') })],
       target: () => visible('.project-panel .panel-header'), done: () => !!focusedId,
     },
     {

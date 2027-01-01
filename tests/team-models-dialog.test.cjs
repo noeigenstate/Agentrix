@@ -22,7 +22,7 @@ function page(t, api, root) {
   const useEffect = (run, deps) => { const held = slot(() => ({})); if (!deps || !same(deps, held.deps)) { held.deps = deps; effects.push(() => { held.off?.(); held.off = run(); }); } };
   const useMemo = (make, deps) => { const held = slot(() => ({})); if (!same(deps, held.deps)) Object.assign(held, { value: make(), deps }); return held.value; };
   const hooks = { ...React, useEffect, useLayoutEffect: useEffect, useMemo, useCallback: (run, deps) => useMemo(() => run, deps), useRef: initial => slot(() => ({ current: initial })),
-    useId: () => 'id', useSyncExternalStore: (_subscribe, read) => read(), useState(initial) {
+    useId: () => 'id', useSyncExternalStore: (_subscribe, read) => read(), useContext: () => ({ terminal: { cliActive: true } }), useState(initial) {
       const held = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
       return [held.value, next => { const value = typeof next === 'function' ? next(held.value) : next; if (!Object.is(value, held.value)) { held.value = value; dirty = true; } }];
     } };
@@ -288,15 +288,15 @@ test('going back to a model says which depth and Ultracode came back', t => {
   assert.match(h.notice(), /Ultracode：关 → 开/);
 });
 
-test('the routing overview gives the running lead its own Ultracode, and no role a speed its model does not run', async t => {
-  const info = teamInfo({ project: { orchestrator: { model: 'opus', effort: 'high', ultracode: true }, architect: { model: 'sonnet', effort: 'high', fast: true } },
-    current: { ...team.defaults, orchestrator: { model: 'gpt-6.1-sol', effort: 'high' } } });
-  const drawn = page(t, { routingSeats: async () => info }, load => React.createElement(load('src/features/agents/RoutingKeyCard.tsx').RoutingKeyCard,
-    { projectId: 'p1', terminalId: 't1', sessionId: 's1' }));
-  drawn.draw(); await settle();
-  const setting = seat => { const at = drawn.draw(), start = at.findIndex(node => node.props['data-seat'] === seat); return textOf(at.slice(start).find(node => node.props.className === 'activity-routing-setting')); };
-  assert.match(setting('orchestrator'), /^高 → .*Ultracode$/);
-  assert.equal(setting('architect'), '高');
+test('the settings beside the column say the lead’s Ultracode, ultrafast apart from fast, and no role a speed its model does not run', t => {
+  const gpt = { model: 'gpt-6.2-sol', effort: 'high' };
+  const info = teamInfo({ project: { orchestrator: { model: 'opus', effort: 'high', ultracode: true }, architect: { model: 'sonnet', effort: 'high', fast: true },
+    developer: { ...gpt, fast: 'ultrafast' }, qa: { ...gpt, fast: true }, reviewer: { model: 'opus', effort: 'high', ultracode: true } } });
+  info.config.conductor = true;
+  const drawn = page(t, { routingSeats: async () => info }, load => React.createElement(load('src/features/agents/TeamSettings.tsx').TeamBody,
+    { projectId: 'p1', info, busy: [], onError: assert.fail }));
+  const settings = ['orchestrator', 'architect', 'developer', 'qa', 'reviewer'].map(id => drawn.find('data-edit-seat', id).props.title.split(' · ').slice(1).join(' · '));
+  assert.deepEqual(settings, ['高 · Ultracode', '高', '高 · 极速', '高 · 快速', '高']);
 });
 
 test('a run’s window says when it runs at another speed, and an alias’s older release is no mismatch', t => {

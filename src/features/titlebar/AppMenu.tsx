@@ -4,6 +4,7 @@ import { ArrowCircleUp, ArrowLeft, ChartBar, CornersIn, CornersOut, FolderSimple
 import { shortcut } from '../shortcuts/shortcuts';
 import { BrandMark } from '../../shared/BrandMark';
 import { t } from '../../shared/i18n';
+import { moveThrough } from './menu-keys.ts';
 
 const MENU_GAP = 4;
 
@@ -50,11 +51,7 @@ export function AppMenu({ fullScreen, canReturn, updateReady, onAddProject, onSe
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape' || event.key === 'Tab') return close();
-    const items = [...menu.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')], at = items.indexOf(document.activeElement as HTMLElement);
-    const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at < 0 ? items.length - 1 : at - 1, Home: 0, End: items.length - 1 }, target = moves[event.key];
-    if (target === undefined) return;
-    event.preventDefault();
-    items[(target + items.length) % items.length].focus();
+    moveThrough([...menu.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')], event);
   };
   // Focus leaving for anything but the button (a dialog a shortcut opened, another window) closes the menu.
   const onBlur = (event: React.FocusEvent) => {

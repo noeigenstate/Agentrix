@@ -102,9 +102,10 @@ function createSshView(deps) {
         const clear = () => deps.store.setRestore(id, { interrupted: false });
         await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, clear, allowContinue).catch(deps.report);
       }
-      // A conversation resumed on another CLI than the orchestrator seat's moves to it at idle with a handoff, as a local one does.
-      const { project } = deps.store.findTerminal(id), seat = deps.routing?.seatsInfo?.(project.id)?.leadAgent;
-      if (seat && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
+      // A conversation resumed on another CLI than the one the owner chose as lead moves to it at idle with a handoff, as a local one
+      // does. A lead nobody chose moves none (`savedLeads`).
+      const { project } = deps.store.findTerminal(id), seats = deps.routing?.seatsInfo?.(project.id), seat = seats?.leadAgent;
+      if (seat && !seats.savedLeads?.[id] && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
     } catch (error) { failure = error; } finally { opening.delete(id); }
     // The login is let go even when going back to a terminal fails. A sign-in the owner cancelled opens no terminal by itself: that
     // one would ask to sign in again. Every other failure leaves a terminal that says why.

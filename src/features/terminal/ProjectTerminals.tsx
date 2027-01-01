@@ -15,7 +15,8 @@ import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNoti
 import { t } from '../../shared/i18n';
 import { notePanes, opensInMain, paneOf, POSITION_NAMES, positionOf, type Position } from '../../shared/position-panes.ts';
 import { ManagerOf } from '../../shared/position-bar.ts';
-import { managerState, POSITION_WORDS, positionStates, type PositionState } from '../../shared/position-state.ts';
+import { managerState, positionStates, positionWord, type PositionState } from '../../shared/position-state.ts';
+import { askingPanes } from '../../shared/wait-words.ts';
 import { openTasks, partsBack, titleOf } from '../manager-work/work-list.ts';
 import './position-head.css';
 
@@ -60,10 +61,16 @@ function PositionMark({ state }: { state: PositionState }) {
   return <span className={`position-mark is-${state}`} aria-hidden="true">{Icon ? <Icon size={12} weight={FILLED.has(state) ? 'fill' : 'bold'} /> : <i />}</span>;
 }
 
-function ManagerLine({ project, state }: { project: Project; state: PositionState }) {
+// The word of a position's state, as the card's badge has it. What a session waits with is read from its requests, so their news draws this again only when the word changes.
+function useStateWord(project: Project, position: Position, state: PositionState) {
+  const pane = project.terminals.find(({ id }) => id === project.positions![position]);
+  return useNativeValue(all => positionWord(state, project, pane, askingPanes(pane ? [pane] : [], all)));
+}
+
+function ManagerLine({ project, state, word }: { project: Project; state: PositionState; word: string }) {
   const open = openTasks(project.work), task = open.find(item => item.state === 'working'), all = task?.parts.length ?? 0, done = task ? partsBack(task) : 0;
   const rest = open.length ? '' : t(project.work?.tasks.length ? '没有未完成的任务' : '还没有任务'), title = task ? titleOf(task, t) : rest;
-  return <p className="work-line"><PositionMark state={state} /><b>{t(POSITION_NAMES.manager)}</b><span>{t(POSITION_WORDS[state])}</span>
+  return <p className="work-line"><PositionMark state={state} /><b>{t(POSITION_NAMES.manager)}</b><span>{t(word)}</span>
     <span className="work-line-title" title={title || undefined}>{title}</span>
     {all > 0 && <span className="work-line-count"><span aria-hidden="true">{done} / {all}</span><i>{t('{done} / {all} 部分已交回', { done, all })}</i></span>}</p>;
 }
@@ -75,6 +82,7 @@ const hasHead = (shown: Position | null, focused: boolean) => !!shown && (!focus
 // to the manager goes to the Researcher, who alone is written to. It goes back to the one conversation as the two are joined, before the words of the closed pane are forgotten (App.tsx).
 function PositionHead({ project, shown, focused }: { project: Project; shown: Position; focused: boolean }) {
   const { researcher, manager } = project.positions!, news = positionStates(project)!.researcher, state = managerState(project)!;
+  const newsWord = useStateWord(project, 'researcher', news), word = useStateWord(project, 'manager', state);
   useLayoutEffect(() => {
     openResearcher(project);
     const stop = handsDrafts(manager, researcher);
@@ -82,12 +90,12 @@ function PositionHead({ project, shown, focused }: { project: Project; shown: Po
     return () => { stop(); if (!paneOf(project.id, 'researcher')) handDrafts(researcher, manager); };
   }, [researcher, manager]); // eslint-disable-line react-hooks/exhaustive-deps -- once for each pair of panes
   useLayoutEffect(() => { if (!focused && positionShown(project) === 'manager') pick(project.id, researcher); }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps -- as it folds
-  if (!focused) return <ManagerLine project={project} state={state} />;
+  if (!focused) return <ManagerLine project={project} state={state} word={word} />;
   if (!hasHead(shown, focused)) return null;
   return <div className="work-back">
     <button type="button" onClick={() => pick(project.id, researcher)}><ArrowLeft size={16} /><span>{t('回到研究员')}</span>
-      {(news === 'decide' || news === 'unread') && <span className={`soft-tag is-${news}`}>{t(POSITION_WORDS[news])}</span>}</button>
-    <h2>{t(POSITION_NAMES.manager)}<small>{t(POSITION_WORDS[state])} · {t('只能看')}</small></h2>
+      {(news === 'decide' || news === 'unread') && <span className={`soft-tag is-${news}`}>{t(newsWord)}</span>}</button>
+    <h2>{t(POSITION_NAMES.manager)}<small>{t(word)} · {t('只能看')}</small></h2>
   </div>;
 }
 

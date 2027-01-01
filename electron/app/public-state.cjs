@@ -324,7 +324,7 @@ function createPublicState(host) {
   // The folder a terminal's conversations belong to: where its restored session ran, else its project's folder.
   function folderOf(id) { return host.store.findTerminal(id)?.record.restore?.cwd || findProject(id).path; }
   function publicState() {
-    const { store, app, process = globalThis.process, Date = globalThis.Date, windowZoom, macTitlebar,
+    const { store, app, process = globalThis.process, Date = globalThis.Date, windowZoom,
       getBranch, t, sessions, localShell, startupErrors, dispatchedOnly } = host;
     const decisions = ownerDecisionsOf(sessions);
     return {
@@ -394,7 +394,6 @@ function createPublicState(host) {
       uiZoom: windowZoom?.percent ?? 100,
       warning: store.warnings?.map(message => t(message)).join(' ') || null,
       platform: process.platform,
-      nativeTitlebar: macTitlebar?.attached === true,
       // macOS and Linux: the shell new local terminals use and whether zsh is installed, for Settings.
       localShell: ['darwin', 'linux'].includes(process.platform) ? (({ kind, zsh }) => ({ kind, zsh }))(localShell()) : null,
       // In full screen the title bar slides away and returns when the pointer touches the top edge. The

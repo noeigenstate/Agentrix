@@ -101,7 +101,7 @@ try {
   assert.ok(boxes[0].x + boxes[0].width <= boxes[1].x + 2 || boxes[0].y + boxes[0].height <= boxes[1].y + 2);
   await page.screenshot({ path: path.join(output, 'split-terminals.png') });
 
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'src', exact: true }).click();
   await page.getByRole('treeitem', { name: 'main.txt', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^复制绝对路径/ }).click();
@@ -265,7 +265,7 @@ try {
   assert.equal((await state()).terminals[0].sessionId, secondSession);
   assert.equal((await state()).terminals[0].shellReady, true);
   console.log('PASS: independent terminals, the owner shell stays a shell, exact Codex recovery and closing one without restarting its neighbor');
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   const remoteId = (await page.evaluate(() => window.agentrix.addSSHProject({ host: 'fixture', path: '/srv/fixture', name: 'SSH 分屏验证' }))).value;
   const remoteState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(item => item.id === remoteId);
   await waitFor(async () => (await remoteState()).shellReady, 'SSH terminal ready');
@@ -276,7 +276,7 @@ try {
   const remoteSecond = (await remoteState()).terminals[1].sessionId;
   await remotePanel.and(page.locator('.project-panel.is-focused')).waitFor();
   await page.locator('[data-focus-motion]').waitFor({ state: 'detached' });
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'remote.txt', exact: true }).click({ button: 'right' });
   await page.getByRole('menuitem', { name: /^复制绝对路径/ }).click(); clipboardOwner = '/srv/fixture/remote.txt';
   assert.equal(await application.evaluate(({ clipboard }) => clipboard.readText()), clipboardOwner);

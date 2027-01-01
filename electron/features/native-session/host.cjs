@@ -1461,6 +1461,16 @@ function nativeProviders(deps, positions, directory, state) {
   return { missing, loaded, load: () => Promise.all(Object.entries({ claude, codex, ...providers }).map(load)) };
 }
 
+// What the window's resume of a pane opens. It names the seat's program of its moment; the pane's saved conversation goes on with its own
+// (`savedLeads` of the routing). A lead the owner chose on another program since begins a new one: the newest in the folder is not the pane's.
+function paneResume(deps, id, options) {
+  const saved = options.join && !options.sessionId && deps.store?.findTerminal?.(id)?.record?.restore;
+  const agent = saved?.threadId && (saved.agent || deps.legacyRestoreAgent), live = deps.sessions.get(id);
+  if (!agent || agent === options.agent || live && live.status !== 'exited' && live.agent === options.agent) return options;
+  const seats = positionSeat(deps, id).seats();
+  return !seats || seats.savedLeads?.[id] ? { ...options, agent } : { ...options, resume: false };
+}
+
 function createNativeStartup(deps, positions) {
   let pending, service, providers, closed = false;
   // Until the router owns a start, closing its pane cancels only that pane's outstanding requests.
@@ -1536,6 +1546,7 @@ function createNativeStartup(deps, positions) {
     if (closed || deps.quitting) unavailable();
     const automatic = deps.isStartupRestore?.(id);
     if (automatic && waiting.startupBlocked(id)) return;
+    options = paneResume(deps, id, options);
     const load = service ? providers.missing.get(options.agent) : ensure;
     if (load) {
       const request = { id, ...Promise.withResolvers() };
@@ -2017,6 +2028,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (!validateOnly && spec && deps.startupErrors?.delete(id)) deps.broadcast?.();
       // The owner starts a new conversation there: what the one before it asked is over. A pane at work refuses the start and keeps its own.
       if (!validateOnly && spec && !resume && !deps.sessions.has(id)) ownerDecisionsOf(deps.sessions)?.clear(id, { questions: 'drop' });
+      // A pane at work keeps the spec it has.
+      if (!validateOnly && spec && !deps.sessions.has(id)) positions?.launched(id);
       return spec;
     },
     conversationChanged(id, { thread }) {
@@ -2645,6 +2658,8 @@ function createPositions(deps, delivery, cutOffs) {
       due.add(project.id);
       return look(project.id);
     },
+    // A start has just composed the pane's instructions: they are those a renewal asked before would bring. One asked from here on still waits.
+    launched(id) { renewals.delete(id); },
     startPosition(projectId, id) {
       const agent = positionSeat(deps, id, projectOf(projectId)).seats()?.leadAgent ?? deps.defaultNativeAgent;
       keepStop(id, null);
@@ -2662,10 +2677,15 @@ function createNativeHost(deps) {
   if (deps.seatModelRuntimes?.codex) {
     deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
   }
+  const initialize = createNativeStartup(deps, positions);
   const routerOptions = (directory, codex, codexFactory, providers) =>
     nativeRouterOptions(deps, directory, codex, codexFactory, providers, roles.flushRoleEnds, roles.closeRoleDelivery, positions);
   return {
-    initializeNativeSessions: createNativeStartup(deps, positions),
+    initializeNativeSessions() {
+      // Before the window asks: main's first looks run since the app is ready.
+      deps.routing?.awaitFirstLooks?.({ claude: deps.claudeFirst, codex: deps.codexFirst });
+      return initialize();
+    },
     createClaudeProvider: createClaudeProvider.bind(null, deps),
     createCodexProvider: createCodexProvider.bind(null, deps),
     wireNativeSessions: wireNativeSessions.bind(null, deps, positions),

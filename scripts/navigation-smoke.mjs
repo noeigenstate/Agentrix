@@ -71,7 +71,7 @@ try {
     'the remaining split has a plain shell before closing the primary');
   assert.deepEqual(await page.evaluate(id => window.agentrix.closeTerminal(id), legacy.id), { ok: true, value: true });
   await waitFor(async () => (await state()).projects.find(project => project.id === legacy.id).terminals.length === 1, 'explicitly closing a primary still removes its pane');
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   assert.deepEqual(await page.evaluate(() => ['openInCode', 'markDone'].filter(key => key in window.agentrix)), []);
   const first = page.locator(`[data-project-id="${local.id}"]`), second = page.locator(`[data-project-id="${remote.id}"]`);
   await first.getByRole('button', { name: `${local.name} 的更多操作`, exact: true }).click();
@@ -80,15 +80,19 @@ try {
   assert.deepEqual(await app.evaluate(() => globalThis.navigationOpened), [local.path]);
   await first.getByRole('button', { name: `进入 ${local.name}`, exact: true }).click(); await settled(true);
   const sidebar = page.getByRole('complementary', { name: '项目侧边栏' });
-  // The sidebar opens on the project's name, which opens the project list, and its folder button; files and Git share one switch, with
-  // no separate settings entry.
-  assert.equal(await sidebar.getByRole('heading', { name: local.name, exact: true }).count(), 1);
+  // The title bar names the open project, and the name opens the list of all; the sidebar keeps the folder button. Files and Git share one
+  // switch, with no separate settings entry.
+  const pathName = page.locator('.project-path-name'), list = page.locator('.project-path-menu');
+  assert.equal((await pathName.innerText()).trim(), local.name);
+  await pathName.click(); await list.waitFor();
+  for (const { name } of [local, remote]) await list.getByText(name, { exact: true }).waitFor();
+  await page.keyboard.press('Escape'); await list.waitFor({ state: 'detached' });
   assert.equal(await sidebar.getByRole('button', { name: '在文件管理器中打开项目目录', exact: true }).count(), 1);
-  assert.equal(await sidebar.getByRole('button', { name: '返回总览', exact: true }).count(), 0, 'the way back is the title bar, not the sidebar');
+  assert.equal(await sidebar.locator('[data-nav]').count(), 0, 'the way back is the title bar, not the sidebar');
   assert.deepEqual(await sidebar.locator('.explorer-tabs button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['Agent', '资源管理器', 'Git 历史']);
   assert.equal(await sidebar.locator('.explorer-tabs button[aria-pressed="true"]').getAttribute('aria-label'), 'Agent', 'a project opens on its Agent tab');
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
-  assert.equal(await sidebar.getByRole('treeitem', { name: local.name, exact: true }).count(), 0, 'the project root is the title, not a tree row');
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
+  assert.equal(await sidebar.getByRole('treeitem', { name: local.name, exact: true }).count(), 0, 'the project root is named in the title bar, not a tree row');
   await page.screenshot({ path: path.join(output, 'sidebar.png') });
   // The sidebar has no collapse control, rail or path line any more.
   assert.equal(await sidebar.locator('.sidebar-toggle, .explorer-rail, .explorer-path, .explorer-back').count(), 0, 'no collapse, rail, path or back line');
@@ -97,7 +101,7 @@ try {
   await page.getByText('暂不支持此文件的文本编码。', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: /VS Code|标记开发完成/ }).count(), 0);
   await page.screenshot({ path: path.join(output, 'unsupported.png') });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   const fixtureTerminal = async (project, id) => (await state()).projects.find(item => item.id === project.id).terminals.find(terminal => terminal.id === id);
   const remoteId = await startOwnerTerminal(page, remote.id);
   await waitFor(async () => (await fixtureTerminal(remote, remoteId))?.shellReady, 'real SSH transport ready');
@@ -186,10 +190,10 @@ try {
   await page.keyboard.press('Control+Shift+ArrowLeft'); await settled(true); await assertSwitch(local, false);
   await page.screenshot({ path: path.join(output, 'project-switch-expanded.png') });
   assert.equal(await page.locator('.file-preview').count(), 1, 'the file left open in the project is open again under the label');
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  await page.locator('[data-nav="all"]').click(); await settled(false);
   await second.getByRole('button', { name: `${remote.name} 的更多操作`, exact: true }).click();
   await page.getByRole('menuitem', { name: '打开项目目录', exact: true }).click(); await settled(true);
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).waitFor();
   // The owner's SSH terminal is read in the open project, where a folder link shows the folder in its file list.
   const remoteSplit = page.locator(`[data-terminal-id="${remoteId}"]`);
@@ -253,7 +257,7 @@ try {
   assert.equal(await fullScreen(), false, 'project navigation stays windowed until the user chooses fullscreen');
   for (const enabled of [true, false]) {
     await page.keyboard.press('F11'); await waitFor(async () => await fullScreen() === enabled, 'F11 toggles full screen');
-    await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+    await page.locator('[data-nav="all"]').click(); await settled(false);
     assert.equal(await fullScreen(), enabled, 'returning to the overview preserves the user fullscreen choice');
     await second.getByRole('button', { name: `进入 ${remote.name}`, exact: true }).click(); await settled(true);
     assert.equal(await fullScreen(), enabled, 'opening a project preserves the user fullscreen choice');

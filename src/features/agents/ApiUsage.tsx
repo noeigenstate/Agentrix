@@ -1,37 +1,31 @@
-// The activity pane's second block, 运行方式与额度: per agent what it has left, and how it runs (通道) only when that is not its native mode. Everything that measures sits in the agent it belongs to:
-//   - a subscription shows one bar per limit the account reports, whichever its plan has (Codex also its limit resets), never API spend;
-//   - an API connection shows the API spend (today and this month, one row, information only: nothing reads it to decide anything), never the subscription windows;
-//   - Claude on the API also has a link to the console's billing page (the spend is an estimate; the console has the bill); a balance rejection brings the same button next to its notice, never two;
-//   - the provider's own notice that a limit was reached is said under the agent it belongs to, with when it recovers only if the provider said;
-//   - not connected, or not known, says "额度 未知";
+// What the right column tells of each agent's usage, for its settings (SettingsUsage.tsx) and its last line (UsageFoot.tsx). Everything that measures belongs to an agent:
+//   - a subscription has the limits the account reports, whichever its plan has, never API spend; an API connection never has the subscription's windows;
+//   - not connected, or not known, is no plan: its allowance is 未知;
 //   - an allowance split by model (the manifest's `usage.quotaGroup`) shows the groups of the models the project runs on that agent, each named when there are several;
-//   - an account that is signed in while the agent has no main session (the connection's `active` is false) shows its bars or spend as for any plan or API,
-//   - no agent shows token counts for this round or this conversation, whatever runs it.
+//   - an account that is signed in while the agent has no main session (the connection's `active` is false) counts as any plan or API;
+//   - no agent has token counts for this round or this conversation, whatever runs it.
 // Windows come from the main process; the current session's agent falls back to what its own screen and records gave when the main process has none.
 // Read-only: it only asks the main process (for the current project's scope). A value nobody gave is 未知, never 0. What the main process does not give (a read
-// that has not come back, one that failed, a project it cannot answer for) leaves the allowance 未知; the current session's own bars stay.
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+// that has not come back, one that failed, a project it cannot answer for) leaves the allowance 未知; the current session's own windows stay.
+import { useEffect, useRef, useState } from 'react';
 import type { AgentUsage, AgentsState, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { agentShortLabel } from '../../shared/agent-label.ts';
 import { adapterOf, adapters, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { newerVersion, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { isSeen } from '../../shared/seen.ts';
 import { type LimitsPayload, type NativeAgent, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { useUsageRevision } from '../native-session/native-store.ts';
-import { BillingLink } from '../native-session/native-billing-link.ts';
-import { clockWords, consoleCheck, isMonth, limitMinutes, limitModel, limitSpan, money, noticeWords, windowWords } from '../native-session/native-words';
-import { Metric, resetTime } from './Metric';
-import { brandIconOf } from './AgentBrandIcon.ts';
+import { clockWords, isMonth, limitMinutes, limitModel, windowWords } from '../native-session/native-words';
 import { displayedSeat } from './routing-seats.ts';
 import { followSeats } from './routing-store.ts';
-import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../../shared/cli-updates.ts';
-import { nextOf, wakeAt } from '../../shared/useNow.ts';
-import './activity-pane.css';
+import { cliUpdatesSnapshot, subscribeCliUpdates } from '../../shared/cli-updates.ts';
+import { nextOf } from '../../shared/useNow.ts';
 
 // Read again each minute (the month turns over, a limit recovers) and at most once a second as events say the numbers moved, only while the window is seen.
 const REFRESH_MS = 60_000, REVISION_DELAY_MS = 1000;
 const AGENTS = adapters().filter(({ manifest }) => support(manifest, 'accountLimits').ok);
-type Installations = Partial<Pick<AgentsState, NativeAgent>>;
+export type Installations = Partial<Pick<AgentsState, NativeAgent>>;
 type UsageDisplay = NonNullable<NonNullable<ReturnType<typeof adapterOf>>['manifest']['usage']>;
 type ModelsInUse = Partial<Record<NativeAgent, string[]>>;
 // The last usage read per project, shown at once when its pane opens again. Nothing tells this file that a project was removed, so it keeps the most recently read ones.
@@ -73,8 +67,8 @@ export function limitLines(limits: LimitsPayload | null | undefined): string[] {
   return lines;
 }
 
-// One quota window as a bar needs it: its length, the model it is for (null: all), how much is used (null when not given), when it starts over.
-type QuotaWindow = { key: string; minutes: number | null; model: string | null; percent: number | null; resetsAt: number | null };
+// One quota window: its length, the model it is for (null: all), how much is used (null when not given), when it starts over.
+export type QuotaWindow = { key: string; minutes: number | null; model: string | null; percent: number | null; resetsAt: number | null };
 // The windows the main process reports, one per length and model in the selected group (whose heading names it) or across all limits, shortest first and those for all models before one model's.
 export function limitWindows(limits: LimitsPayload | null | undefined, groupId?: string): QuotaWindow[] {
   const found = new Map<string, QuotaWindow>();
@@ -93,7 +87,7 @@ const windowsFromScreen = (usage: AgentUsage | null | undefined): QuotaWindow[] 
 }));
 
 // A rate-limit window by its length: 5 hours, a week, a month; one of unknown length is just the limit.
-function limitName(minutes: number | null) {
+export function limitName(minutes: number | null) {
   if (minutes === 10080) return t('每周额度');
   if (minutes === 1440) return t('每日额度');
   if (isMonth(minutes)) return t('每月额度');
@@ -102,11 +96,9 @@ function limitName(minutes: number | null) {
   return minutes ? t('{n} 分钟额度', { n: minutes }) : t('额度');
 }
 
-const Row = ({ label, children }: { label: string; children: ReactNode }) => <div className="api-row"><dt>{label}</dt><dd>{children}</dd></div>;
-
 // The windows a subscription shows: main's; else, for the session's own agent, the ones its screen and records gave (onScreen).
 // A screen never tells the limits of one model, so a newer screen leaves those of main standing.
-function quotaWindows(limits: LimitsPayload | null | undefined, current: boolean, usage: AgentUsage | null | undefined) {
+export function quotaWindows(limits: LimitsPayload | null | undefined, current: boolean, usage: AgentUsage | null | undefined) {
   const fromMain = limitWindows(limits), fromScreen = current ? windowsFromScreen(usage) : [];
   const newer = fromScreen.length > 0 && typeof usage?.limitsAt === 'number'
     && (typeof limits?.observedAtMs !== 'number' || usage.limitsAt > limits.observedAtMs);
@@ -114,44 +106,16 @@ function quotaWindows(limits: LimitsPayload | null | undefined, current: boolean
     : { windows: fromScreen.length ? [...fromScreen, ...fromMain.filter(window => window.model)] : fromScreen, onScreen: fromScreen.length > 0 };
 }
 
-// Under the bars only when the session's own windows have no observation time to stand on; null otherwise.
-function quotaUnavailable(showUnavailable: boolean, limits: LimitsPayload | null | undefined, current: boolean, usage: AgentUsage | null | undefined) {
+// Said only when the session's own windows have no observation time to stand on; null otherwise.
+export function quotaUnavailable(showUnavailable: boolean, limits: LimitsPayload | null | undefined, current: boolean, usage: AgentUsage | null | undefined) {
   const { windows, onScreen } = quotaWindows(limits, current, usage);
   const unobserved = usage?.limitsAt == null && (windows.length ? onScreen : current && showUnavailable);
   return unobserved ? t('账号额度暂不可用。') : null;
 }
 
-// The subscription's windows as bars, what is not known said as such, and the provider's rate-limit lines. With `groups` only those groups' windows, under their names where given.
-function QuotaMetrics({ limits, current, usage, groups, now }: { limits: LimitsPayload | null | undefined; current: boolean;
-  usage: AgentUsage | null | undefined; groups?: readonly QuotaGroup[]; now: number }) {
-  const { windows, onScreen } = quotaWindows(limits, current, usage);
-  const observed = onScreen ? usage?.limitsAt : limits?.observedAtMs;
-  const updated = typeof observed === 'number' ? t('{time} 更新', { time: resetTime(observed) }) : null;
-  const notes = limits && windows.length ? [reachedLine(limits), limits.state === 'stale' ? t('数据可能已过期') : null].filter((line): line is string => !!line) : [];
-  const bar = ({ key, model, ...window }: QuotaWindow, _: number, all: QuotaWindow[]) => {
-    const length = limitName(window.minutes), name = model ? `${length} · ${model}` : length, expired = window.resetsAt != null && window.resetsAt <= now;
-    const percent = expired ? null : window.percent;
-    const label = percent == null ? undefined : t('{name}已用 {percent}%', { name, percent: Math.round(percent) });
-    // One model's limit goes by the model, which the narrow column has room for; with two lengths for it, the length comes first.
-    const short = model && all.filter(other => other.model === model).length > 1 ? `${limitSpan(window.minutes)} · ${model}` : model;
-    return <Metric key={key} className="activity-limit" label={short ?? name} labelTitle={model ? name : undefined} percent={percent ?? undefined} meterLabel={label}
-      value={percent == null ? t('未知') : `${Math.round(percent)}%`}
-      valueTitle={percent == null ? undefined : [`${percent.toFixed(1)}%`, updated].filter(Boolean).join(' · ')}
-      note={expired ? t('已到重置时间，等待更新') : window.resetsAt != null ? t('{time} 重置', { time: resetTime(window.resetsAt) }) : undefined} />;
-  };
-  const grouped = groups?.map(({ id, label }) => label ? <div className="api-quota-group" role="group" aria-label={label} key={id}>
-    <h5 className="api-quota-group-title">{label}</h5>
-    {limitWindows(limits, id).map(bar)}
-  </div> : limitWindows(limits, id).map(bar));
-  return <>
-    {windows.length ? grouped || windows.map(bar) : <Metric className="activity-tokens" label={t('额度')} note={limitLines(limits).join(' · ')} />}
-    {notes.map(line => <Metric key={line} className="activity-tokens" label={t('额度')} note={line} />)}
-  </>;
-}
-
-// The API spend, today and this month, as one row of information. Agentrix sets no limit of its own to measure it against, so it has no bar.
-const ApiSpend = ({ usage }: { usage: NativeUsage }) =>
-  <Metric className="activity-tokens" label={t('API 花费')} note={`${t('今天')} ${money(usage.todayUsdMicros)} · ${t('本月 {amount}', { amount: money(usage.monthUsdMicros) })}`} />;
+// What a plan with known windows says beside them: that its limit is reached, and that the reading is old.
+export const limitNotes = (limits: LimitsPayload | null | undefined) =>
+  limits ? [reachedLine(limits), limits.state === 'stale' ? t('数据可能已过期') : null].filter((line): line is string => !!line) : [];
 
 // The models the project runs, per agent: its main sessions' (by the agent that runs them) and, with the team on, the enabled roles' seats.
 export function modelsInUse(terminals: readonly ProjectTerminal[], seats: SeatsInfo | null) {
@@ -165,10 +129,10 @@ export function modelsInUse(terminals: readonly ProjectTerminal[], seats: SeatsI
   return used;
 }
 
-// A group of an allowance split by model, and its name when the block shows it.
+// A group of an allowance split by model, and its name when it is shown.
 type QuotaGroup = { id: string; label: string | null };
 // The groups main reported that the agent's models draw on, unnamed when there is one. When no model in use matches one, every reported group shows, each named.
-function shownGroups(display: UsageDisplay, limits: LimitsPayload | null | undefined, models: readonly string[] = []): QuotaGroup[] {
+export function shownGroups(display: UsageDisplay, limits: LimitsPayload | null | undefined, models: readonly string[] = []): QuotaGroup[] {
   const buckets = limits?.limitsById ?? {}, used = new Set(models.map(model => display.quotaGroup!(model)));
   const reported = [...new Set([...Object.keys(display.quotaGroups ?? {}), ...Object.keys(buckets)])].filter(id => limitWindows(limits, id).length);
   const matched = reported.filter(id => used.has(id)), ids = matched.length ? matched : reported;
@@ -177,69 +141,59 @@ function shownGroups(display: UsageDisplay, limits: LimitsPayload | null | undef
 }
 
 // How the agent runs, said only when it is not its native mode: a session in view that still holds a terminal from an older version needs restoring.
-const channelOf = (terminal: ProjectTerminal, current: boolean) => current && terminal.sessionId ? t('需用原生模式恢复') : null;
+export const channelOf = (terminal: ProjectTerminal, current: boolean) => current && terminal.sessionId ? t('需用原生模式恢复') : null;
 
-// update: a newer published release of this CLI than the installed one; its mark only opens the agents settings.
-export function AgentSection({ agent, usage, terminal, projectId, models, update = null }: {
-  agent: NativeAgent; usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; models?: readonly string[]; update?: string | null;
-}) {
-  // The session in view belongs to one agent; only it has screen bars of its own.
-  const current = terminal.cliActive && terminal.agent === agent, tokens = terminal.agentUsage;
-  const state = usage?.agents[agent], kind = state?.connection?.kind, now = Date.now();
-  // A window's reset or the notice's recovery passing changes this section without any new reading: it draws itself again then.
-  const reset = nextOf(now, [...windowsOf(state?.limits).map(item => item?.resetsAtMs), ...(current ? windowsFromScreen(tokens) : []).map(item => item.resetsAt),
-    state?.limits?.notice?.resetsAtMs]), [woken, wake] = useState(0);
-  useEffect(() => wakeAt(reset, () => wake(count => count + 1)), [reset, woken]);
-  const notice = noticeWords(state?.limits?.notice, now);
-  const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, label = display?.label ?? manifest?.label ?? agent;
-  const grouped = !!display?.quotaGroup, useScreen = current && !grouped;
+// What tells an agent's allowance: main's reading, and for the session in view what its own screen gave. Only that session's agent has a screen.
+export function allowanceOf(agent: NativeAgent, usage: NativeUsage | null, terminal: ProjectTerminal) {
+  const current = terminal.cliActive && terminal.agent === agent, tokens = terminal.agentUsage, state = usage?.agents[agent], kind = state?.connection?.kind;
+  const manifest = adapterOf(agent)?.manifest, display = manifest?.usage, grouped = !!display?.quotaGroup, useScreen = current && !grouped;
   const unavailable = state?.limits?.state === 'unavailable' ? state.limits.reason || display?.quotaUnavailable : undefined;
-  const channel = channelOf(terminal, current);
-  // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its bars show, and it is not 额度 未知.
+  // A session that reported plan windows of its own is on a plan even when main could not tell the connection (a terminal session): its windows show, and it is not 额度 未知.
   const plan = !unavailable && (kind === 'subscription' || (kind !== 'api' && (grouped
     ? windowsOf(state?.limits).some(Boolean) : useScreen && windowsFromScreen(tokens).length > 0)));
-  const unknown = !unavailable && !plan && kind !== 'api';
-  // The console button is the owner's way to check a rejection for balance, shown only next to the notice that says it.
-  const checkNotice = !!notice && !!projectId && consoleCheck(state?.limits?.notice);
-  // Only Claude on the API, and only once main has a spend record, has a spend row; Codex on the API has nothing of its own, so no empty block.
-  const spend = display?.apiSpend && kind === 'api' && !!usage?.apiRecords;
-  const quotaNote = plan ? quotaUnavailable(!!display?.showUnavailable, state?.limits, useScreen, tokens) : null;
-  const groups = grouped && plan ? shownGroups(display!, state?.limits, models) : undefined;
-  const Brand = brandIconOf(agent);
-  return <section className="api-agent" aria-label={label}>
-    <h4 className="api-agent-title"><Brand size={14} />{label}
-      {update && <button type="button" className="api-agent-update" title={t('可更新到 {version}，点击前往设置', { version: update })} onClick={openAgentsSettings}>{t('可更新')}</button>}</h4>
-    {(channel || unavailable || unknown) && <dl className="api-usage">
-      {channel && <Row label={t('通道')}><span>{channel}</span></Row>}
-      {unavailable ? <Row label={t('额度')}><span>{t(unavailable)}</span></Row> : unknown && <Row label={t('额度')}><span>{t('未知')}</span></Row>}
-    </dl>}
-    {(plan || spend) && <div className="activity-metrics">
-      {plan && <QuotaMetrics limits={state?.limits} current={useScreen} usage={tokens} groups={groups} now={now} />}
-      {spend && <ApiSpend usage={usage} />}
-    </div>}
-    {notice && <p className="activity-note" role="status">{[notice.text, notice.resets].filter(Boolean).join(' · ')}</p>}
-    {notice && checkNotice && <BillingLink projectId={projectId} />}
-    {quotaNote && <p className="activity-note" data-usage-detail>{quotaNote}</p>}
-  </section>;
+  return { current, tokens, state, kind, manifest, display, grouped, useScreen, unavailable, plan };
 }
 
-export function AgentSections({ usage, terminal, projectId, installations, models = {} }: {
-  usage: NativeUsage | null; terminal: ProjectTerminal; projectId?: string; installations?: Installations | null; models?: ModelsInUse;
+// The agents the usage speaks of: one that hides without usage only while it is the session's or has some.
+export function shownAgents(usage: NativeUsage | null, terminal: ProjectTerminal, installations?: Installations | null) {
+  return AGENTS.filter(({ manifest: { id, usage: display } }) => {
+    const state = usage?.agents[id];
+    return !display?.hideWithoutUsage || terminal.cliActive && terminal.agent === id || installations?.[id]?.installed !== false && (state?.connection?.active || state?.limits);
+  }).map(({ manifest }) => manifest.id);
+}
+
+/** An account on a plan: how much of its fullest window is used (rounded), and every known window in words. */
+export type Fullest = { agent: NativeAgent; name: string; percent: number; windows: string[] };
+/** Each account's fullest window, of the groups its models draw on where the allowance is split; reset: when the next of their windows starts over. */
+export function fullestWindows({ usage, terminal, installations, models, now }: {
+  usage: NativeUsage | null; terminal: ProjectTerminal; installations?: Installations | null; models: ModelsInUse; now: number;
 }) {
+  const resets: (number | null)[] = [];
+  const accounts = shownAgents(usage, terminal, installations).flatMap((agent): Fullest[] => {
+    const { state, tokens, display, grouped, useScreen, plan } = allowanceOf(agent, usage, terminal), name = agentShortLabel(agent);
+    if (!plan) return [];
+    const windows = (grouped ? shownGroups(display!, state?.limits, models[agent]).flatMap(({ id, label }) => limitWindows(state?.limits, id).map(window => ({ ...window, group: label })))
+      : quotaWindows(state?.limits, useScreen, tokens).windows.map(window => ({ ...window, group: null })));
+    resets.push(...windows.map(({ resetsAt }) => resetsAt));
+    const known = windows.flatMap(({ minutes, model, group, percent, resetsAt }) => percent === null || resetsAt !== null && resetsAt <= now ? []
+      : [{ name: [name, group, limitName(minutes), model].filter(Boolean).join(' · '), percent: Math.round(percent) }]);
+    return known.length ? [{ agent, name, percent: Math.max(...known.map(({ percent }) => percent)), windows: known.map(window => t('{name}已用 {percent}%', window)) }] : [];
+  });
+  return { accounts, reset: nextOf(now, resets) };
+}
+
+// A newer published release of an agent's CLI than the installed one, else null.
+export function useNewer(installations?: Installations | null) {
   const [updates, setUpdates] = useState(cliUpdatesSnapshot);
   useEffect(() => { const off = subscribeCliUpdates(() => setUpdates(cliUpdatesSnapshot())); setUpdates(cliUpdatesSnapshot()); return off; }, []);
-  return <div className="api-agents">{AGENTS.map(({ manifest }) => {
-    const agent = manifest.id, current = terminal.cliActive && terminal.agent === agent, state = usage?.agents[agent];
-    const hasUsage = installations?.[agent]?.installed !== false && (state?.connection?.active || state?.limits);
-    if (manifest.usage?.hideWithoutUsage && !current && !hasUsage) return null;
+  return (agent: NativeAgent) => {
     const latest = updates?.[agent]?.latest, installed = installations?.[agent];
-    const update = installed?.installed && latest && newerVersion(latest, installed.version) ? latest : null;
-    return <AgentSection key={agent} agent={agent} usage={usage} terminal={terminal} projectId={projectId} models={models[agent]} update={update} />;
-  })}</div>;
+    return installed?.installed && latest && newerVersion(latest, installed.version) ? latest : null;
+  };
 }
 
 // The routing the project runs, for the models its roles use; read again when routing changes.
-function useSeats(projectId: string | undefined, terminalId: string, sessionId: string | null) {
+export function useSeats(projectId: string | undefined, terminalId: string, sessionId: string | null) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
   // A new session of the same terminal keeps the last answer until its own comes.
   useEffect(() => setInfo(null), [projectId, terminalId]);
@@ -248,10 +202,10 @@ function useSeats(projectId: string | undefined, terminalId: string, sessionId: 
   return info;
 }
 
-// A pane belongs to one project for its whole life (the app keys each project's panel by its id), so the state below never changes project.
-export function ApiUsage({ terminal, terminals = [terminal], projectId, installations }: {
-  terminal: ProjectTerminal; terminals?: readonly ProjectTerminal[]; projectId?: string; installations?: Installations | null;
-}) {
+export type UsageRead = { usage: NativeUsage | null; error: string | null };
+/** Main's reading of the project's usage, kept new while the view lives. A view belongs to one project for its whole life
+ *  (the app keys each project's panel by its id), so the state below never changes project. */
+export function useProjectUsage(projectId: string | undefined): UsageRead {
   const bridge = nativeBridge(), revision = useUsageRevision(projectId);
   const key = projectId || '';
   const [usage, setUsage] = useState<NativeUsage | null>(() => observations.get(key)?.bridge === bridge ? observations.get(key)!.usage : null), [error, setError] = useState<string | null>(null);
@@ -262,7 +216,7 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
     if (!bridge) return;
     let active = true, latest = 0;
     const state = reader.current;
-    // Reads overlap (minute, revision, visibility); only the newest one may write the card and the cache. In a window nobody sees none is asked for.
+    // Reads overlap (minute, revision, visibility); only the newest one may write the view and the cache. In a window nobody sees none is asked for.
     const read = async () => {
       if (!isSeen()) return;
       const mine = ++latest;
@@ -295,13 +249,5 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
     if (wait <= 0) state.read();
     else if (!state.timer) state.timer = setTimeout(() => { state.timer = null; state.read(); }, wait);
   }, [revision]);
-  const seats = useSeats(projectId, terminal.id, terminal.sessionId);
-  // Without the bridge there is no one to ask; the card still tells a running session's bars and tokens.
-  if (!bridge && !terminal.cliActive) return null;
-  const label = t('运行方式与额度');
-  return <section className="activity-card activity-api" aria-label={label}>
-    <h3 className="activity-card-title">{label}</h3>
-    {error && !usage && <p className="activity-note" role="alert">{t('无法读取额度：{message}', { message: error })}</p>}
-    <AgentSections usage={usage} terminal={terminal} projectId={projectId} installations={installations} models={modelsInUse(terminals, seats)} />
-  </section>;
+  return { usage, error };
 }

@@ -76,21 +76,28 @@ test('the lead’s switch is told from the conversation’s own events, in the w
   assert.equal(told(state('rolling-back'), state('switching')), null, 'a switch that failed goes nowhere');
 });
 
-test('the heading and the model routing card keep what they show while a switch starts a new session, and drop it for another terminal', async t => {
-  const reads = [];
-  bridge(t, { onRouting: () => none, routingSeats: () => new Promise(resolve => { reads.push(resolve); }) });
+test('the heading and the right column keep what they show while a switch starts a new session, and never show another conversation’s team for one that cannot be read', async t => {
+  const reads = [], answer = value => reads.splice(0).forEach(({ resolve, reject }) => value ? resolve(value) : reject(new Error('no answer')));
+  bridge(t, { onRouting: () => none, routingSeats: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }) });
+  Object.assign(window, { addEventListener: none, removeEventListener: none });
   const run = runtime(), heading = run.mount(mainModel(run).MainModelGroup);
-  const { RoutingKeyCard } = rendererLoader({ react: run.hooks, './i18n': words, '@phosphor-icons/react': icons }, REAL)('src/features/agents/RoutingKeyCard.tsx');
-  const card = run.mount(RoutingKeyCard);
-  const draw = (id, sessionId) => [heading({ terminal: { ...terminal, id, sessionId } }).props.seats, card({ projectId: 'p1', terminalId: id, sessionId })];
+  const load = rendererLoader({ react: run.hooks, './i18n': words, '@phosphor-icons/react': icons }, REAL), { TeamWorkList } = load('src/features/agents/TeamWork.tsx');
+  const column = run.mount(load('src/features/agents/TeamColumn.tsx').TeamColumn);
+  const draw = (id, sessionId) => {
+    const own = { ...terminal, id, sessionId }, seats = heading({ terminal: own }).props.seats;
+    return [seats, elements(column({ projectId: 'p1', terminal: own, terminals: [own], onError: assert.fail })).find(node => node.type === TeamWorkList)?.props.work];
+  };
   draw('t1', 's1');
-  reads.splice(0).forEach(resolve => resolve(moved)); await settle();
-  draw('t1', 's1');
+  answer(moved); await settle();
+  const [, work] = draw('t1', 's1');
   const [seats, shown] = draw('t1', 's2');
   assert.equal(seats, moved, 'the heading never falls back to the one without a team');
-  assert.ok(shown, 'the card stays');
+  assert.ok(work && shown === work, 'the column stays as it is');
   assert.equal(reads.length, 2, 'both ask again for the new session');
-  assert.deepEqual(draw('t2', 's3'), [null, null]);
+  answer(null); await settle();
+  assert.ok(draw('t1', 's2')[1], 'a read that fails takes nothing away');
+  draw('t2', 's3'); answer(null); await settle();
+  assert.deepEqual(draw('t2', 's3'), [null, undefined]);
 });
 
 test('a late answer asked for before conductor mode changed never puts the old mode back', async t => {

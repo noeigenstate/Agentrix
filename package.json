@@ -18,10 +18,10 @@
     "test:real-cli": "node scripts/real-cli-tests.cjs",
     "test:windows-gui": "node scripts/windows-gui-smoke.mjs",
     "postinstall": "node scripts/claude-sdk-pack.cjs --clean",
-    "start": "node scripts/build-mac-titlebar.cjs --optional && node scripts/start.mjs",
-    "dev": "node scripts/build-mac-titlebar.cjs --optional && node scripts/start.mjs --dev",
-    "build": "node scripts/build-ssh-askpass.cjs && node scripts/build-mac-titlebar.cjs && tsc --noEmit && vite build",
-    "test": "node scripts/build-ssh-askpass.cjs && node scripts/build-mac-titlebar.cjs --optional && node --test --test-concurrency=4 tests/*.test.cjs",
+    "start": "node scripts/start.mjs",
+    "dev": "node scripts/start.mjs --dev",
+    "build": "node scripts/build-ssh-askpass.cjs && tsc --noEmit && vite build",
+    "test": "node scripts/build-ssh-askpass.cjs && node --test --test-concurrency=4 tests/*.test.cjs",
     "audit:design": "node scripts/design-audit.mjs",
     "clean:test-output": "node scripts/clean-test-output.mjs",
     "test:desktop": "node scripts/smoke.mjs",
@@ -41,8 +41,8 @@
     "test:cmd": "node scripts/cmd-smoke.mjs",
     "dist": "node -e \"require('electron')\" && npm run build && electron-builder --win --x64 --publish never",
     "pack": "node -e \"require('electron')\" && npm run build && electron-builder --win --dir --x64",
-    "dist:mac": "node -e \"require('electron')\" && npm run build && node scripts/build-mac-titlebar.cjs --arch=arm64 && electron-builder --mac --arm64 --publish never",
-    "pack:mac": "node -e \"require('electron')\" && npm run build && node scripts/build-mac-titlebar.cjs --arch=arm64 && electron-builder --mac dir --arm64",
+    "dist:mac": "node -e \"require('electron')\" && npm run build && electron-builder --mac --arm64 --publish never",
+    "pack:mac": "node -e \"require('electron')\" && npm run build && electron-builder --mac dir --arm64",
     "dist:linux": "node -e \"require('electron')\" && npm run build && electron-builder --linux --publish never",
     "pack:linux": "node -e \"require('electron')\" && npm run build && electron-builder --linux dir",
     "test:readability": "node scripts/readability-smoke.mjs",
@@ -79,8 +79,6 @@
     "marked": "18.0.13",
     "marked-cjk-friendly": "0.1.3",
     "mermaid": "13.0.0",
-    "node-addon-api": "7.1.1",
-    "node-gyp": "12.4.0",
     "playwright-core": "1.63.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -176,12 +174,6 @@
       ]
     },
     "mac": {
-      "files": [
-        "native/mac-titlebar/build/Release/mac_titlebar.node"
-      ],
-      "asarUnpack": [
-        "native/mac-titlebar/build/Release/mac_titlebar.node"
-      ],
       "icon": "assets/icon-mac.png",
       "category": "public.app-category.developer-tools",
       "target": [

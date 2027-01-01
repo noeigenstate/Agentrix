@@ -174,13 +174,13 @@ async function attachDraft(card) {
   await picture.waitFor();
   return picture.getAttribute('src');
 }
-// The routing dialog opens from 团队与模型 at the bottom of the expanded project's Agent tab (the routing card beside the room
-// is read-only). Opened by keyboard: a key pressed at once on a slow machine goes where focus is when the dialog is attached.
+// The routing dialog opens from 团队与模型 at the bottom of the expanded project's Agent tab (and from 完整设置 in the right column's
+// settings). Opened by keyboard: a key pressed at once on a slow machine goes where focus is when the dialog is attached.
 async function openRouting(page, projectId) {
   if (!(await page.locator('.app-shell.focus-mode').count())) await page.locator('[data-project-id="' + projectId + '"] .panel-name').click();
   // While the project opens its sidebar is not drawn yet and the message box takes the focus: the key is for the opened project.
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  const config = page.locator('.focus-sidebar .team-config');
+  const config = page.locator('.focus-sidebar:visible .team-config');
   await config.focus();
   const focusAtOpen = await page.evaluateHandle(() => {
     const record = { inside: null };

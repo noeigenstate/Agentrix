@@ -37,7 +37,7 @@ export const outcome = row => row.error || !row.screenshot || !row.checks.length
 const viewNames = { mentions: '@ 成员名单', directory: '左侧成员列表', 'member-window': '成员窗口标题栏', 'member-stop': '停止一个成员', stuck: '卡住弹窗',
   memory: '群聊记忆', results: '角色结果摘要', routing: '模型速度', 'picture-mention': '带图 @角色', receipts: '逐角色送达状态', 'native-notice': '原生会话里的报错提示',
   wake: '同事叫醒记录', 'narrow-report': '窄栏里的角色汇报', 'other-windows': '共用尺寸波及的其他窗口', 'reading-width': '对话区宽度' };
-const states = { online: '在线', working: '干活中', awaiting: '等你确认', stuck: '卡住', offline: '离线', collapsed: '收起', expanded: '展开', counts: '通过和失败',
+const states = { online: '在线', working: '干活中', awaiting: '待批准', stuck: '卡住', offline: '离线', collapsed: '收起', expanded: '展开', counts: '通过和失败',
   refused: '主进程拒收', undelivered: '回执未送达', sent: '已送达', all: '全部送达', some: '部分送达', none: '全部未送达',
   native: '输入框一行', 'native-tall': '输入框四行', line: '叫醒一行', narrow: '约 420 宽', 'narrow-thumbnail': '约 420 宽 · 缩略图',
   overview: '总览小卡片', settings: '设置', 'file-preview': '文件预览', team: '团队与模型',

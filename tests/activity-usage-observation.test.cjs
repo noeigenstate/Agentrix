@@ -5,7 +5,7 @@ const ts = require('typescript');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test('the activity usage card retains observations on remount, isolates projects and discards unmounted reads', async t => {
+test('the usage retains observations on remount, isolates projects and discards unmounted reads', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   stubGlobals(t, { window: {}, document: page });
@@ -33,7 +33,7 @@ test('the activity usage card retains observations on remount, isolates projects
   };
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
   const mount = projectId => {
-    hooks = { values: [], effects: [] }; mod.exports.ApiUsage({ terminal: {}, projectId });
+    hooks = { values: [], effects: [] }; mod.exports.useProjectUsage(projectId);
     const instance = hooks, cleanup = instance.effects.map(effect => effect());
     return { values: instance.values, close: () => cleanup.forEach(dispose => dispose?.()) };
   };
@@ -46,7 +46,7 @@ test('the activity usage card retains observations on remount, isolates projects
   const again = mount('a'); assert.equal(again.values[0], observed, 'cached data is available before the next read'); again.close();
   bridge = { usage: () => assert.fail('no read expected before the timer') };
   const otherBackend = mount('a'); assert.equal(otherBackend.values[0], null); otherBackend.close();
-  // No project removal reaches the card, so it holds only the projects read most recently.
+  // No project removal reaches the usage, so it holds only the projects read most recently.
   bridge = { usage: async project => ({ ok: true, value: { agents: {}, project } }) };
   for (let other = 0; other < 40; other++) { const pane = mount(`other-${other}`); t.mock.timers.tick(0); await flush(); pane.close(); }
   const recent = mount('other-39'); assert.equal(recent.values[0].project, 'other-39'); recent.close();
@@ -58,5 +58,5 @@ test('the activity usage card retains observations on remount, isolates projects
   show('hidden'); t.mock.timers.tick(180000); await flush(); assert.equal(reads, 1, 'no read while hidden');
   show('visible'); await flush(); assert.equal(reads, 2, 'one read on return');
   t.mock.timers.tick(60000); await flush(); assert.equal(reads, 3); pane.close();
-  show('hidden'); show('visible'); await flush(); assert.equal(reads, 3, 'a closed card stops listening');
+  show('hidden'); show('visible'); await flush(); assert.equal(reads, 3, 'a closed column stops listening');
 });

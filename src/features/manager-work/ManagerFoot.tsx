@@ -14,10 +14,11 @@ import { t } from '../../shared/i18n';
 import { offlineWords } from '../../shared/member-state.ts';
 import { useManagerStop } from '../../shared/position-bar.ts';
 import { positionPanes, POSITION_NAMES } from '../../shared/position-panes.ts';
-import { managerState, POSITION_WORDS, type PositionState } from '../../shared/position-state.ts';
+import { managerState, positionWord, type PositionState } from '../../shared/position-state.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { knownTime } from '../../shared/time.ts';
 import type { Project, ProjectTerminal } from '../../shared/types';
+import { requestWait } from '../../shared/wait-words.ts';
 import { Elapsed } from './TaskRows';
 import './manager-work.css';
 
@@ -36,12 +37,12 @@ function saidOf(state: PositionState, terminal: ProjectTerminal | undefined, ask
   return state === 'error' && terminal?.error && !/^[a-z]+(?:_[a-z0-9]+)+$/.test(terminal.error) ? t(terminal.error) : null;
 }
 
-// Its Stop is the one of the bar in its conversation. since: when the round of its own session began, while that works.
+// Its Stop is the one of the bar in its conversation. since: when the round of its own session began, while that works. asks: whether that waits with a question.
 function useStop(project: Project, terminal: ProjectTerminal | undefined) {
   const model = useNativeEntry(terminal?.id ?? '')?.model, session = model?.identity?.runtimeSessionId, at = model?.session?.state;
   const going = !!model && !!session && session === terminal?.nativeRuntimeSessionId
     && (model.turn.running || model.compacting || at === 'running' || at === 'stopping' || at === 'waiting');
-  return { ...useManagerStop(project, going, errorWords), since: going ? model.round?.startedAt : null };
+  return { ...useManagerStop(project, going, errorWords), since: going ? model.round?.startedAt : null, asks: requestWait(model?.requests) === 'question' };
 }
 
 export function ManagerFoot({ project, onShowRoom }: { project: Project; language: string; onShowRoom: () => Promise<boolean> }) {
@@ -49,7 +50,8 @@ export function ManagerFoot({ project, onShowRoom }: { project: Project; languag
   const turn = useMainTurn(terminal), switching = useLeadSwitch(terminal, info), stop = useStop(project, terminal), presence = leadPresence(info);
   const showsIt = () => positionShown(project) === 'manager', shown = useSyncExternalStore(watchPicks, showsIt, showsIt), offline = state === 'idle' && presence?.state === 'offline';
   // A round a letter began has no message of its own to tell when it did.
-  const since = state === 'working' ? knownTime(turn?.working?.at ?? turn?.background?.at ?? stop.since) : null, word = t(offline ? '离线' : POSITION_WORDS[state]);
+  const since = state === 'working' ? knownTime(turn?.working?.at ?? turn?.background?.at ?? stop.since) : null;
+  const word = t(offline ? '离线' : positionWord(state, project, terminal, stop.asks ? terminal?.id : ''));
   const said = offline ? offlineWords(presence, t) : saidOf(state, terminal, turn?.cli.message ?? undefined), Brand = brandIconOf(terminal?.agent ?? info?.leadAgent ?? 'claude');
   return <div className="work-foot">
     {said && said !== word && <p>{said}</p>}

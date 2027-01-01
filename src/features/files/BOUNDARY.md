@@ -6,7 +6,7 @@ The expanded project's sidebar with its file tree, the editor and previews of it
 - `src/features/files/**`
 
 ## Interface
-- `ProjectExplorer` (`src/features/files/ProjectExplorer.tsx`) — the sidebar of one project: its name with the list of projects (`ProjectLine`, given by the app), the others that need the owner, the way to the Researcher's conversation, then the first tab's content given as a node, the file tree and the Git panel, and under all three the foot, a node too. Each tab keeps its folds and its scroll place behind the others
+- `ProjectExplorer` (`src/features/files/ProjectExplorer.tsx`) — the sidebar of one project: the way to the Researcher's conversation, the three tabs, under them the questions that wait for the owner (a node, told by `TabBehind` whether Files or Git is open), then the first tab's content given as a node, the file tree and the Git panel, and under all three the foot, a node too. Each tab keeps its folds and its scroll place behind the others
 - `keepSidebars` (`src/features/files/kept-place.ts`) — the sidebars of the projects shown so far, which the app draws hidden behind the one shown; one left with a dialog or menu open (`LAYERS`) starts anew. `fileAt` gives the open file or diff of the project gone to: what leads to a conversation closes the file over it
 - `FilePreview` (`src/features/files/FilePreview.tsx`) — a file in the editor or as a preview, with the guard that asks about unsaved text
 - `FilePopup` (`src/features/files/FilePopup.tsx`) — a file or folder over what is on screen
@@ -25,10 +25,11 @@ The expanded project's sidebar with its file tree, the editor and previews of it
 ## Invariants
 - The open file or diff, the tab, the folds and the scroll places of a project outlast another tab, another project and the overview — the owner goes on where they left — test: `tests/kept-place.test.cjs` › "a file or diff left open is open again on the way back to its project, and one the owner closed is not"
 - A hidden sidebar holds no open dialog — a modal one would keep the whole window from the owner — test: `tests/kept-place.test.cjs` › "each visited sidebar stays behind the shown one, not drawn again; a removed project’s goes, and one left under a dialog"
-- The head goes to another project through the app, which asks about unsaved text: from the list as it was left, from the row of one that needs the owner to its conversation — no text is lost and no file hides the question — test: `tests/kept-place.test.cjs` › "the head of the column goes to a project as it was left, or to its conversation, and asks about unsaved text first"
+- The questions stand under the tabs, over the content of every tab — what waits for the owner is seen whichever tab is open — test: `tests/column-head.test.cjs` › "the questions stand under the tabs, over the content of every tab, and are told when Files or Git is the one open"
 - What is kept of a project goes with the project, after its editor has asked about unsaved text — memory does not grow and no text is lost — test: `tests/kept-place.test.cjs` › "a removed project keeps its unsaved editor until the owner lets it go, and nothing of it after"
 - While a project's sidebar is shown, its tasks are offered to the letters in the conversation whichever tab is open (`offerTasks`, `src/shared/message-jump.ts`), and one asked for shows the first tab, whose column lights it — the way back does not depend on the tab left open — test: `tests/letter-way-back.test.cjs` › "with Files or Git open a letter’s line still leads to its task: the first tab is shown and its column asked"
 
 ## Not ours
 - What the first tab and the foot show — src/features/agents and src/features/manager-work
+- The questions themselves — src/features/owner-questions; the project's name and the way to the others — src/features/titlebar
 - Reading, writing and capturing files — electron/features/files

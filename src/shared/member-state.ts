@@ -3,6 +3,7 @@
 // presence; a member without them is online and not stuck. Pure: the words take the caller's translate function.
 
 import type { Position } from './position-panes.ts';
+import { WAIT_WORDS } from './wait-words.ts';
 import OFFLINE_WORDS from '../../electron/features/routing/offline-reasons.json' with { type: 'json' };
 
 export type StuckReason = 'silent' | 'not_ending' | 'start_failed';
@@ -25,7 +26,7 @@ export function memberMark({ awaiting, stuck, working, presence }: {
   return presence?.state === 'offline' ? 'offline' : 'online';
 }
 
-export const MARK_WORDS: Record<MemberMark, string> = { awaiting: '等你确认', stuck: '卡住了', working: '干活中', offline: '离线', online: '在线' };
+export const MARK_WORDS: Record<MemberMark, string> = { awaiting: WAIT_WORDS.permission, stuck: '卡住了', working: '干活中', offline: '离线', online: '在线' };
 
 // A call whose clock runs: in progress (not ended, done or under review), neither stuck nor waiting for the owner, nor held until the computer has room for it. Only this is working
 // time: the member list, the member window, the Agent tab's model list and the activity pane tick for it, or count it as working, alone.

@@ -1,46 +1,25 @@
-// One question of the list: who asks and when, then a question's words with a field for the answer, or a session's request with its own choices.
-import { memo, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Robot } from '@phosphor-icons/react';
-import type { AgentProvider } from '../../shared/agent-events';
+// One question of the left column: a line with what it waits for and its project, and open under it the question's words with its answers, or a session's
+// request with its own choices.
+import { memo, useCallback, useId, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { CaretDown, GitFork, PaperPlaneTilt, Question, Shield } from '@phosphor-icons/react';
 import type { OwnerQuestion } from '../../shared/types';
-import { agentShortLabel } from '../../shared/agent-label.ts';
 import { t } from '../../shared/i18n';
-import { roleName } from '../../shared/role-steps.ts';
-import { speakerOf } from '../../shared/speaker.ts';
-import { relativeTime, relativeTimeChange } from '../../shared/time.ts';
-import { useTeam } from '../../shared/useSeatNames.ts';
-import { wakeAt } from '../../shared/useNow.ts';
-import { NativeRequestCard } from '../native-session/NativeRequestCard';
-import { AgentMark, Markdown, openLinkInPopup, openReplyLink } from '../reading/feed-parts';
-import { leadName } from '../reading/user-speaker.ts';
-import { answerOnce } from './answering.ts';
+import { IconButton } from '../../shared/IconButton';
+import { WAIT_WORDS } from '../../shared/wait-words.ts';
+import { isSecret, NativeRequestCard } from '../native-session/NativeRequestCard';
+import { Markdown, openLinkInPopup, openReplyLink } from '../reading/feed-parts';
+import { leadCut } from '../reading/lead-cut.ts';
+import { answerOnce, followAnswering, refusalOf } from './answering.ts';
+import { keepWords, keepWork, useWords, useWork } from './kept-words.ts';
 import { QuestionOptions, useAnswering } from './QuestionOptions';
-import type { QuestionItem } from './question-list.ts';
+import { questionKey, waitOf, type OpenRequest, type QuestionItem } from './question-list.ts';
 
-export type Place = { agent: AgentProvider | null; model: string | null };
-export type CardProps = Place & {
-  item: QuestionItem; leaving: boolean;
-  // The id of the project's heading it stands under, if it has one: the card is read with it.
-  under?: string;
-  // The list is on screen: only then does a card's time move on.
-  live: boolean;
+export type CardProps = {
+  item: QuestionItem; project: string; open: boolean; leaving: boolean;
   // Drawn again in another language.
   language: string;
-  onShow(item: QuestionItem): void;
+  onToggle(key: string): void; onShow(item: QuestionItem): void;
 };
-
-function Ago({ at, live }: { at: number; live: boolean }) {
-  const [, wake] = useState(0), now = Date.now(), wait = live ? relativeTimeChange(at, now) : null;
-  useEffect(() => wakeAt(wait === null ? null : now + wait, () => wake(count => count + 1)));
-  return <time dateTime={new Date(at).toISOString()}>{relativeTime(at, now)}</time>;
-}
-
-function useAsker(projectId: string, terminalId: string, agent: string | null, model: string | null, speaker: OwnerQuestion['speaker']) {
-  const team = useTeam(projectId, terminalId), member = speaker && speaker.role !== 'lead' ? speaker : null;
-  const role = member ? roleName(team.names, member.seatId ?? undefined, t) ?? member.seatName ?? t('角色') : leadName(team, t);
-  const by = (speaker?.agent ?? (member ? null : agent)) as AgentProvider | null, spoken = speaker?.model ?? (member ? null : model);
-  return { ...speakerOf(role, spoken, by ? agentShortLabel(by) : t('总指挥')), mark: by ? <AgentMark agent={by} model={spoken} /> : <Robot size={18} /> };
-}
 
 // The controls the words carry work as in the conversation: a code block's 源码 and 复制, and a link.
 function wordsClick(event: MouseEvent, projectId: string, onError: (message: string) => void) {
@@ -58,52 +37,69 @@ function wordsClick(event: MouseEvent, projectId: string, onError: (message: str
   }
 }
 
-// The options, where the question has some, over the field for an answer of one's own.
-// The field keeps its own words (no key draws the card), and with them a half-typed answer as long as the question is listed.
-export function Answer({ question, who, projectId, showIt }: { question: OwnerQuestion; who: string; projectId: string; showIt: ReactNode }) {
-  const busy = useAnswering(question.id), [error, setError] = useState<string | null>(null), [filled, setFilled] = useState(false);
-  const field = useRef<HTMLTextAreaElement>(null), errorId = useId();
-  // Taken, the card stays shut until main's next state has let the question go; refused, it opens again with the words and the reason.
-  const ask = async (call: () => Promise<{ ok: true } | { ok: false; error: string }>) => {
-    if (busy) return;
-    setError(null);
-    const reason = await answerOnce(question.id, call);
-    if (reason) setError(reason);
-  };
-  const send = () => {
-    const words = field.current!.value.trim();
-    if (words) void ask(() => window.agentrix.ownerQuestions.answer(question.id, words));
-  };
-  const key = (event: KeyboardEvent) => {
+// The question's first sentence stands out, unless it is long or the text begins with a list, a quote, a heading or code.
+const BLOCK = /^\s*(?:(?:[-+*>]|#{1,6}|\d+[.)])\s|```|~~~|\|)/;
+function Words({ text }: { text: string }) {
+  const cut = BLOCK.test(text) ? 0 : leadCut(text), rest = text.slice(cut).trim();
+  return <>{cut > 0 && <div className="owner-question-lead"><Markdown text={text.slice(0, cut)} cards={false} /></div>}{rest && <Markdown text={rest} cards={false} />}</>;
+}
+
+// The field for an answer of one's own, apart from the question: a typed character draws nothing else.
+export function Reply({ question, errorId, onSend }: { question: OwnerQuestion; errorId?: string; onSend(words: string): void }) {
+  const key = questionKey(question.id), words = useWords(key), busy = useAnswering(question.id), answer = words.trim(), own = question.options.length > 0;
+  const send = () => { if (answer && !busy) onSend(answer); };
+  const pressed = (event: KeyboardEvent) => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     if (!event.repeat) send();
   };
-  return <div className="owner-question-answer" aria-busy={busy}>
-    <div className="owner-question-text conversation-feed" onClick={event => wordsClick(event, projectId, setError)}><Markdown text={question.text} cards={false} /></div>
-    <QuestionOptions question={question} onError={setError} />
-    <textarea ref={field} rows={1} readOnly={busy} aria-label={t('回答{name}', { name: who })} placeholder={t(question.options.length ? '或者写自己的回答，按 Enter 发送' : '你的回答，按 Enter 发送')}
-      aria-describedby={error ? errorId : undefined} onKeyDown={key} onInput={event => setFilled(!!event.currentTarget.value.trim())} />
-    {error && <p id={errorId} className="form-error" role="alert">{error}</p>}
+  return <div className="owner-question-field">
+    <textarea rows={1} value={words} readOnly={busy} aria-label={own ? t('其他回答…') : t('你的回答')} placeholder={own ? t('其他回答…') : t('你的回答')}
+      aria-describedby={errorId} onKeyDown={pressed} onChange={event => keepWords(key, event.target.value)} />
+    <IconButton label={busy ? t('正在提交…') : t('发送')} className="press-settled" disabled={busy || !answer} onClick={send}><PaperPlaneTilt size={16} /></IconButton>
+  </div>;
+}
+
+function useRefusal(id: string) {
+  const follow = useCallback((listener: () => void) => followAnswering(id, listener), [id]), now = () => refusalOf(id);
+  return useSyncExternalStore(follow, now, now);
+}
+
+// fault: a link or a copy in the question's words that did not work.
+export function Answer({ question, projectId, showIt }: { question: OwnerQuestion; projectId: string; showIt: ReactNode }) {
+  const busy = useAnswering(question.id), refusal = useRefusal(question.id), [fault, setFault] = useState<string | null>(null), refusalId = useId();
+  // Taken, the card stays shut until main's next state has let the question go; refused, it opens again with the words and the reason.
+  const ask = (call: Parameters<typeof answerOnce>[1]) => { setFault(null); void answerOnce(question.id, call); };
+  return <div aria-busy={busy}>
+    <div className="owner-question-text conversation-feed" onClick={event => wordsClick(event, projectId, setFault)}><Words text={question.text} /></div>
+    <QuestionOptions question={question} />
+    <Reply question={question} errorId={refusal ? refusalId : undefined} onSend={words => ask(() => window.agentrix.ownerQuestions.answer(question.id, words))} />
+    {refusal && <p id={refusalId} className="form-error" role="alert">{refusal}</p>}
+    {fault && <p className="form-error" role="alert">{fault}</p>}
     <div className="owner-question-actions">
-      <button type="button" className="button primary" disabled={busy || !filled} onClick={send}>{busy ? t('正在提交…') : t('发送')}</button>
       {showIt}
-      <button type="button" className="text-button" disabled={busy} onClick={() => void ask(() => window.agentrix.ownerQuestions.settle(question.id))}>{t('不用回答')}</button>
+      <button type="button" className="text-button press-settled" disabled={busy} onClick={() => ask(() => window.agentrix.ownerQuestions.settle(question.id))}>{t('不用回答')}</button>
     </div>
   </div>;
 }
 
-export const QuestionCard = memo(function QuestionCard({ item, leaving, under, agent, model, live, onShow }: CardProps) {
-  const { question, open, projectId } = item, head = useId();
-  const { name, detail, mark } = useAsker(projectId, (question ?? open!).terminalId, open?.agent ?? agent, model, question?.speaker);
+function Request({ name, asked: { request, terminalId, sessionId }, projectId, showIt }: { name: string; asked: OpenRequest; projectId: string; showIt: ReactNode }) {
+  const work = useWork(name), secret = request.questions.some(isSecret);
+  return <><NativeRequestCard request={request} terminalId={terminalId} sessionId={sessionId} projectId={projectId} work={work} onWork={change => keepWork(name, secret, change)} />
+    <div className="owner-question-actions">{showIt}</div></>;
+}
+
+const WORDS = { answer: WAIT_WORDS.question, approve: WAIT_WORDS.permission, decide: WAIT_WORDS.task };
+export const QuestionCard = memo(function QuestionCard({ item, project, open, leaving, onToggle, onShow }: CardProps) {
+  const { key, question, asked, projectId } = item, head = useId(), body = useId(), wait = waitOf(item);
+  // Folded too the card stands for its question: an answer that was taken is not sent again from it (answering.ts).
+  useAnswering(question?.id ?? key);
   const showIt = <button type="button" className="text-button" onClick={() => onShow(item)}>{t('在对话中查看')}</button>;
-  return <article className={`owner-question${item.written ? ' is-written' : ''}${leaving ? ' is-leaving' : ''}`} data-question={item.key} tabIndex={-1}
-    aria-labelledby={under ? `${under} ${head}` : head} inert={leaving}>
-    <header className="owner-question-head">
-      <span className={`owner-question-mark is-${question?.speaker?.agent ?? open?.agent ?? agent}`} aria-hidden="true">{mark}</span>
-      <div id={head}><h4>{name}{detail && <small>{detail}</small>}</h4><Ago at={item.at} live={live} /></div>
-    </header>
-    {question ? <Answer question={question} who={name} projectId={projectId} showIt={showIt} />
-      : <><NativeRequestCard request={open!.request} terminalId={open!.terminalId} sessionId={open!.sessionId} projectId={projectId} /><div className="owner-question-actions">{showIt}</div></>}
+  return <article className={`owner-question${open ? ' is-open' : ''}${leaving ? ' is-leaving' : ''}`} data-question={key} tabIndex={-1} aria-labelledby={head} inert={leaving}>
+    <h3><button type="button" id={head} className="owner-question-line" aria-expanded={open} aria-controls={open ? body : undefined} title={project} onClick={() => onToggle(key)}>
+      {wait === 'answer' ? <Question size={18} weight="fill" /> : wait === 'approve' ? <Shield size={18} /> : <GitFork size={18} />}
+      <b>{t(WORDS[wait])}</b><span>{project}</span>{!open && <CaretDown size={16} />}</button></h3>
+    {open && <div id={body} className="owner-question-body">
+      {question ? <Answer question={question} projectId={projectId} showIt={showIt} /> : <Request name={key} asked={asked!} projectId={projectId} showIt={showIt} />}</div>}
   </article>;
 });

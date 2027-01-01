@@ -13,8 +13,8 @@ const { timeoutScale } = require('../scripts/wait.mjs');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
 // The window's side of "@主人": a paragraph an agent opens with @主人 (or @Owner) is marked in the conversation, by main's own rule
-// (electron/features/agents/owner-mention.mjs), and a message main is still waiting on shows 需要你决定 on the card, its header and its pane,
-// which goes to that message. History keeps the marks but never the waiting state; nothing here lights the completion glow.
+// (electron/features/agents/owner-mention.mjs), and a message main is still waiting on shows 待回答 on the card, its header and its pane:
+// the card's badge goes to its question card, the pane's line to that message. History keeps the marks but never the waiting state; nothing here lights the completion glow.
 
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -169,7 +169,7 @@ test('where the message waiting on the owner is drawn: a reading or native entry
   assert.equal(decisionTerminal({ ...project, awaitingDecision: null }), undefined);
 });
 
-test('a click on 需要你决定 scrolls that message of that project into view and lights it a moment; a pane still opening is looked in again', async t => {
+test('a click on the pane’s 待回答 scrolls that message of that project into view and lights it a moment; a pane still opening is looked in again', async t => {
   const { revealDecision } = owner();
   const lit = [], scrolled = [], asked = [];
   const message = { dispatchEvent() {}, scrollIntoView: options => scrolled.push(options), classList: { add: name => lit.push(['add', name]), remove: name => lit.push(['remove', name]) } };
@@ -209,6 +209,7 @@ function loadPanel(overrides = {}) {
     time: { relativeTime: () => '' }, 'voice-input': { useVoice: () => ({ recording: null }), toggleDictation() {} },
     'owner-mention.ts': { decisionTerminal: project => project.terminals.find(item => item.awaitingDecision?.id === project.awaitingDecision?.id),
       revealDecision: (...args) => overrides.calls?.push(['reveal', ...args]) },
+    'question-list.ts': { askQuestion: (...args) => overrides.calls?.push(['ask', ...args]) },
     react: { ...React, useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} },
   };
   mod.require = name => {
@@ -222,7 +223,7 @@ function loadPanel(overrides = {}) {
   return mod.exports.ProjectPanel;
 }
 
-test('a project waiting on the owner says 需要你决定 on its card and header; a click goes to the message, and no completion glow or unread mark comes of it', () => {
+test('a project waiting on the owner says 待回答 on its card and header; a click goes to its question card, and no completion glow or unread mark comes of it', async () => {
   const calls = [];
   const ProjectPanel = loadPanel({ calls });
   const waiting = { id: 'terminal:pty-1:a-live', at: 5, excerpt: '@主人 超时选 30 秒还是 60 秒？' };
@@ -237,13 +238,15 @@ test('a project waiting on the owner says 需要你决定 on its card and header
     const nodes = elements(tree), card = nodes.find(node => node.type === 'article');
     const badge = nodes.find(node => typeof node.props?.className === 'string' && node.props.className.includes('status-badge') && node.props.className.includes('is-decide'));
     assert.ok(badge, 'the state tag says it in the warning colour');
-    assert.equal(badge.type, 'button', 'and is the way to the message');
-    assert.match(renderToStaticMarkup(badge), /需要你决定/);
+    assert.equal(badge.type, 'button', 'and is the way to the question');
+    assert.match(renderToStaticMarkup(badge), /待回答/);
     assert.equal(badge.props.title, waiting.excerpt);
     assert.doesNotMatch(card.props.className, /has-unread|attention-active|round-complete/, 'waiting on the owner is no finished round: no white glow');
     badge.props.onClick({ stopPropagation() {} });
     assert.deepEqual(focused, isFocused ? [] : ['p'], 'a small card expands only from this explicit action');
-    assert.deepEqual(calls, [['active', 'p', 't2'], ['reveal', 'p', waiting]]);
+    for (let turn = 0; turn < 9; turn++) await null;
+    const pane = ['active', 'p', 't2'], ask = ['ask', 'p'];
+    assert.deepEqual(calls, isFocused ? [ask, pane] : [pane, ask], 'the pane that asks is in use, and the question is asked once, after a small card opened');
   }
   const quiet = elements(ProjectPanel(props({ project: project({ awaitingDecision: null, terminals: [terminal('t1')] }), focused: false })));
   assert.ok(!quiet.some(node => typeof node.props?.className === 'string' && /is-decide/.test(node.props.className)), 'once the owner answers, main clears it and so does the card');
@@ -251,7 +254,7 @@ test('a project waiting on the owner says 需要你决定 on its card and header
   assertRule(css, '.status-badge.is-decide', { color: 'var(--warning)' });
 });
 
-test('the pane says 需要你决定 where its waiting states are, and only while main still waits: the reading view, the native session, and never history', t => {
+test('the pane says 待回答 where its waiting states are, and only while main still waits: the reading view, the native session, and never history', t => {
   const calls = [];
   const load = rendererLoader({ '@phosphor-icons/react': icons, './owner-mention.ts': { revealDecision: (...args) => calls.push(args) } }, relative);
   load('src/shared/i18n.ts').applyLanguage('zh');
@@ -260,9 +263,9 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   assert.equal(renderToStaticMarkup(React.createElement(OwnerDecisionLine, { projectId: 'p', decision: null })), '', 'reopened history: no waiting state');
   const tree = OwnerDecisionLine({ projectId: 'p', decision: waiting });
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /^<div class="reading-status is-waiting reading-decision" role="status"><button type="button"[^>]*>需要你决定<\/button><span>选哪个？<\/span><\/div>$/, 'it says what is asked');
+  assert.match(html, /^<div class="reading-status is-waiting reading-decision" role="status"><button type="button"[^>]*>待回答<\/button><span>选哪个？<\/span><\/div>$/, 'it says what is asked');
   const wordless = renderToStaticMarkup(OwnerDecisionLine({ projectId: 'p', decision: { ...waiting, excerpt: '@主人' } }));
-  assert.match(wordless, />需要你决定<\/button><\/div>$/, 'a call without words adds none');
+  assert.match(wordless, />待回答<\/button><\/div>$/, 'a call without words adds none');
   elements(tree).find(node => node.type === 'button').props.onClick();
   assert.deepEqual(calls, [['p', waiting]]);
   // A native session's pane is given its terminal's wait (the reading view's is tests/reading-ui.test.cjs's).

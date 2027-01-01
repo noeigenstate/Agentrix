@@ -44,7 +44,8 @@ test('in an open project, where the shortcut does nothing, the menu has no searc
 test('the menu’s search shows the search box', t => {
   const AppMenu = () => null, frames = [];
   stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop });
-  const app = appView(t, { './AppMenu': { AppMenu }, './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus: noop }) } });
+  const app = appView(t, { './AppMenu': { AppMenu }, './ProjectPath': { ProjectPath: noop }, './ColumnQuestions': { ColumnQuestions: noop },
+    './native-store.ts': { useNativeValue: select => select(new Map()) }, './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus: noop }) } });
   const box = nodes => nodes.find(node => node.props.className === 'search-input');
   const before = app.render();
   assert.equal(box(before), undefined);

@@ -70,7 +70,7 @@ function makeWorkspace(count, unread0 = 0, extra = {}) {
   }));
   return {
     projects, settings: { language: 'en', userAvatar: avatar, guideVersion: '1.7.2' },
-    uiZoom: 100, warning: null, platform: 'win32', nativeTitlebar: false,
+    uiZoom: 100, warning: null, platform: 'win32',
     localShell: null, autoHideTitlebar: false, version: '1.7.2', guide: false,
     rolePermissionsNotice: null, ...extra,
   };

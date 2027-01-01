@@ -135,7 +135,7 @@ try {
   const panel = page.locator(`[data-project-id="${project.id}"]`), shell = panel.locator(`[data-terminal-id="${project.id}"]`);
   const projectState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0];
   const write = (id, data) => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id, data });
-  const grid = async () => { await page.getByRole('button', { name: '返回总览', exact: true }).click(); await page.waitForFunction(() => !document.querySelector('[data-focus-motion]')); };
+  const grid = async () => { await page.locator('[data-nav="all"]').click(); await page.waitForFunction(() => !document.querySelector('[data-focus-motion]')); };
   const expand = async () => { await panel.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click(); await page.waitForFunction(() => !document.querySelector('[data-focus-motion]')); await terminalsSettled(page); };
   const shellSession = (await projectState()).terminals[0].sessionId;
   await write(project.id, "Write-Output 'GRID_HIDDEN_SHELL_BUFFER'\r");
@@ -221,18 +221,16 @@ try {
   assert.equal((await projectState()).terminals[0].sessionId, shellSession);
   console.log('PASS: the grid shows only conversations; shell DOM, session, xterm buffer and size survive hiding and refit on expansion');
   console.log('PASS: shell-only lead start in the app, running-count expansion, a pane of its own for the conversation, plain-launch expansion, small-card typing and grid navigation');
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'source.txt', exact: true }).waitFor();
   if (process.argv.includes('--slow-copy')) {
     assert.equal(await application.evaluate(() => globalThis.directoryPeakRequests), 1, 'automatic refresh must not overlap or discard a slow directory read');
     console.log('PASS: a directory read slower than the refresh interval still renders, with one request in flight');
   }
-  // The project name appears once, as the sidebar title, never again as a root row of
-  // the tree; the title's tooltip carries the full name and place (the separate path line is gone).
-  assert.equal(await page.locator('.explorer-title:visible h2').innerText(), project.name);
+  // The project's name stands in the title bar's path, never again as a root row of the tree.
+  assert.equal((await page.locator('.project-path-name').innerText()).trim(), project.name);
   assert.equal(await page.getByRole('treeitem', { name: project.name, exact: true }).count(), 0);
   assert.equal(await page.locator('.explorer-path').count(), 0);
-  assert.equal(await page.locator('.explorer-title:visible').getAttribute('title'), `${project.name}\n${project.path}`);
   await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '新建文件', exact: true }).click();
   await page.getByLabel('文件或文件夹名称', { exact: true }).fill('新文件.txt'); await page.getByRole('button', { name: '创建', exact: true }).click();
   await page.getByRole('treeitem', { name: '新文件.txt', exact: true }).waitFor();
@@ -303,8 +301,7 @@ try {
   console.log('PASS: compact explorer, create/rename/delete, native Explorer copy-out and clipboard paste-in');
   if (await page.getByRole('button', { name: '返回对话', exact: true }).count()) await page.getByRole('button', { name: '返回对话', exact: true }).click();
   // Voice input is in the card's ⋯ menu; while it records, the microphone over the card shows it.
-  const showActivity = page.getByRole('button', { name: '显示活动栏：用量、团队与模型', exact: true });
-  if (await showActivity.count()) await showActivity.click();
+  if (!await page.locator('.team-settings-button:visible').count()) await page.locator('.titlebar .activity-toggle').click();
   assert.equal(await page.locator('.panel-header .voice-button').count(), 0, 'the card header has no microphone of its own');
   const voiceItem = async name => { await page.locator('.project-panel.is-focused').getByRole('button', { name: `${project.name} 的更多操作`, exact: true }).click(); await page.getByRole('menuitem', { name, exact: false }).click(); };
   const recording = () => page.locator('.voice-overlay .voice-stage.is-recording');

@@ -9,7 +9,7 @@ export const SHORTCUT_ACTIONS: { id: ShortcutAction; label: string }[] = [
   { id: 'search', label: '搜索项目' },
   { id: 'addProject', label: '添加项目' },
   { id: 'voice', label: '语音输入' },
-  { id: 'overview', label: '返回总览' },
+  { id: 'overview', label: '返回全部项目' },
   { id: 'nextProject', label: '下一个项目' },
   { id: 'previousProject', label: '上一个项目' },
   { id: 'projectAbove', label: '上方的项目' },

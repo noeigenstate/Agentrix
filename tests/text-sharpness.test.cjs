@@ -13,7 +13,6 @@ const painted = {
   'src/features/files/file-popup.css': ['.file-popup-folder'],
   'src/features/git/git.css': ['.git-panel', '.git-diff-body', '.git-hunk-lines'],
   'src/features/settings/settings.css': ['.settings-dialog', '.settings-pane', '.beta-agreement-text'],
-  'src/features/agents/activity-pane.css': ['[data-scroll="list"] > .activity-routing-rows'],
   'src/features/agents/team-column.css': ['.team-pane-list'],
   'src/features/agents/member-window.css': ['.member-window-tasks', '.member-window-log'],
   'src/features/agents/team-directory.css': ['.team-directory-members', '.stuck-said'],
@@ -21,16 +20,15 @@ const painted = {
     '.seats-review-scroll', '.seats-role-editor-body', '.seats-role-fields :is(input:not([type="checkbox"]), textarea)'],
   'src/features/team-memory/team-memory.css': ['.tm-panel', '.tm-form > :is(input, textarea)'],
   'src/features/workspace/workspace.css': ['.grid-area', '.recent-projects ul', '.ssh-auth-message'],
+  'src/features/owner-questions/owner-questions.css': ['.column-questions'],
   'src/shared/styles/styles.css': ['.dropdown'], 'src/shared/Select.css': ['.select-menu'],
 };
 // A scroller whose colour another rule paints.
 const paintedBy = { '.seats-body:has(.seats-chart) .seats-strip': '.seats-strip', '.explorer-context-menu': '.dropdown', '.file-versions-menu': '.dropdown',
-  '.dropdown.column-projects': '.dropdown' };
+  '.dropdown.project-path-menu': '.dropdown' };
 // A scroller left as it is, and why.
 const leftOut = {
   '.activity-main > .activity-main-tasks[data-expanded], .activity-call-groups': 'it keeps a gutter aside for its scrollbar, where a colour of its own would not reach',
-  '.activity-pane:has(> [data-scroll="pane"])': 'the side panel, painted with its edge shade by workspace.css',
-  '.activity-pane.has-team': 'the side panel, painted with its edge shade by workspace.css',
   '.terminal-grid.has-splits': 'a terminal style; its colour is the split lines between terminals',
   '.image-viewport': 'a picture only', '.file-popup-picture.is-full': 'a picture only',
   '.room-question-body .reading-markdown pre': 'a code block of the conversation, painted by reading.css',
@@ -39,7 +37,7 @@ const leftOut = {
 };
 
 function sheets() {
-  const dirs = ['room', 'files', 'git', 'settings', 'agents', 'home', 'team-memory'].map(name => `src/features/${name}`);
+  const dirs = ['room', 'files', 'git', 'settings', 'agents', 'home', 'owner-questions', 'team-memory', 'titlebar'].map(name => `src/features/${name}`);
   const inDirs = dirs.flatMap(dir => {
     const full = path.join(__dirname, '..', dir);
     return fs.existsSync(full) ? fs.readdirSync(full).filter(name => name.endsWith('.css')).map(name => `${dir}/${name}`) : [];

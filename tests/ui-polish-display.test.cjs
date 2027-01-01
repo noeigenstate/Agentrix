@@ -37,7 +37,7 @@ test('each @ row says its status in grey words at its right end, heard once thro
     const mentions = { open: true, items: team.map(entry => ({ kind: 'member', member: entry, lead: false })), files: [], selection: 0, listId: 'l', optionId: index => `l-${index}`, complete() {} };
     const html = renderToStaticMarkup(React.createElement(MentionPalette, { mentions }));
     const rows = [...html.matchAll(/data-state="([^"]+)" class="[^"]+"><div class="reading-member-mark" role="img" aria-label="([^"]+)"/g)].map(([, state, label]) => [state, label]);
-    assert.deepEqual(rows, ['等你确认', '卡住了', '干活中', '离线 · 远程电脑连不上', '在线'].map(word => [word, word]), 'the words drawn are the mark’s label');
+    assert.deepEqual(rows, ['待批准', '卡住了', '干活中', '离线 · 远程电脑连不上', '在线'].map(word => [word, word]), 'the words drawn are the mark’s label');
   } finally { harness.dispose(); }
   const css = readCss('src/features/reading/room-mentions.css');
   assertRule(css, '.reading-member::before', { content: 'attr(data-state) / ""', order: '1', 'text-align': 'end', color: 'var(--text-2)' });

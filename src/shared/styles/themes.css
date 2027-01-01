@@ -65,5 +65,5 @@
 
 /* On a selected row text-3 is the secondary text colour (#999999 is 4.1:1 on the selected fill). */
 :root .tree-row.file-selected, :root .select-menu li[aria-selected="true"]:not([aria-disabled="true"]), :root .settings-nav button[aria-current="page"] { --text-3: var(--text-2); }
-/* The title bar lies on the canvas, so its buttons fill one and two steps from it, not from a panel (native-style.tsx reads the same values for macOS). */
+/* The title bar lies on the canvas, so its buttons fill one and two steps from it, not from a panel. */
 .titlebar { --bg-hover: #202020; --bg-selected: #2b2b2b; }

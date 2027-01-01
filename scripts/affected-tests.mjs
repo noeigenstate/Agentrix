@@ -37,7 +37,7 @@ export function printPlan(plan) {
 export function runCommands(plan, catalog, { kind = 'all', packaged = false, lockedPrefix = null, env = process.env } = {}) {
   const commands = [], add = (args, extraEnv = {}) => commands.push({ args, env: extraEnv });
   if (['all', 'unit'].includes(kind) && plan.unit.length) {
-    add(['scripts/build-ssh-askpass.cjs']); add(['scripts/build-mac-titlebar.cjs', '--optional']);
+    add(['scripts/build-ssh-askpass.cjs']);
     add(['--test', '--test-concurrency=4', ...plan.unit]);
   }
   if (['all', 'real'].includes(kind) && plan.real.length) add(['scripts/real-cli-tests.cjs', '--files', plan.real.join(','), ...(lockedPrefix ? ['--locked-prefix', lockedPrefix] : [])]);

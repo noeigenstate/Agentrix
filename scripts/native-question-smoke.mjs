@@ -51,7 +51,10 @@ async function exerciseQuestion({ app, page, trigger, answered, dir, inspectQues
   const composer = page.locator('.reading-composer textarea');
   await composer.waitFor(); await composer.fill('keep this draft');
   await fs.writeFile(trigger, 'ask');
-  const question = page.locator('.native-request.is-question'); await question.waitFor();
+  // The conversation asks it, and the left column holds its own card for the same request: answered here, both go.
+  const question = card.locator('.reading-view .native-request.is-question'), listed = page.locator('.column-questions .owner-question');
+  await question.waitFor(); await listed.locator('.native-request.is-question').waitFor();
+  assert.equal(await listed.count(), 1, 'the left column lists the question once');
   const submit = question.locator('.reading-question-actions .primary');
   assert.equal(await submit.isDisabled(), true, 'both answers are required');
   assert.equal(await composer.inputValue(), 'keep this draft');
@@ -72,10 +75,11 @@ async function exerciseQuestion({ app, page, trigger, answered, dir, inspectQues
   await inspectQuestion?.({ app, page, question, composer, dir });
   await page.screenshot({ path: path.join(dir, 'question-validated.png') });
   checks.push('actual app-server request; minimum window; draft retained; validation requires every answer; composer Enter never answers');
-  await submit.click();
+  const { atRest } = await import('./native-session-smoke.mjs');
+  await atRest(submit); await submit.click();
   await waitFor(() => fs.stat(answered).then(() => true, () => false), 'exact request answered');
   assert.deepEqual(JSON.parse(await fs.readFile(answered, 'utf8')), { answers: { q: { answers: ['One'] }, q2: { answers: ['Because it fits'] } } });
-  await question.waitFor({ state: 'detached' });
+  await question.waitFor({ state: 'detached' }); await listed.waitFor({ state: 'detached' });
   checks.push('explicit submission resolves only the bound provider request');
   await page.screenshot({ path: path.join(dir, 'returned-to-input.png') });
 }

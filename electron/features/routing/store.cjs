@@ -5,6 +5,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
+const { legacyRestoreAgent } = require('../cli-adapters/registry.cjs');
 const { adapterOfModel, agentOfModel, allowsUltracode, validModel, EFFORT } = require('./seat-rules.mjs');
 const { buildSeatSnapshot, cleanConfig, compactConfig, dispatchChoice, emptyConfig, expandV1Team,
   hasConfiguredV1Team, maxSeatSnapshotBytes, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
@@ -23,7 +24,21 @@ const { launchNote, modeNote, roleTable, routingChangeNote } = require('./mode-n
 const { pruneGuides } = require('./guide-cleanup.cjs');
 const { RESEARCH_LEAD, positionRoles, positionSeats } = require('./position-seats.cjs');
 const { planDiscussion, settingOf } = require('./discussion.cjs');
-const { SEAT_OF } = require('../../shared/positions.mjs');
+const { SEAT_OF, positionOf: positionAt } = require('../../shared/positions.mjs');
+
+// The program each pane's saved conversation is of: [pane, CLI].
+const savedPrograms = project => [project, ...project?.terminals ?? []].filter(pane => pane?.restore?.threadId)
+  .map(pane => [pane.id, pane.restore.agent || legacyRestoreAgent]);
+
+// The saved conversations that go on with their own program, by pane: all but those of a pane whose lead the owner chose on another one since. A
+// default lead is nobody's choice, so it takes no conversation over. A name that is no model chooses no program.
+function savedLeads(project, { roles }, lead) {
+  const own = savedPrograms(project).filter(([id, agent]) => {
+    const choice = positionAt(project, id) === 'researcher' && roles[RESEARCH_LEAD]?.model || roles[lead]?.model;
+    return !choice || !validModel(choice) || agentOfModel(choice) === agent;
+  });
+  return own.length ? Object.fromEntries(own) : null;
+}
 
 // Closing a store's watchers does not end its running conversations.
 const liveSessionSnapshots = new Map();
@@ -277,6 +292,8 @@ class RoutingStore {
     this.launches = new Map();
     this.renderedSnapshots = new Map();
     this.seatsCache = new Map();
+    // The CLIs whose first look in this run of the app has not ended.
+    this.looks = new Set();
     this.localLeads = new Map();
     this.remoteCatalogs = new WeakMap();
     this.readRemoteModels = readRemoteModels;
@@ -351,6 +368,22 @@ class RoutingStore {
     this.readLeadLists();
     try { this.publish(null); } catch (error) { this.report(error); }
   }
+
+  // Main's first looks, by CLI ({ id: promise }). Until one ends, a CLI that is not found yet may still be: `looking` of seatsInfo.
+  awaitFirstLooks(looks) {
+    for (const [id, look] of Object.entries(looks)) {
+      this.looks.add(id);
+      const ended = () => {
+        const missing = this.stillLooked().includes(id);
+        this.looks.delete(id);
+        // One that was found has been told of by its state (agentsChanged).
+        if (missing && !this.closed) try { this.publish(null); } catch (error) { this.report(error); }
+      };
+      void Promise.resolve(look).then(ended, ended);
+    }
+  }
+
+  stillLooked(agents = this.getAgents()) { return [...this.looks].filter(id => !agents[id]?.installed); }
 
   // The version of `id` that Agentrix itself runs, once it was seen at work.
   cliVersion(id) {
@@ -807,7 +840,10 @@ class RoutingStore {
       installed, agents: context.agents, cliStates: context.cliStates, catalogAt: context.catalogAt,
       catalogErrors: context.catalogErrors, catalogPending: context.catalogPending, remoteRefusals: context.remoteRefusals,
     });
+    const saved = project && savedLeads(project, activeConfig, lead), looking = remote ? [] : this.stillLooked(context.agents);
+    const leadPending = !activeConfig.roles[lead]?.model && modelSeats.leadMayChange(leadConfig.leadAgent, looking);
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
+      ...(saved && { savedLeads: saved }), ...(looking.length && { looking }), ...(leadPending && { leadPending }),
       ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
       positions: activeConfig.conductor && !remote && team.researchLead.row.enabled ? { ...SEAT_OF } : null,
       effective, current: null, currentRoles: null, savedDigests: context.savedDigests,
@@ -843,7 +879,7 @@ class RoutingStore {
     const agentSig = agentIds().map(id => [modelSeats.cliStateOf(agents, id), agents?.[id]?.installed ?? null]);
     const remoteCatalog = remote ? this.remoteCatalog(project) : null;
     const remoteSig = remote ? [remoteCatalog?.rows(), remoteCatalog?.timestamps(), remoteCatalog?.errors(), remoteCatalog?.refreshing(), [...this.serverChecks(project)]] : null;
-    return JSON.stringify([project?.id ?? null, project?.kind ?? null, project?.path ?? null, watchSig, agentSig,
+    return JSON.stringify([project?.id ?? null, project?.kind ?? null, project?.path ?? null, watchSig, agentSig, this.stillLooked(agents), savedPrograms(project),
       this.modelCatalog.rows(), this.modelCatalog.timestamps(), this.modelCatalog.errors(), this.modelCatalog.refreshing(), this.getModels(), usedSeats, remoteSig]);
   }
 
@@ -1181,7 +1217,9 @@ class RoutingStore {
     const agentSeats = this.roleSeats(team ? { ...team.effective, ...(lead && { [team.lead]: lead }) } : null, team, remote, onCard);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
     const guide = seats?.conductor && seats.lead !== RESEARCH_LEAD ? this.renderedGuide(seats, seatsMap, sessionLead, remote, weights) : null;
-    return { seatsMap, agentSeats, roles, guide, remote, conductor: seats?.conductor === true, configuredLead: seats?.leadAgent };
+    // A lead that is not settled yet is none the conversation could be moved from.
+    const configuredLead = seats?.leadPending ? null : seats?.leadAgent;
+    return { seatsMap, agentSeats, roles, guide, remote, conductor: seats?.conductor === true, configuredLead };
   }
 
   renderedFileState(file) {

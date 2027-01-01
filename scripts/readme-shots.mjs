@@ -238,7 +238,7 @@ async function recordDemo({ page, work, project, say, state, panel }) {
     await page.waitForTimeout(3500);
     await closeTeam(page);
     await page.waitForTimeout(1200);
-    await page.getByRole('button', { name: '返回总览', exact: true }).click();
+    await page.locator('[data-nav="all"]').click();
     await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await page.waitForTimeout(3500);
   } finally {
@@ -302,8 +302,9 @@ async function overviewShot(page, { panel, project }, shot) {
   for (const index of [1, 4]) assert.ok(await panel(index).locator('.status-badge.is-review').isVisible(), `${names[index]} awaiting review`);
   await panel(5).getByRole('button', { name: '允许本次', exact: true }).waitFor();
   await panel(5).locator('.status-badge.is-decide').waitFor();
-  // The title bar has only 总览 and 工作台.
-  assert.deepEqual(await page.locator('.titlebar .home-nav button').allInnerTexts(), ['总览', '工作台']);
+  // With no project open the title bar's path is all projects and their number.
+  assert.match(await page.locator('.titlebar [data-nav="all"]').innerText(), new RegExp(`^全部项目\\s*${names.length}$`));
+  assert.equal(await page.locator('.titlebar .project-path-name').count(), 0);
   await shot('overview.jpg');
 }
 
@@ -386,7 +387,7 @@ async function detailShots(application, page, { panel }, shot) {
   for (const { name } of MEMBERS) await reader.locator('.is-report').filter({ hasText: name }).first().waitFor();
   await waitFor(() => reader.locator('.is-report img').evaluateAll(images => images.some(image => image.complete && image.naturalWidth > 0)), 'the report shows its picture');
   assert.equal(await page.locator('.titlebar-tools').getByRole('group', { name: '显示方式', exact: true }).count(), 0, 'there is no reading / terminal switch');
-  await page.locator('.activity-pane').waitFor();
+  await page.locator('.team-settings-button:visible').waitFor();
   await page.locator('[data-routing-target]').waitFor({ state: 'detached' });
   await shot('reading-view.jpg');
 
@@ -404,7 +405,7 @@ async function detailShots(application, page, { panel }, shot) {
   await shot('git-review.jpg');
   await diff.getByRole('button', { name: '关闭更改视图', exact: true }).click();
   await teamShot(application, page, shot);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
 
   // Dictation over the payments card, from its message box.

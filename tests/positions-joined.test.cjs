@@ -603,4 +603,48 @@ test('with "restore sessions" on the manager is left to the app’s start, and o
   assert.deepEqual([starts(b), b.host.sessions.get(b.manager) === shell, cardOf(b), b.reports], [[], true, undefined, []]);
 });
 
+// The lead's pane opened by the owner after a join, once all that follows from it is over.
+async function openLead(a) {
+  const before = starts(a).length;
+  await a.native.start(a.manager, { agent: 'claude', resume: true });
+  await a.ready(a.manager);
+  await settled(a);
+  const opened = starts(a).slice(before);
+  assert.deepEqual([opened.length, opened.flatMap(run => run.sent), opened[0].lists, a.reports], [1, [], ONE_LEAD, []]);
+}
+
+test('a lead that is not open at a join takes its instructions from its next start: one start, and nothing sent', async t => {
+  const { disk } = await ended(t), a = await reopened(t, disk);
+  join(a);
+  await settled(a);
+  await openLead(a);
+});
+
+test('a join during the manager’s turn, whose pane is then closed: one new start, and nothing sent', async t => {
+  const a = await split(t);
+  await a.say(a.manager, 'busy');
+  join(a);
+  await settled(a);
+  a.host.disposeTerminal(a.manager);
+  await openLead(a);
+});
+
+test('a lead open at a join, or on its way, is opened again with its new instructions', async t => {
+  const a = await split(t), first = a.live(a.manager);
+  join(a);
+  await renewedLead(a, first);
+  assert.deepEqual([a.live(a.manager).lists, a.live(a.manager).sent.length, a.reports], [ONE_LEAD, 1, []]);
+  const { disk, manager } = await ended(t), opened = Promise.withResolvers();
+  const b = await reopened(t, disk, { opens: spec => spec.terminalId === manager && opened.promise });
+  const start = b.native.start(manager, { agent: 'claude', resume: true });
+  await waitFor(() => starts(b, manager).length, 'the start');
+  const [old] = starts(b, manager);
+  join(b);
+  await settled(b);
+  opened.resolve();
+  await start;
+  await renewedLead(b, old);
+  assert.deepEqual([old.spec.position, starts(b).length, b.live(b.manager).lists, b.live(b.manager).sent.length, b.reports], ['manager', 2, ONE_LEAD, 1, []]);
+});
+
 module.exports = { app, split, settled, handOver, waitFor, reopened, starts };

@@ -164,7 +164,7 @@ function prependView(t, remote) {
   const watching = () => watchers.some(watcher => watcher.on), mutate = (...records) => watchers.forEach(watcher => watcher.on && watcher.queue.push(...records));
   const grow = (amount, total = amount) => { position += amount; node.scrollHeight += total; };
   return {
-    node, render, mutate, grow, watching, y: () => position - node.scrollTop, counts: () => ({ measured, scrolled }),
+    node, anchor, render, mutate, grow, watching, y: () => position - node.scrollTop, counts: () => ({ measured, scrolled }),
     // The page's entries drawn above, 600 px of them.
     land: list => { mutate(prepended); grow(600); return render(list); },
     deliver: () => watchers.forEach(watcher => { const records = watcher.queue.splice(0); if (watcher.on && records.length) watcher.callback(records); }),
@@ -214,6 +214,36 @@ test('a reply streaming in below is read no more once the page settles; a pictur
   h.node.scrollTop -= 100; const moved = h.node.scrollTop;
   h.grow(100); h.resize();
   assert.deepEqual([h.node.scrollTop, h.sized()], [moved, false], 'a view a quote’s jump moved is not pulled back, and the hold ends');
+});
+
+// While the turns are held (held-turns.ts) the browser keeps the words in view in their place itself, and has done so before a size is told.
+test('the browser keeping the place while a page settles is no move of the reader’s: the hold goes on after it', t => {
+  const h = scrolledBack(t), kept = amount => { h.grow(amount); h.node.scrollTop += amount; h.resize(); };
+  kept(240); kept(-90);
+  assert.deepEqual([h.y(), h.counts().scrolled, h.sized()], [150, 1, true], 'what the browser has made up for is not added again');
+  h.grow(2160); h.resize();
+  assert.equal(h.y(), 150, 'the turns are let go of and the browser keeps nothing any more');
+  h.grow(240); h.node.scrollTop += 200; h.resize();
+  assert.deepEqual([h.y(), h.sized()], [190, false], 'a move of the reader’s beside the browser’s ends the hold');
+});
+
+test('the browser keeping the place while an earlier page is fetched leaves the hold as it is', async t => {
+  const h = fetching(t);
+  h.grow(240); h.node.scrollTop += 240; h.resize();
+  await h.answer(); h.land(page);
+  assert.equal(h.y(), 150);
+});
+
+test('in a long answer the block the view begins in is held, not the answer’s top; one that is drawn anew leaves the answer held', t => {
+  const h = prependView(t), block = { isConnected: true, top: -400, getBoundingClientRect: () => ({ top: h.y() + block.top, bottom: h.y() + block.top + 20 }) };
+  const above = { getBoundingClientRect: () => ({ top: -90, bottom: -70 }) }, line = () => block.getBoundingClientRect().top;
+  h.node.scrollTop = -250; h.anchor.querySelectorAll = () => [above, block];
+  const before = line();
+  h.render().showEarlier(); block.top -= 40; h.land();
+  assert.equal(line(), before, 'the parts above it took their real height as the page landed');
+  const top = h.y();
+  block.isConnected = false; h.grow(240); h.resize();
+  assert.equal(h.y(), top);
 });
 
 test('a click or a key that scrolls nothing while an earlier page is fetched drops neither the page nor its place', async t => {

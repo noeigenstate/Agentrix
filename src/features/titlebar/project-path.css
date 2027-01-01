@@ -1,0 +1,26 @@
+/* The path in the title bar (ProjectPath.tsx): 全部项目 › the open project, or in the overview the way back to the one open last. The look of its buttons is .home-nav's
+   (styles.css); a long name is cut and whole in its tooltip. */
+.project-path-step { flex: none; color: var(--text-3); }
+.home-nav > :is(.project-path-name, [data-nav="back"]) { flex: 0 1 auto; min-width: 0; max-width: 280px; }
+:is(.project-path-name, [data-nav="back"]) > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-path-name > svg, .home-nav [data-nav] > svg { flex: none; }
+.project-path-name > svg { color: var(--text-2); }
+/* The list hangs from the name, 8px inside the window's right edge at least, over everything on the page as the app menu is. */
+.dropdown.project-path-menu { position: fixed; right: auto; left: max(var(--space-2), min(var(--at), 100vw - 320px - var(--space-2))); z-index: 500; width: 320px; max-width: calc(100vw - 16px);
+  max-height: min(480px, 60vh); overflow-y: auto; overscroll-behavior: contain; outline: 0; transform-origin: top left; }
+.project-path-menu > p { margin: 0; padding: var(--space-1) var(--space-3) var(--space-2); color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.dropdown.project-path-menu button { gap: var(--space-3); height: auto; min-height: 40px; }
+.dropdown.project-path-menu button + button { margin-top: var(--space-1); }
+.dropdown.project-path-menu button[aria-checked="true"] { background: var(--bg-selected); }
+.project-path-menu button > svg { flex: none; }
+.project-path-menu button > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.project-path-menu small { display: flex; flex: none; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.project-path-menu small:is(.is-decide, .is-awaiting) { color: var(--warning); }
+.project-path-menu small.is-stuck { color: var(--danger-text); }
+/* A state's mark: what waits for the owner and what is stuck have a shape of their own, the rest a dot. */
+.project-path-mark { display: grid; flex: none; place-items: center; width: 16px; height: 16px; color: var(--text-3); }
+.project-path-mark > b { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+:is(.is-decide, .is-awaiting) > .project-path-mark { color: var(--warning); }
+:is(.is-stuck, .is-error) > .project-path-mark { color: var(--danger); }
+.is-working > .project-path-mark { color: var(--running); }
+:is(.is-review, .is-complete) > .project-path-mark { color: var(--success); }

@@ -1,4 +1,4 @@
-// How often the usage card asks main while quota changes come in: in view, behind another project, in a hidden or minimized window, and on the return.
+// How often the column's usage asks main while quota changes come in: in view, behind another project, in a hidden or minimized window, and on the return.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
@@ -6,7 +6,7 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const settle = async () => { for (let round = 0; round < 10; round++) await Promise.resolve(); };
 
-// The card of an opened project, on a fake clock and page. change(): main reports a quota change.
+// The usage of an opened project's column, on a fake clock and page. change(): main reports a quota change.
 async function opened(t, hidden = false) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100_000 });
   const marks = new Set(), w = { reads: 0 };
@@ -14,9 +14,9 @@ async function opened(t, hidden = false) {
   let revision = 0;
   stubGlobals(t, { document: page, window: {} }, () => view.dispose());
   const view = hookHarness('src/features/agents/ApiUsage.tsx', { './i18n': { t: text => text }, './native-store.ts': { useUsageRevision: () => revision },
-    './native-bridge.ts': { nativeBridge: () => bridge }, './native-billing-link.ts': {}, './Metric': {}, './cli-updates.ts': {} });
+    './native-bridge.ts': { nativeBridge: () => bridge }, './cli-updates.ts': {} });
   const bridge = { usage: async () => { w.reads++; return { ok: true, value: { agents: {} } }; } };
-  const render = () => view.render('ApiUsage', { terminal: { id: 't', prompts: [] }, projectId: 'p' });
+  const render = () => view.render('useProjectUsage', 'p');
   const event = () => page.dispatchEvent(new Event('visibilitychange'));
   Object.assign(w, { event, close: () => view.dispose(), pass: async ms => { t.mock.timers.tick(ms); await settle(); }, change() { revision++; render(); },
     hide(on) { page.visibilityState = on ? 'hidden' : 'visible'; event(); }, minimize(on) { if (on) marks.add('data-unseen'); else marks.delete('data-unseen'); event(); },
@@ -32,7 +32,7 @@ test('in view, 50 quota changes a second apart are read as they come', async t =
   assert.equal(w.reads, 50);
 });
 
-test('covered by another project the card is taken off the page: the read that waited goes with it', async t => {
+test('covered by another project the column is taken off the page: the read that waited goes with it', async t => {
   const w = await opened(t);
   w.reads = 0; w.change(); w.close(); await w.pass(120_000);
   assert.equal(w.reads, 0);
@@ -54,7 +54,7 @@ test('away for less than a second, a change waiting for its second is read by th
   assert.equal(w.reads, 1);
 });
 
-test('a card opened in a hidden window reads first when the window is seen', async t => {
+test('a column opened in a hidden window reads first when the window is seen', async t => {
   const w = await opened(t, true);
   await w.changes(3); assert.equal(w.reads, 0);
   w.hide(false); await w.pass(1000); assert.equal(w.reads, 1);

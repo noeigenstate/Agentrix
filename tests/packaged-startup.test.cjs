@@ -141,7 +141,6 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64'], ['linux',
     const candidates = [
       'node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs', 'node_modules/@anthropic-ai/claude-agent-sdk/package.json',
       'node_modules/sherpa-onnx-node/sherpa-onnx.js', 'node_modules/jsonc-parser/lib/umd/main.js',
-      'native/mac-titlebar/build/Release/mac_titlebar.node',
       ...['win32-x64', 'darwin-arm64', 'linux-x64', 'linux-arm64'].map(target => `node_modules/node-pty/prebuilds/${target}/pty.node`),
       ...['win-x64', 'darwin-arm64', 'linux-x64', 'linux-arm64'].map(target => `node_modules/sherpa-onnx-${target}/engine.node`),
       'node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude',
@@ -158,7 +157,7 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64'], ['linux',
       defaultSrc: '/source', globalOutDir: '/source/release', customBuildOptions: build[platform === 'darwin' ? 'mac' : platform === 'win32' ? 'win' : 'linux'], macroExpander: expand,
     })[0].createFilter();
     const files = candidates.filter(file => mainFilter(`/source/${file}`, fs.statSync(path.join(source, file))))
-      .filter(file => platform === 'darwin' || !file.startsWith('native/')).map(file => path.join(source, file));
+      .map(file => path.join(source, file));
     assert.ok(files.some(file => file.endsWith('sdk.mjs')), 'SDK dependency survives the production filters');
     const metadata = new Map(files.map(file => {
       const stat = fs.statSync(file), relative = path.relative(source, file).replaceAll('\\', '/');
@@ -177,7 +176,6 @@ for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'arm64'], ['linux',
     assert.ok(!stat('node_modules/sherpa-onnx-node/sherpa-onnx.js').unpacked);
     assert.ok(!stat('node_modules/jsonc-parser/lib/umd/main.js').unpacked);
     assert.equal(stat(`node_modules/node-pty/prebuilds/${platform}-${arch}/pty.node`).unpacked, true);
-    if (platform === 'darwin') assert.equal(stat('native/mac-titlebar/build/Release/mac_titlebar.node').unpacked, true);
     assert.ok(!entries.some(file => /\/node_modules\/sherpa-onnx-(win|darwin|linux)-/.test(file)));
     assert.ok(!entries.some(file => /\/node_modules\/@anthropic-ai\/claude-agent-sdk-/.test(file)));
     const nativeFiles = entries.filter(file => file.includes('/node_modules/node-pty/prebuilds/') && file.endsWith('.node'));

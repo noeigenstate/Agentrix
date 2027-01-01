@@ -1,33 +1,60 @@
-/* The team of a project with two positions, set in the right column (TeamColumn.tsx). Its buttons, switches and notices are the team window's (seats-dialog.css). */
-.activity-pane.has-team { overflow: hidden auto; overscroll-behavior: contain; }
-.activity-card.team-pane { flex: 1 0 auto; gap: 0; min-height: 0; margin-top: var(--space-4); outline: 0; --btn-fill: transparent; --btn-over: var(--bg-hover); }
-/* Where the column is tall enough the team scrolls under its heading and over 保存; in a lower one the whole column does. */
-@container activity (min-height: 560px) { .activity-card.team-pane { flex: 0 1 auto; min-height: 280px; } }
-.team-pane-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: var(--h-control); margin-right: calc(-1 * var(--space-2)); }
-.team-pane .seats-btn { min-width: var(--h-control); }
-.team-pane .seats-btn.is-small { color: var(--text-2); font-size: var(--fs-meta); }
-.team-pane .seats-btn.is-small:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
-.team-pane :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-/* The bar's place is always kept (overflow-y: scroll with a clear track), so no row moves as it comes. */
-.team-pane-list { flex: 0 1 auto; min-height: 0; margin: 0 -24px 0 calc(-1 * var(--space-2)); padding: 0 18px 0 0;
+/* What scrolls in the right column (its work list) and in the settings beside it, and those settings (TeamSettings.tsx). Their buttons, switches and notices are the team
+   window's (seats-dialog.css). */
+/* A scroll bar stands in the 24px beside the words, so no column moves as it comes. */
+.team-pane-list { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 -24px 0 calc(-1 * var(--space-2)); padding: 0 18px 0 0;
   overflow: hidden scroll; overscroll-behavior: contain; background: var(--bg-aside); }
-.team-pane-list ul { margin: 0; padding: 0; list-style: none; }
-.team-pane-list h4 { margin: var(--space-3) var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--lh-meta); }
-.team-seat-row { display: flex; align-items: center; min-width: 0; height: var(--h-control); }
-.team-seat-who { display: flex; flex: 1 0 auto; align-items: center; gap: var(--space-2); max-width: calc(100% - 112px); height: 100%; padding: 0 var(--space-2); border: 0;
-  border-radius: var(--radius-control); background: transparent; color: var(--text-1); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
+/* Left of the column, over the conversation: their lower end stays above the message box (one line of it), they grow upward to the line of the project's own buttons, and scroll inside. */
+.team-settings { container: activity / inline-size; position: absolute; bottom: 96px; right: calc(100% + var(--space-3)); display: flex; flex-direction: column;
+  box-sizing: border-box; width: 388px; max-height: calc(100% - 144px); padding: var(--space-4) 24px; border: 1px solid var(--hairline);
+  border-radius: var(--radius-panel); outline: 0; background: var(--bg-card); box-shadow: var(--shadow-dialog);
+  --btn-fill: transparent; --btn-over: var(--bg-hover); }
+/* With no room beside the column they lie over it, its head and its last line left free. */
+@container project-slot (max-width: 751px) { .team-settings { right: var(--space-2); width: min(388px, 100% - 2 * var(--space-2)); } }
+.team-settings > .team-pane-list { padding-left: var(--space-2); background: var(--bg-card); }
+.team-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: var(--h-control); margin: 0 calc(-1 * var(--space-2)) var(--space-2) 0; }
+.team-settings-end { flex: none; }
+.team-settings-usage { display: grid; gap: var(--space-3); padding-bottom: var(--space-4); outline: 0; }
+/* The accounts on a plan (SettingsUsage.tsx), a row each, and under them in short rows what the two columns do not hold. */
+.usage-table { width: 100%; border-collapse: collapse; color: var(--text-1); font-size: var(--fs-ui); line-height: var(--lh-ui); font-variant-numeric: tabular-nums; }
+.usage-table :is(th, td) { padding: var(--space-1) 0 var(--space-1) var(--space-2); font-weight: var(--fw-regular); text-align: right; vertical-align: top; }
+.usage-table th:first-child { padding-left: 0; text-align: left; }
+.usage-table thead th { border-bottom: 1px solid var(--divider); color: var(--text-2); white-space: nowrap; }
+.usage-table td { color: var(--text-3); }
+.usage-table :is(td, th) > small { display: block; color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.usage-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); }
+.usage-name > svg { flex: none; }
+.team-settings-usage b { color: var(--text-1); font-weight: var(--fw-strong); }
+.usage-more { display: grid; gap: var(--space-2); margin: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); }
+.usage-more > div { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: var(--space-2); }
+.usage-more dt { color: var(--text-1); }
+.usage-more dd { min-width: 0; margin: 0; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-more p { margin: 0; }
+.usage-more small { color: var(--text-3); font-size: var(--fs-meta); }
+.usage-more .api-billing { min-height: var(--h-control); padding: 0; }
+.team-pane { padding-top: var(--space-4); border-top: 1px solid var(--divider); outline: 0; }
+.team-pane-head { display: flex; align-items: center; justify-content: space-between; height: var(--h-control); margin-right: calc(-1 * var(--space-2)); }
+.team-settings :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.team-settings .seats-btn { min-width: var(--h-control); }
+.team-settings .seats-btn.is-small { color: var(--text-2); font-size: var(--fs-meta); }
+.team-settings .team-pane-head .seats-btn { color: var(--accent-text); }
+.team-settings .seats-btn.is-small:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
+.team-pane ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.team-pane h4 { margin: var(--space-3) 0 var(--space-2); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--lh-meta); }
+/* Who it is, and what it runs with in a box as wide for each: the shared dropdown's look (Select.css). */
+.team-seat-row { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--h-control); }
+.team-seat-who { display: flex; flex: 1 1 0; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text-1); font-size: var(--fs-ui); line-height: var(--lh-ui); }
 .team-seat-who b { min-width: 0; overflow: hidden; font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-.team-seat-who .activity-routing-hammer { display: inline-flex; }
-.team-seat-state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
-.team-seat-state.is-waiting > svg, .team-seat-warn { color: var(--warning); }
-.team-seat-state.is-bad > svg { color: var(--danger); }
-.team-seat-run { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-2); min-width: 0; margin-left: auto; height: 100%; padding: 0 var(--space-2); border: 0;
-  border-radius: var(--radius-control); background: transparent; color: var(--text-2); font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); }
-.team-seat-run > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-seat-warn { color: var(--warning); }
+.team-seat-run { display: flex; flex: none; align-items: center; gap: var(--space-2); box-sizing: border-box; width: 58%; min-height: var(--h-control); padding: 0 var(--space-2);
+  border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-control); color: var(--text-1);
+  font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); text-align: left; }
+/* Over the column of a narrow window the model and its depth keep their room before the name. */
+@container activity (max-width: 320px) { .team-seat-run { width: 64%; } }
+.team-seat-run > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-seat-run > svg:last-child { flex: none; color: var(--text-3); }
 .team-seat-run[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }
-:is(button.team-seat-who, .team-seat-run):hover { background: var(--bg-hover); color: var(--text-1); }
-.team-seat-gone { flex: 0 1 auto; margin-left: auto; padding: 0 var(--space-2); color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
+.team-seat-run:is(:hover, [aria-expanded="true"]) { border-color: var(--border-hover); }
+.team-seat-gone { flex: 0 1 auto; color: var(--text-2); font-size: var(--fs-meta); white-space: nowrap; }
 .team-seat.is-off .team-seat-who b { color: var(--text-3); text-decoration: line-through; }
 /* A member's settings: each a row, its word in a column of its own. */
 .team-edit { display: grid; gap: var(--space-1); margin: var(--space-1) 0 var(--space-2); padding: var(--space-2); border-radius: var(--radius-control); background: var(--soft); }
@@ -45,7 +72,7 @@
 .team-edit-note > svg { flex: none; margin-top: 1px; }
 .team-edit-acts { display: flex; flex-wrap: wrap; margin-left: calc(-1 * var(--space-2)); }
 /* 添加角色 is a menu that reads as a quiet button. */
-.select-trigger.team-pane-add { border-color: transparent; padding: 0 var(--space-2); background: none; color: var(--text-2); }
+.select-trigger.team-pane-add { margin-left: calc(-1 * var(--space-2)); border-color: transparent; padding: 0 var(--space-2); background: none; color: var(--text-2); }
 .select-trigger.team-pane-add:is(:hover, [aria-expanded="true"]) { background: var(--bg-hover); color: var(--text-1); }
 .team-pane-add > :is(.select-value, svg:last-child) { display: none; }
 .team-pane-notes { display: grid; flex: none; gap: var(--space-2); margin-top: var(--space-2); }
@@ -59,9 +86,9 @@
 .team-pane-saved { display: flex; flex: none; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--text-2); font-size: var(--fs-meta); }
 /* How researchers discuss (TeamDiscussion.tsx): one row under the members, each of its models with its depth and share in a line under it.
    Every word is shown whole in either language: the summary and the note wrap, and a share with no room beside the depth takes the next line. */
-.team-pane-list .team-pane-discussion { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--divider); }
+.team-pane .team-pane-discussion { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--divider); }
 .team-seat[data-team-discussion] > .team-seat-row { height: auto; }
-[data-team-discussion] .team-seat-run { height: auto; min-height: var(--h-control); padding-block: var(--space-1); text-align: left; }
+[data-team-discussion] .team-seat-run { padding-block: var(--space-1); }
 [data-team-discussion] .team-edit-row { grid-template-columns: 64px minmax(0, 1fr); }
 [data-team-discussion] .team-seat-run > span { white-space: normal; overflow-wrap: anywhere; }
 .team-edit-row.is-top { align-items: start; }
@@ -72,4 +99,4 @@
 .team-discussion-model > .select-trigger { flex: 1 0 auto; gap: var(--space-1); max-width: 100%; padding: 0 var(--space-2); }
 .team-discussion-model > .team-model-select { flex: 1 1 calc(100% - var(--h-control) - var(--space-1)); max-width: calc(100% - var(--h-control) - var(--space-1)); }
 .team-discussion-model > .seats-btn { flex: none; width: var(--h-control); padding: 0; }
-.team-discussion-models > .team-pane-add { justify-self: start; margin-left: calc(-1 * var(--space-2)); }
+.team-discussion-models > .team-pane-add { justify-self: start; }

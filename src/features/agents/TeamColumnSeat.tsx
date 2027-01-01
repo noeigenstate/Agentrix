@@ -1,36 +1,22 @@
-import type { ReactNode } from 'react';
-import { CaretDown, Clock, Hammer, Warning } from '@phosphor-icons/react';
+import { CaretDown, Warning } from '@phosphor-icons/react';
 import type { TeamRole } from '../../shared/types';
 import { effortWord, fastWord } from '../../shared/fast-mode.ts';
-import { offlineWords, type MemberPresence } from '../../shared/member-state.ts';
 import { Select, type SelectOption } from '../../shared/Select';
 import { t } from '../../shared/i18n';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { agentOfModel, modelRow, refusedEffort, rowFor, runningFast } from './routing-seats';
 import { roleName } from './RoleEditor';
 import { ChangedMark, choiceLabel, offeredModels, PickerSettings, roleDuty, slotState } from './SeatsDetails';
-import type { ColumnState } from './TeamColumn';
+import type { SettingsState } from './TeamSettings';
 
-// One row of the right column's team: who it is and what it is doing, and the settings it runs with, which unfold under it.
+// One row of the team in the right column's settings: who it is and the settings it runs with, which unfold under it.
 
-export type SeatWork = { kind: 'working' | 'waiting' | 'bad' | 'offline'; word: string; title?: string };
 const OTHER = 'other:';
-
-export const offlineWork = (presence?: MemberPresence | null): SeatWork | null =>
-  presence?.state === 'offline' ? { kind: 'offline', word: t('离线'), title: offlineWords(presence, t, true) } : null;
-
-export function WorkMark({ work }: { work: SeatWork | null }) {
-  if (!work) return null;
-  if (work.kind === 'working') return <span className="activity-routing-hammer" title={work.word}><Hammer size={14} aria-hidden="true" /><span className="seats-sr-only">{work.word}</span></span>;
-  return <span className={`team-seat-state is-${work.kind}`} title={work.title ?? work.word}>
-    {work.kind === 'offline' ? <Clock size={12} weight="bold" aria-hidden="true" /> : <Warning size={12} aria-hidden="true" />}{work.word}
-    {work.title && <span className="seats-sr-only">{work.title}</span>}</span>;
-}
 
 export const mark = (family: string) => <i className="seats-mk" data-family={family} aria-hidden="true" />;
 
 // The window's list in one menu: older releases and a name of one's own stay in the window, where 其他模型… (other) leads.
-export function modelOptions({ source }: Pick<ColumnState, 'source'>, lead: boolean, selected?: string, other = true): SelectOption[] {
+export function modelOptions({ source }: Pick<SettingsState, 'source'>, lead: boolean, selected?: string, other = true): SelectOption[] {
   const { catalog } = source, { groups, unread } = offeredModels(source, lead);
   const rows = groups.flatMap(({ lines }) => lines.flatMap(line => [...(line.latest ? [line.latest] : []), ...line.shown, ...line.older.filter(row => row.model === selected)]));
   const named = (family: string, text: string) => <span className="team-model">{mark(family)}<span>{text}</span></span>;
@@ -43,7 +29,7 @@ export function modelOptions({ source }: Pick<ColumnState, 'source'>, lead: bool
   ];
 }
 
-function SeatEditor({ state, role, busy }: { state: ColumnState; role: TeamRole; busy: boolean }) {
+function SeatEditor({ state, role, busy }: { state: SettingsState; role: TeamRole; busy: boolean }) {
   const { source, draft, edits, roles } = state, id = role.id, lead = role.kind === 'lead', seat = draft.working[id], name = roleName(role);
   const problem = seat && refusedEffort(seat, source.catalog) ? null : slotState({ source, draft }, id);
   const pick = (model: string) => { if (model === OTHER) state.openWindow(id); else edits.assign(id, model); };
@@ -63,18 +49,16 @@ function SeatEditor({ state, role, busy }: { state: ColumnState; role: TeamRole;
   </div>;
 }
 
-type RowProps = { state: ColumnState; role: TeamRole; work: SeatWork | null; open: boolean; gone?: 'off' | 'removed'; show?: (button: HTMLElement) => void; popup?: boolean };
-// gone: it leaves the team with the next save, and 撤回 keeps it. show: opens its conversation, or (popup) its window or the stuck dialog; a member not saved yet has none.
-export function SeatRow({ state, role, work, open, gone, show, popup }: RowProps) {
+type RowProps = { state: SettingsState; role: TeamRole; busy: boolean; open: boolean; gone?: 'off' | 'removed' };
+// gone: it leaves the team with the next save, and 撤回 keeps it. busy: it works on a task now.
+export function SeatRow({ state, role, busy, open, gone }: RowProps) {
   const { source, draft } = state, id = role.id, name = roleName(role), seat = draft.working[id], model = seat?.model;
   const words = seat && [source.label(seat.model), effortWord(seat.effort, t), fastWord(runningFast(source.info, seat), t), seat.ultracode && 'Ultracode'];
   const setting = words?.filter(Boolean).join(' · ') ?? t('未设置');
   const problem = !gone && slotState({ source, draft }, id), title = [name, roleDuty(role)].filter(Boolean).join(' · ');
-  const who: ReactNode = <><b>{name}</b>{!gone && state.changed(id) && <ChangedMark />}<WorkMark work={work} /></>;
   return <li className={`team-seat${gone ? ' is-off' : ''}`} data-team-seat={id}>
     <div className="team-seat-row">
-      {show ? <button type="button" className="team-seat-who" title={title} aria-haspopup={popup ? 'dialog' : undefined} onClick={event => show(event.currentTarget)}>{who}</button>
-        : <span className="team-seat-who" title={title}>{who}</span>}
+      <span className="team-seat-who" title={title}><b>{name}</b>{!gone && state.changed(id) && <ChangedMark />}</span>
       {gone ? <><span className="team-seat-gone">{t(gone === 'off' ? '保存后停用' : '保存后删除')}</span>
         <button type="button" className="seats-btn is-small" data-undo-seat={id} onClick={() => state.keeps(id)}>{t('撤回')}</button></>
         : <button type="button" className="team-seat-run" data-edit-seat={id} aria-expanded={open} aria-controls={open ? `team-edit-${id}` : undefined}
@@ -83,6 +67,6 @@ export function SeatRow({ state, role, work, open, gone, show, popup }: RowProps
           {problem ? <Warning className="team-seat-warn" size={12} aria-hidden="true" /> : mark(model ? rowFor(source.catalog, model)?.family ?? agentOfModel(model) ?? 'none' : 'none')}
           <span>{setting}</span><CaretDown size={12} aria-hidden="true" /></button>}
     </div>
-    {open && !gone && <SeatEditor state={state} role={role} busy={work?.kind === 'working'} />}
+    {open && !gone && <SeatEditor state={state} role={role} busy={busy} />}
   </li>;
 }

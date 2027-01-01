@@ -1,5 +1,5 @@
 // A role's report in the room, drawn under the role's name as the lead's reply is under its own, with no box: whom it goes to ("@总指挥") and its opening,
-// the tags of its checks, the decision and the step to approve it leaves, each as one line in the look of the lead's 需要你决定, then the rest of its words (ReportWords.tsx).
+// the tags of its checks, the decision and the step to approve it leaves, each as one line in the look of the lead's 待回答, then the rest of its words (ReportWords.tsx).
 // Nothing is folded, and the commands, findings and unchecked items main recorded beside the words are not drawn: the owner keeps the report to its conclusion
 // and data. A complete 【交付】 block that closes the words is not shown, as in the lead's reply.
 // The pictures the whole report names, that block's too, show as small thumbnails and its pages as one short name each.

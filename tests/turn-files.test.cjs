@@ -1,7 +1,8 @@
 // What the Engineering Manager changed itself, turn by turn (electron/app/turn-files.cjs). Git, the letters and the project record are real; no CLI runs.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -193,8 +194,9 @@ test('with more than 5,000 changed files, after git init in the middle of a task
 });
 
 test('only a Git that is too slow twice in a row rests, for one minute and with one line in the log', async t => {
-  let clock = Date.now(), patience = 1;
-  const h = app(t, { now: () => clock, gitMs: () => patience }), turn = file => h.turn('', { act: () => h.write(file) });
+  let clock = Date.now(), patience = 50;
+  const exec = promisify(execFile), runGit = (file, args, options) => patience === 50 ? exec(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options) : exec(file, args, options);
+  const h = app(t, { now: () => clock, gitMs: () => patience, runGit }), turn = file => h.turn('', { act: () => h.write(file) });
   h.begun('One');
   await turn('one.js'); assert.deepEqual(h.logged, []);
   await turn('two.js'); assert.deepEqual(h.logged, ['turn_files_rest']);

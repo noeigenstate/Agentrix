@@ -1,10 +1,12 @@
-// The look of the side panel, the settings and the dialogs: thin usage bars, figures that keep their width, tags that read, controls that answer alike,
+// The look of the side panel, the settings and the dialogs: figures that keep their width, tags that read, controls that answer alike,
 // explanations of a readable width, one set of corners, and nothing that blurs what lies under it.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const pane = readCss('src/features/agents/activity-pane.css');
+const work = readCss('src/features/agents/team-work.css');
+const column = readCss('src/features/agents/team-column.css');
 const member = readCss('src/features/agents/member-window.css');
 const seats = readCss('src/features/agents/seats-dialog.css');
 const settings = readCss('src/features/settings/settings.css');
@@ -14,7 +16,7 @@ const memory = readCss('src/features/team-memory/team-memory.css');
 const voice = readCss('src/features/voice/voice-overlay.css');
 const calls = readCss('src/features/agents/agent-calls.css');
 const directory = readCss('src/features/agents/team-directory.css');
-const sheets = { pane, member, seats, settings, runtime, dashboard, memory, calls, directory };
+const sheets = { pane, work, member, seats, settings, runtime, dashboard, memory, calls, directory };
 const themes = readCss('src/shared/styles/themes.css');
 
 // ---- colours: a token's value, and the contrast of two colours ----
@@ -26,10 +28,10 @@ const contrast = (ink, ground) => { const [high, low] = [light(ink), light(groun
 const dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
 const token = text => /^var\((--[\w-]+)\)$/.exec(text)[1];
 
-test('a usage bar is 3px high, and every figure keeps even-width digits', () => {
-  assertRule(pane, '.activity-meter', { height: '3px', overflow: 'hidden' });
+test('every figure keeps even-width digits', () => {
   const even = { 'font-variant-numeric': 'tabular-nums' };
-  for (const name of ['.activity-metric > b', '.activity-metric > small', '.activity-metric-label b', '.api-row dd', '.activity-routing-setting']) assertRule(pane, name, even);
+  for (const name of ['.usage-table', '.usage-more dd']) assertRule(column, name, even);
+  for (const name of ['.team-person-line time', '.team-fold-count', '.team-foot b']) assertRule(work, name, even);
   assertRule(member, '.member-window-counts', even);
 });
 

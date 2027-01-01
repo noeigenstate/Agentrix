@@ -1,14 +1,7 @@
 // The team library, the stuck dialog, the activity pane and the Git panel from the UI walk-through: disabled buttons that read, a quote that stands off its
-// dialog, whole role labels in a narrow pane, and one scale of type, space and corners in the Git panel.
+// dialog, whole role names in a narrow column, and one scale of type, space and corners in the Git panel.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { Module, createRequire } = require('node:module');
-const ts = require('typescript');
-const React = require('react');
-const { renderToStaticMarkup } = require('react-dom/server');
-const en = require('../electron/locales/en.json');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const themes = readCss('src/shared/styles/themes.css'), seats = readCss('src/features/agents/seats-dialog.css'), team = readCss('src/features/agents/team-directory.css');
@@ -61,25 +54,15 @@ test('the Git panel takes every size, weight, corner and space from the shared s
   assertRule(git, '.git-commit-row', { height: '58px' });
 });
 
-test('in the routing list the setting gives way before the role’s name, and the word for fast becomes its icon in a narrow pane', () => {
-  const pane = '@container activity (max-width: 280px)';
-  assertRule(activity, '.activity-routing-role', { flex: '0 1 auto' });
-  assertRule(activity, '.activity-routing-setting', { flex: '0 100 auto' });
-  assert.equal(activity.rule('.activity-routing-fast', pane).display, 'none');
-  assert.equal(activity.rule('.activity-routing-fast-icon', pane).display, 'inline-block');
+test('a name too long for the right column ends in an ellipsis before its clock gives way; in the settings every dropdown box has one width, and the words in it or the name end so', () => {
+  const work = readCss('src/features/agents/team-work.css'), column = readCss('src/features/agents/team-column.css'), cut = { 'min-width': '0', overflow: 'hidden', 'text-overflow': 'ellipsis' };
+  assertRule(work, '.team-person-line > b', cut);
+  assertRule(work, '.team-person-line time', { flex: 'none', 'margin-left': 'auto' });
+  assertRule(column, '.team-seat-who', { flex: '1 1 0', 'min-width': '0' });
+  assertRule(column, '.team-seat-run', { flex: 'none', width: '58%', border: '1px solid var(--hairline)' });
+  assertRule(column, '.team-seat-run > span', { overflow: 'hidden', 'text-overflow': 'ellipsis' });
 });
 
-test('before the Orchestrator starts, the pane opens with a short title, so the note under it has the whole width', () => {
-  for (const [language, title] of [['zh', '活动'], ['en', 'Activity']]) {
-    const file = path.join(__dirname, '../src/features/agents/ActivityPane.tsx'), mod = new Module(file, module);
-    mod.require = name => name.endsWith('.css') ? {} : name === '../../shared/i18n' ? { t: key => language === 'en' ? en[key] ?? key : key }
-      : ['./SeatsHost', './RoutingKeyCard', './ApiUsage'].includes(name) ? new Proxy({}, { get: () => () => null })
-        : name === '../../shared/cli-names' ? { cliNames: () => 'CLI' } : createRequire(file)(name);
-    const compilerOptions = { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 };
-    mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions }).outputText, file);
-    const html = renderToStaticMarkup(React.createElement(mod.exports.ActivityPane, { terminal: { id: 't', cliActive: false } }));
-    assert.match(html, new RegExp(`<section class="activity-card"><h3 class="activity-card-title">${title}</h3><p class="activity-empty">`));
-  }
-  // The host's 「···」 lies over the card's first line alone.
+test('the host’s 「···」 lies over the column’s head alone', () => {
   assertRule(activity, '.activity-pane > :first-child > :first-child', { 'padding-inline-end': 'var(--activity-head-end, 0px)' });
 });

@@ -43,12 +43,13 @@ function useChoiceCard(terminalId: string, sessionId: string | null, choice: Cho
     }
   };
   const told = error?.asked === asked ? error.text : choice.warning;
-  return <section className="reading-choice native-request native-switch-question" role="group" aria-label={choice.title} aria-busy={busy}>
+  // Another question is another card: its buttons are new to the rule for a press (settleClicks, NativeRequestCard.tsx).
+  return <section key={`${choice.changeId}/${choice.requestId}`} className="reading-choice native-request native-switch-question" role="group" aria-label={choice.title} aria-busy={busy}>
     <div className="reading-choice-head"><strong>{choice.title}</strong></div>
     <p className="native-switch-text">{choice.text}</p>
     <div className="reading-question-actions">
-      {choosing && <button type="button" className="button primary" disabled={busy} onClick={() => void answer('wait')}>{t('等它们结束')}</button>}
-      <button type="button" className={choosing ? 'button' : 'button primary'} disabled={busy} onClick={() => void answer('now')}>
+      {choosing && <button type="button" className="button primary press-settled" disabled={busy} onClick={() => void answer('wait')}>{t('等它们结束')}</button>}
+      <button type="button" className={`button press-settled${choosing ? '' : ' primary'}`} disabled={busy} onClick={() => void answer('now')}>
         {choice.now}
       </button>
     </div>

@@ -1,14 +1,12 @@
 .activity-pane, .activity-calls, .activity-main {
-  --flow-inset: var(--bg-aside-well);
   --flow-ink: var(--text-1); --flow-muted: var(--text-2); --flow-faint: var(--text-3);
 }
 /* What the task lists lie on, for the soft edges below: the left bar's colour, or the narrow window's popover's. */
 .activity-calls, .activity-main { --flow-ground: var(--bg-sidebar); }
 .subagent-menu .activity-calls { --flow-ground: var(--bg-menu); }
-.activity-pane { container: activity / size; gap: 8px; padding: 8px 24px; overflow: hidden; }
+.activity-pane { padding: 8px 24px; }
 .activity-card { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.activity-pane .activity-card { gap: 4px; }
-/* The pane's first line (the usage title, the not-started card's title or the routing title) keeps --activity-head-end clear at its end, for a control the host lays over that corner. */
+/* The pane's first line (the head of the team) keeps --activity-head-end clear at its end, for a control the host lays over that corner. */
 .activity-pane > :first-child > :first-child { padding-inline-end: var(--activity-head-end, 0px); }
 .activity-main { gap: 0; margin-bottom: 16px; }
 .activity-main:has([data-expanded]) { flex: 0 1 auto; min-height: 0; }
@@ -115,54 +113,11 @@
 .activity-call-sub { min-width: 0; font-size: 12px; line-height: 16px; color: var(--flow-faint); overflow-wrap: anywhere; }
 .activity-call-rows li:not(.activity-call-head) > .activity-call-open[aria-pressed="true"] p { color: var(--flow-ink); }
 
-/* Three inks, the same in both sections: a label is secondary, its value (a figure, a model) primary, what only qualifies it (a reset time, a setting) tertiary and 12px.
-   A metric: label | meter | figure on one 32px line, its caption (a reset time, how much is left, the tokens in and out) under the meter; blocks 8px apart.
-   The meter is green, from 50% yellow and from 80% red (usage-level.ts); there the figure is red too. */
-.activity-metrics { display: grid; gap: 8px; }
-.activity-metric { display: grid; grid-template-columns: 88px minmax(0, 1fr) 48px; grid-template-rows: 32px; column-gap: 8px; align-items: center; }
-.activity-metric > .activity-metric-label { grid-area: 1 / 1; overflow: hidden; font-size: 13px; line-height: 20px; color: var(--flow-muted); text-overflow: ellipsis; white-space: nowrap; }
-.activity-metric-label b { font-weight: var(--fw-regular); color: var(--flow-ink); font-variant-numeric: tabular-nums; }
-/* English labels are longer ("This conversation"): the label column is 112px there, the same for the 通道 rows, so both stay aligned. Chinese keeps 88px. */
-.activity-metric:lang(en) { grid-template-columns: 112px minmax(0, 1fr) 48px; }
-.activity-metric > .activity-meter { grid-area: 1 / 2; }
-.activity-metric > b { grid-area: 1 / 3; font-size: 13px; line-height: 20px; font-weight: var(--fw-regular); color: var(--flow-ink); text-align: right;
-  font-variant-numeric: tabular-nums; white-space: nowrap; }
-.activity-metric > small { grid-area: 2 / 2 / auto / -1; font-size: 12px; line-height: 16px; color: var(--flow-faint); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-meter { position: relative; display: block; height: 3px; border-radius: 999px; overflow: hidden; background: var(--flow-inset); }
-/* An unknown share: a dashed line (3:1 on the pane), so it reads neither as empty nor as full. */
-.activity-meter.is-expired { --edge: color-mix(in srgb, var(--border-hover) 95%, var(--text-1));
-  background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px); }
-.activity-meter i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--success); }
-.activity-meter[data-level="mid"] i { background: var(--warning); }
-.activity-meter[data-level="high"] i { background: var(--danger); }
-/* The round's and the conversation's tokens: one line, the label in its column and the breakdown from the meters' x; a long breakdown ends in an ellipsis (its hover has the exact counts). */
-.activity-metric.activity-tokens > small { grid-area: 1 / 2 / auto / -1; line-height: 20px; }
-.activity-metric.is-high > b { color: var(--danger-text); }
-/* The usage title is 12px above its first line, as the routing title is (its 8px gap + the 4px a 28px row leaves above its 20px line): the card's 4px gap + 8px. */
-.activity-pane .activity-api > .activity-card-title { margin-bottom: 8px; }
-/* Each agent's connection rows and meters share the same label column. */
-.api-agents { display: grid; gap: 12px; }
-/* Its rows stand 2px apart, whichever list they are in; its name 4px above the first. */
-.api-agent { display: grid; gap: 2px; min-width: 0; }
-.api-agent-title { margin: 0 0 2px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
-h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* A newer release of the CLI: a quiet word after its name that opens the agents settings (AgentsSettings.tsx). */
 .api-agent-update { flex: none; margin-left: 4px; padding: 0 6px; border: 1px solid var(--hairline); border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500;
   line-height: 16px; color: var(--flow-muted); background: none; cursor: pointer; white-space: nowrap; }
 .api-agent-update:hover { color: var(--flow-ink); background: var(--bg-hover); }
 .api-agent-update:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.api-usage { display: grid; gap: 2px; margin: 0; }
-.api-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: 8px; align-items: baseline; }
-.api-row:lang(en) { grid-template-columns: 112px minmax(0, 1fr); }
-.api-row dt { overflow: hidden; font-size: 13px; line-height: 20px; color: var(--flow-muted); text-overflow: ellipsis; white-space: nowrap; }
-.api-row dd { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; font-size: 13px; line-height: 20px; color: var(--flow-ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.api-row dd small { font-size: 12px; line-height: 16px; color: var(--flow-faint); }
-.api-agent .activity-metrics { gap: 2px; }
-.api-agent .activity-metric { grid-template-rows: 20px; }
-.api-quota-group { display: grid; gap: 2px; }
-.api-quota-group-title { margin: 0; font-size: 12px; font-weight: var(--fw-regular); line-height: 20px; color: var(--flow-faint); }
-/* The link to the console's billing page under the API spend: a quiet text button on the label column's left edge. */
-.api-agent .api-billing { justify-self: start; min-height: 32px; padding: 0; }
 
 /* The project's Agent tab (CallsCard with every terminal): the terminal each row belongs to, its tags, the 15 s notice and the folded 最近完成 list. */
 .activity-call-rows li.activity-call-item > .activity-call-body.has-terminal { grid-template-columns: 16px minmax(0, 1fr) auto; }
@@ -185,39 +140,6 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }
 
-/* A read-only card like the usage card above it; its 10px title gap overrides the pane's 4px card gap. */
-.activity-card.activity-routing-key {
-  display: grid; gap: 10px; min-height: 32px; padding: 4px 0 4px; margin-top: 4px; color: var(--flow-ink);
-}
-.activity-routing-title { display: flex; align-items: center; gap: 8px; }
-.activity-routing-title [data-routing-pending] { margin-inline-start: auto; color: var(--warning); font-size: 14px; }
-.activity-routing-rows {
-  --routing-row-height: 24px; --routing-group-gap: 8px;
-  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--routing-group-gap); min-width: 0;
-}
-/* A list that does not fit gives up the air between its models first, then some of each line's height. */
-.activity-routing-rows[data-dense] { --routing-group-gap: 4px; }
-.activity-routing-rows[data-compact] { --routing-group-gap: 0px; --routing-row-height: 20px; }
-.activity-routing-group { min-width: 0; font-size: 13px; line-height: 20px; }
-.activity-routing-model { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--routing-row-height); margin: 0; }
-.activity-routing-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-routing-key strong { color: var(--flow-ink); font-weight: 600; }
-.activity-routing-mark { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--agent-claude); }
-.activity-routing-mark[data-family="codex"] { background: var(--agent-codex); }
-.activity-routing-mark[data-family="agy"] { background: var(--agent-agy); }
-.activity-routing-mark[data-family="none"] { background: transparent; border: 1px solid var(--flow-muted); }
-/* Its members stand two to a line under the model's name; one with a long name, a long setting or a target has the line to itself. */
-.activity-routing-members { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; margin: 0; padding: 0 0 0 16px; list-style: none; }
-.activity-routing-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--routing-row-height); color: var(--flow-ink); }
-.activity-routing-row.is-wide { grid-column: 1 / -1; }
-/* Not in effect (the conversation runs without the team): the names in the secondary ink, so they read as off without fading below the contrast text needs. */
-.activity-routing-row.is-unavailable { color: var(--flow-muted); }
-.activity-routing-rows:has(.is-unavailable) .activity-routing-model-name { color: var(--flow-muted); }
-.activity-routing-role, .activity-routing-setting { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-routing-role { flex: 0 1 auto; }
-/* The role's name takes the room it needs first; the setting ends in an ellipsis (its title holds it whole). */
-.activity-routing-setting { flex: 0 100 auto; font-size: 12px; color: var(--flow-faint); font-variant-numeric: tabular-nums; }
-.activity-routing-fast-icon { display: none; }
 /* On an HTML box round the icon, never on the svg, and in steps throughout: so the compositor turns it, 25 times a second. One keyframe every 40ms,
    each the angle an ease-in-out strike of 600ms has there. Ten strikes make one cycle: React listens for animationiteration, and for that event Chromium
    wakes the page with every refresh of the screen in the last 40ms of each cycle. */
@@ -240,34 +162,6 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
    (the global rule in styles.css handles "off"); the default "smooth" keeps it tapping. */
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-routing-hammer { animation: none; } }
 
-/* Members that do not fit even so (RoutingKeyCard.tsx says when): the list scrolls under its heading, or the whole pane where the usage leaves it less than
-   four rows, never one inside the other. The 6px bar stands at the pane's edge, in its own 24px padding, so no column moves as it comes, and the wheel stops at the end.
-   The list's own colour keeps its words sharp and starts where the pane's edge shade ends. */
-.activity-pane > [data-scroll="list"] { flex: 0 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
-[data-scroll="list"] > .activity-routing-rows {
-  overflow: hidden auto; overscroll-behavior: contain; margin: 0 -24px 0 -4px; padding: 0 18px 0 4px; background: var(--bg-aside);
-}
-.activity-pane:has(> [data-scroll="pane"]) { overflow: hidden auto; overscroll-behavior: contain; padding-right: 18px; }
-/* Reached by Tab where it scrolls: the ring lies inside, clear of the words. */
-[data-scroll="list"] > .activity-routing-rows:focus-visible, .activity-pane:focus-visible {
-  outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-control);
-}
-
-/* In a narrow pane (a zoomed or small window) the label columns give the values the room they need, all by the same width so they stay in line;
-   the word for fast becomes its icon. */
-@container activity (max-width: 280px) {
-  .activity-metric { grid-template-columns: 68px minmax(0, 1fr) 48px; }
-  .activity-metric:lang(en) { grid-template-columns: 80px minmax(0, 1fr) 48px; }
-  .api-row { grid-template-columns: 68px minmax(0, 1fr); }
-  .api-row:lang(en) { grid-template-columns: 80px minmax(0, 1fr); }
-  .activity-routing-fast { display: none; }
-  .activity-routing-fast-icon { display: inline-block; margin-inline-start: 4px; vertical-align: middle; }
-}
-@container activity (max-width: 200px) { .activity-routing-members { grid-template-columns: minmax(0, 1fr); } }
-/* Keep quota values and warnings visible. Secondary usage details give up their lines before the routing rows sit closer. */
-@container activity (max-height: 820px) {
-  .api-agent [data-usage-detail] { display: none; }
-}
 .activity-call-rows .activity-task-fold button { grid-column: 2 / -1; justify-self: start; display: inline-flex; align-items: center; gap: 4px; padding: 4px; border: 0; background: none; color: var(--flow-muted); font: inherit; cursor: pointer; }
 .activity-task-fold button { min-height: 32px; }
 .activity-task-fold button[aria-expanded="true"] svg { transform: rotate(180deg); }

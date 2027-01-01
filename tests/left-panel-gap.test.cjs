@@ -1,4 +1,4 @@
-// The left panel's words, round marks and right ends stand 24px from both of its edges in the title and all three tabs, with a scroll bar or without;
+// The left panel's words, round marks and right ends stand 24px from both of its edges in the first line and all three tabs, with a scroll bar or without;
 // a row's fill reaches 8px past them, and the bar keeps its place.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,11 +23,11 @@ const both = size => ({ left: size, right: size });
 const content = inside(both(0), files.rule('.explorer-content').padding);
 const scrolled = box => ({ left: box.left, right: box.right + BAR });
 
-test('the title, the rows under it and the Files tab stand on the 24px line, and the tabs’ bar and a file’s row reach 8px past it', () => {
-  const title = files.rule('.explorer-title'), name = `0 0 0 ${head.rule('.column-switch')['margin-left']}`;
-  assert.equal(inside(content, title.margin, title.padding, name, head.rule('.column-name').padding).left, GAP);
-  for (const row of ['.column-waits', '.column-talk']) assert.deepEqual(inside(content, head.rule(row).margin, head.rule('.column-row').padding), both(GAP), row);
-  assert.equal(inside(content, title.margin).right + (parseFloat(tokens['--h-control']) - 16) / 2, GAP, 'the folder icon');
+test('the first line and the Files tab stand on the 24px line, and the tabs’ bar and a file’s row reach 8px past it', () => {
+  const top = inside(content, head.rule('.column-top').margin), icon = (parseFloat(tokens['--h-control']) - 16) / 2;
+  assert.equal(inside(top, head.rule('.column-talk').padding).left, GAP);
+  assert.equal(top.right + icon, GAP, 'the folder icon');
+  assert.equal(inside(content, files.rule('.explorer-bar').margin).right + icon, GAP, 'and beside the tabs');
   assert.deepEqual(inside(content, files.rule('.explorer-bar').margin, files.rule('.explorer-tabs').margin), both(GAP - FILL));
   assert.deepEqual(inside(content, files.rule('.explorer-content > .tree-error')['margin-inline'].replace(/^/, '0 ')), both(GAP));
   const tree = files.rule('.file-tree'), rows = scrolled(inside(content, tree.margin, tree.padding));

@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
-const { handleAppShortcut, handleMenuCommand, handleTitlebarNavigate } = rendererLoader({}, /\/shortcuts$/)('src/app-commands.ts');
+const { handleAppShortcut, handleMenuCommand } = rendererLoader({}, /\/shortcuts$/)('src/app-commands.ts');
 const { allowedEffortsFor } = require('../src/features/agents/routing-seats.ts');
 const { choicesFor } = require('../src/features/agents/seats-batch-models.ts');
 
@@ -22,18 +22,17 @@ function used(document) {
   };
   const held = [press('KeyW', { shiftKey: true }), press('Comma'), press('KeyF', { shiftKey: true })];
   handleMenuCommand(document, 'settings', run, () => {});
-  handleTitlebarNavigate(document, 'workspace', run);
   return { calls, held };
 }
 
-test('no app shortcut, menu command or title-bar button acts behind a window of ours, and the window gets the keys', () => {
+test('no app shortcut or menu command acts behind a window of ours, and the window gets the keys', () => {
   assert.deepEqual(used(page('div', { ariaModal: true })), { calls: [], held: [false, false, false] });
   assert.deepEqual(used(page('dialog', { modal: true })), { calls: [], held: [false, false, false] });
 });
 
 test('a panel over one terminal, and no window at all, leave the shortcuts working', () => {
   for (const open of [page('dialog', { ariaModal: true }), page('div')]) {
-    assert.deepEqual(used(open), { calls: ['removeProject', 'settings', 'search', 'settings', 'workspace'], held: [true, true, true] });
+    assert.deepEqual(used(open), { calls: ['removeProject', 'settings', 'search', 'settings'], held: [true, true, true] });
   }
 });
 

@@ -85,7 +85,7 @@ test('the member window and the Agent tab’s model list keep no clock for a stu
     lead: terminal(items), request: { projectId: 'p', seat: 'temporary:developer' }, onClose() {}, onMention() {} })));
   const list = items => ticks(() => renderToStaticMarkup(React.createElement(CallsCard, { calls: terminal(items).agentUsage.calls, terminalId: 't1' })));
   const held = [item('w', { awaiting: 'owner', startedAt: NOW - 100_000 }), item('s', { stuck: stuckRun })];
-  assert.deepEqual([inWindow(held), list(held)], [false, false], '等你确认 and a stuck run stand still');
+  assert.deepEqual([inWindow(held), list(held)], [false, false], '待批准 and a stuck run stand still');
   assert.deepEqual([inWindow([...held, item('r')]), list([...held, item('r')])], [true, true], 'a running call beside them keeps its time moving');
 });
 

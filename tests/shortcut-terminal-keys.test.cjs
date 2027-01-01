@@ -34,11 +34,11 @@ test('the keys a terminal needs are refused where a taken key is, with what the 
 });
 
 test('a terminal key saved earlier still runs its action and is named as a clash beside its row; no default is one', t => {
-  const h = settings(t, { overview: 'Ctrl+C' }), key = h.button('返回总览');
+  const h = settings(t, { overview: 'Ctrl+C' }), key = h.button('返回全部项目');
   assert.equal(key.props.children, 'Ctrl+C');
   const notes = h.draw().filter(node => node.props.className === 'form-error');
   assert.deepEqual(notes.map(note => [note.props.id, note.props.children]),
-    [[key.props['aria-describedby'], '「返回总览」的 Ctrl+C 与「终端 · 停止命令」冲突，目前仍有效，建议换一个。']]);
+    [[key.props['aria-describedby'], '「返回全部项目」的 Ctrl+C 与「终端 · 停止命令」冲突，目前仍有效，建议换一个。']]);
   assert.equal(h.button('搜索项目').props['aria-describedby'], undefined);
   assert.deepEqual(h.updates, []);
   shortcuts.applyShortcuts({ overview: 'Ctrl+C' });

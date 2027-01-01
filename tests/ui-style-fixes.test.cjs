@@ -27,8 +27,8 @@ async function drawnPage(t, body, sheets, scale = 1) {
 
 // The tabs fill their row, so at every width the actions lie under them, over the tree's first row.
 const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400px"><div class="explorer-content">
-  <header class="explorer-title"><div class="column-switch"><h2><button class="column-name"><span>项目</span></button></h2></div></header>
-  <div class="explorer-bar"><div class="explorer-tabs"><button><span>Agent</span>${agent}</button><button><span>文件</span></button><button><span>Git</span>${git}</button></div>
+  <div class="column-top"><button class="column-talk"><span>对话</span></button><button class="icon-button explorer-folder"></button></div>
+  <div class="explorer-bar"><div class="explorer-tabs-line"><div class="explorer-tabs"><button><span>Agent</span>${agent}</button><button><span>文件</span></button><button><span>Git</span>${git}</button></div></div>
   <div class="explorer-tools">${'<button class="icon-button"></button>'.repeat(3)}</div></div>
   <div class="file-tree"><button class="tree-row">.git</button><button class="tree-row">src</button></div></div></aside>`;
 const count = value => `<span class="explorer-tab-count">${value}</span>`;
@@ -115,7 +115,7 @@ test('the file actions stay a moment after the pointer leaves the bar, seen and 
   assert.match(sheet.rule('.explorer-tools')['--stay'], /^[2-5]00ms$/, 'a moment, not a state');
   assertRule(sheet, '.explorer-tools', { 'transition-property': 'opacity, pointer-events', 'transition-duration': 'var(--motion-fast), 0ms',
     'transition-delay': 'var(--stay)', 'transition-behavior': 'allow-discrete' }, 'seen and clickable exactly as long; only the opacity moves');
-  assertRule(sheet, '.explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools', { opacity: '1', 'pointer-events': 'auto', '--stay': '0ms' });
+  assertRule(sheet, '.explorer-bar:hover > .explorer-tools', { opacity: '1', 'pointer-events': 'auto', '--stay': '0ms' });
   assertRule(sheet, '.explorer-tools:focus-within', { opacity: '1', 'pointer-events': 'auto', '--stay': '0ms' });
   assertRule(sheet, ':root[data-motion="off"] .explorer-tools', still, 'the stay outlives the rule that stops all motion');
   assert.deepEqual(sheet.rule(':root[data-motion="system"] .explorer-tools', '@media (prefers-reduced-motion: reduce)'), still);
@@ -204,48 +204,56 @@ test('drawn: the member window’s steps start under the task’s title and thei
   assert.deepEqual(drawn, { starts: [0, 0, 0], ends: [0, 0], caret: true });
 });
 
-const agents = [['Claude', '<dl class="api-usage"><div class="api-row"><dt>通道</dt><dd>原生模式</dd></div><div class="api-row"><dt>额度</dt><dd>未知</dd></div></dl>'],
-  ['Codex', `<dl class="api-usage"><div class="api-row"><dt>通道</dt><dd>原生模式</dd></div></dl><div class="activity-metrics"><div class="activity-metric activity-tokens">
-    <span class="activity-metric-label">额度</span>
-    <small>未知</small></div><div class="activity-metric activity-limit"><span class="activity-metric-label">5 小时额度</span><span class="activity-meter"></span><b>100%</b></div></div>`]];
-// The routing card as RoutingKeyCard.tsx draws it: each model once, its members below, two short ones to a line.
-const member = (name, effort, { fast = false, working = false } = {}) => `<li class="activity-routing-row${fast ? ' is-wide' : ''}">
-  <span class="activity-routing-role">${name}</span><span class="activity-routing-setting">${effort}${fast ? `<span class="activity-routing-fast"> · 快速</span>
-  <svg class="activity-routing-fast-icon" width="14" height="14"></svg>` : ''}</span>${working ? '<span class="activity-routing-hammer"><svg width="14" height="14"></svg></span>' : ''}</li>`;
-const group = (model, family, members) => `<div class="activity-routing-group"><p class="activity-routing-model"><i class="activity-routing-mark" data-family="${family}"></i>
-  <strong class="activity-routing-model-name">${model}</strong></p><ul class="activity-routing-members">${members.join('')}</ul></div>`;
-const pane = `<div class="project-panel has-activity" style="position:relative;height:700px">
-  <aside class="activity-pane"><section class="activity-card activity-api"><div class="api-agents">${agents.map(([name, rows]) =>
-  `<section class="api-agent"><h4 class="api-agent-title">${name}</h4>${rows}</section>`).join('')}</div></section><section class="activity-card activity-routing-key">
-  <p class="activity-card-title activity-routing-title">模型路由</p><div class="activity-routing-rows">
-  ${group('GPT-6.2-Sol', 'codex', [member('产品经理', '高', { fast: true, working: true }), member('前端', '超高', { working: true }), member('后端', '超高', { working: true })])}
-  ${group('Claude Opus 5.5', 'claude', [member('审查', '高'), member('测试', '中')])}</div></section></aside></div>`;
+const named = name => `<span class="usage-name"><svg width="14" height="14"></svg><span>${name}</span></span>`, figure = percent => `<td><b>${percent}%</b> <small>12:34 重置</small></td>`;
+const usage = `<table class="usage-table"><thead><tr><th scope="col">已用</th><th scope="col">5 小时</th><th scope="col">每周</th></tr></thead><tbody>
+  <tr><th scope="row">${named('Codex')}</th>${figure(100)}${figure(7)}</tr><tr><th scope="row">${named('Antigravity')} <small>Gemini 模型</small></th>${figure(12)}<td>—</td></tr></tbody></table>
+  <dl class="usage-more"><div><dt>${named('Claude')}</dt><dd><p>通道 <span>需用原生模式恢复</span></p><p>额度 <span>未知</span></p></dd></div>
+  <div><dt>${named('Codex')}</dt><dd><p>每月额度 <span><b>40%</b></span></p></dd></div></dl>`;
+// The right column as TeamColumn.tsx draws it, its settings open beside it with the usage.
+const person = (name, task, time) => `<li><button class="team-person"><span class="team-person-line"><b>${name}</b><span class="activity-routing-hammer"><svg width="14" height="14"></svg></span>
+  <time>${time}</time></span><span class="team-person-task">${task}</span></button></li>`;
+const pane = `<div class="project-panel has-activity" style="position:relative;height:700px"><aside class="activity-pane"><div class="team-column">
+  <div class="team-head"><h3>团队</h3><button class="team-settings-button">设置</button></div>
+  <div class="team-pane-list"><section class="team-work-part"><ul>${person('产品经理', '写需求', '1:02:03')}${person('前端', '改结算页', '4:05')}${person('后端', '改接口', '0:09')}</ul></section></div>
+  <button class="team-foot"><span>已用</span><span class="team-foot-accounts"><span>Claude <b>85%</b></span><span>Codex <b>42%</b></span></span><svg width="14" height="14"></svg></button>
+  <section class="team-settings"><div class="team-pane-list"><div class="team-settings-usage">${usage}</div></div></section></div></aside></div>`;
 
-test('drawn: the activity pane shows a working role’s model whole from its narrowest, in a wider font too, its columns stay in line and its rows one distance apart', browserTest, async t => {
-  const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
-  // macOS draws the routing card's letters about 1px wider than Windows, and Linux has a wide font too: on Windows the spacing stands in for them, elsewhere the font is their own.
+test('drawn: the right column shows who works whole from its narrowest, in a wider font too, its clocks in line and its rows one distance apart, as the usage beside it', browserTest, async t => {
+  const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css', 'features/agents/team-column.css', 'features/agents/team-work.css']);
+  // macOS draws the column's letters about 1px wider than Windows, and Linux has a wide font too: on Windows the spacing stands in for them, elsewhere the font is their own.
   for (const spacing of process.platform === 'win32' ? ['normal', '1px'] : ['normal']) for (const width of [1100, 800, 760]) {
     const drawn = await page.evaluate(([size, spacing]) => {
-      const panel = document.querySelector('.project-panel'); panel.style.width = `${size}px`;
-      document.querySelector('.activity-routing-rows').style.letterSpacing = spacing;
-      const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)], lefts = nodes => new Set(nodes.map(node => Math.round(box(node).left))).size;
-      const steps = tops => tops.slice(1).map((top, at) => Math.round(top - tops[at])), pane = box(document.querySelector('.activity-pane'));
-      const rows = all('.activity-routing-row'), half = rows.filter(row => !row.matches('.is-wide')), part = (row, name) => box(row.querySelector(name));
-      return { pane: Math.round(pane.width), cut:
-        all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name, .activity-routing-setting')
-          .filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
-        columns: [[...all('.api-row dd'), document.querySelector('.activity-tokens small'), document.querySelector('.activity-meter')], all('.activity-routing-model-name'),
-          [...rows.filter(row => row.matches('.is-wide')), ...half.filter((_, at) => at % 2 === 0)], half.filter((_, at) => at % 2)].map(lefts),
-        tops: all('.api-agent').map(agent => steps([...agent.querySelectorAll('.api-agent-title, .api-row, .activity-metric')].map(row => box(row).top))),
-        routing: steps([...new Set(all('.activity-routing-model, .activity-routing-row').map(row => box(row).top))]),
-        hammers: rows.filter(row => row.querySelector('.activity-routing-hammer')).map(row =>
-          part(row, '.activity-routing-setting').right <= part(row, '.activity-routing-hammer').left && part(row, '.activity-routing-hammer').right <= box(row).right),
-        past: all('.activity-pane *').filter(node => box(node).right > pane.right - 11).map(node => node.className) };
+      document.querySelector('.project-panel').style.width = `${size}px`; document.querySelector('.team-work-part').style.letterSpacing = spacing;
+      const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)], sides = (nodes, side) => new Set(nodes.map(node => Math.round(box(node)[side]))).size;
+      const steps = nodes => nodes.slice(1).map((node, at) => Math.round(box(node).top - box(nodes[at]).top)), pane = box(document.querySelector('.activity-pane'));
+      return { pane: Math.round(pane.width),
+        cut: all('.usage-table :is(th, td), dt, dd, .team-person b, .team-person-task').filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
+        columns: [sides(all('.usage-table tr > :nth-child(2)'), 'right'), sides(all('.usage-table tr > :nth-child(3)'), 'right'), sides(all('.usage-more dd'), 'left'),
+          sides(all('.team-person b, .team-person-task'), 'left'), sides(all('.team-person time'), 'right')],
+        even: new Set(steps(all('.team-person'))).size,
+        hammers: all('.team-person').map(row => {
+          const [name, hammer, time] = ['b', '.activity-routing-hammer', 'time'].map(part => box(row.querySelector(part)));
+          return name.right <= hammer.left && hammer.right <= time.left;
+        }),
+        past: all('.team-person time, .team-person-task, .team-foot svg').filter(node => box(node).right > pane.right - 17).map(node => node.textContent) };
     }, [width, spacing]);
-    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: [1, 1, 1, 1], tops: [[24, 22], [24, 22, 22]], routing: [24, 24, 32, 24],
-      hammers: [true, true, true], past: [] }, `a ${drawn.pane}px pane, letter spacing ${spacing}`);
+    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: [1, 1, 1, 1, 1], even: 1, hammers: [true, true, true], past: [] },
+      `a ${drawn.pane}px pane, letter spacing ${spacing}`);
   }
   assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 284, 'the last was the narrowest');
+});
+
+test('drawn: the column’s last line stays one line with one to three accounts at every width, in Chinese and English', browserTest, async t => {
+  const foot = (used, names) => `<div class="team-column"><button class="team-foot"><span>${used}</span><span class="team-foot-accounts" data-accounts="${names.length}">${names.map(name =>
+    `<span><svg width="14" height="14"></svg><span class="team-foot-name">${name}</span> <b>100%</b></span>`).join('')}</span><svg width="14" height="14"></svg></button></div>`;
+  const counts = [['Antigravity'], ['Claude', 'Antigravity'], ['Claude', 'Antigravity', 'Codex']];
+  const page = await drawnPage(t, `<main>${['已用', 'Used'].flatMap(used => counts.map(names => foot(used, names))).join('')}</main>`, ['features/agents/team-column.css', 'features/agents/team-work.css']);
+  for (const width of [236, 268, 316, 420]) {
+    const drawn = await page.evaluate(width => { document.querySelector('main').style.width = `${width}px`; const box = node => node.getBoundingClientRect();
+      return [...document.querySelectorAll('.team-foot')].map(foot => { const line = foot.querySelector('.team-foot-accounts'), parts = [...line.children].map(box);
+        return box(foot).height <= 48 && parts.every(part => part.top === parts[0].top && part.right <= box(line).right + .5); }); }, width);
+    assert.deepEqual(drawn, Array(6).fill(true), `${width}px`);
+  }
 });
 
 test('a menu’s red words are readable on the menu and on its hovered row', () => {

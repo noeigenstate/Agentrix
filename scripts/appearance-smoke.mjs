@@ -38,7 +38,7 @@ async function settings(patch) {
 async function capture(name) {
   const solidCard = name.endsWith('-solid.png'), expanded = solidCard && await page.locator('.app-shell.focus-mode').count() > 0;
   if (expanded) {
-    await page.getByRole('button', { name: '返回总览', exact: true }).click();
+    await page.locator('[data-nav="all"]').click();
     await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   }
   await app.evaluate(() => { appearanceWindow.show(); appearanceWindow.focus(); });
@@ -103,9 +103,9 @@ try {
   await page.evaluate(command => window.agentrix.writeTerminal('appearance', command), "[System.IO.File]::WriteAllText('" + marker + "','ok')\r");
   await waitFor(() => fs.access(path.join(output, 'after-font-change.done')).then(() => true, () => false), 'typing works after font and grid reflow');
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click(); await page.locator('.file-preview').waitFor();
-  assert.equal(await page.locator('.file-preview').evaluate(node => getComputedStyle(node).opacity), '1'); await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  assert.equal(await page.locator('.file-preview').evaluate(node => getComputedStyle(node).opacity), '1'); await page.locator('[data-nav="all"]').click();
   await settings({ language: 'en' }); await openSettings(page, 'Settings');
   await page.getByRole('combobox', { name: 'Interface zoom', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Close settings', exact: true }).click(); await settings({ language: 'zh' });

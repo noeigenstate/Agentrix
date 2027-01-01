@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -134,6 +135,7 @@ function compile(file, hooks, stubs = {}) {
       t: (text, values = {}) => (stubs.language === 'zh' ? text : en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match),
     };
     if (name === './routing-seats') return seatsLib;
+    if (name === './ApiUsage' && !(name in stubs)) return compile('ApiUsage.tsx', hooks, stubs);
     if (['./routing-store.ts', './seats-batch.ts', './seats-batch-models.ts', './seats-draft.ts'].includes(name)) return original(name);
     if (name === './seats-batch') return original('./seats-batch.ts');
     if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
@@ -172,7 +174,7 @@ function mount(t, file, name, props, stubs) {
       effects.push(() => { last?.cleanup?.(); slots[index] = { deps, cleanup: callback() }; });
     },
   };
-  hooks.useLayoutEffect = hooks.useEffect;
+  Object.assign(hooks, { useLayoutEffect: hooks.useEffect, useCallback: run => run, useSyncExternalStore: (_subscribe, read) => read() });
   const component = compile(file, hooks, stubs)[name];
   const scope = (id, run) => {
     if (!scopes.has(id)) scopes.set(id, 10_000 * (scopes.size + 1));
@@ -454,18 +456,18 @@ test('the role library keeps its own search: a key typed filters its cards', t =
   assert.deepEqual(findAll(h.render(), node => node.props['data-library-role']).map(node => node.props['data-library-role']), ['qa']);
 });
 
-// The activity pane's usage card reads on a timer, on a revision and on coming back into view: those reads overlap.
+// The right column's usage reads on a timer, on a revision and on coming back into view: those reads overlap.
 test('a usage read answered after a newer one never replaces the newer numbers (nor the cache, written in the same step)', async t => {
   const answers = [], listeners = {};
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  const h = mount(t, 'ApiUsage.tsx', 'ApiUsage', { terminal: { id: 't1', sessionId: null, cliActive: false }, projectId: 'p-order' },
+  const h = mount(t, 'ApiUsage.tsx', 'useProjectUsage', 'p-order',
     { '../native-session/native-store.ts': { useUsageRevision: () => 0 }, '../../shared/seen.ts': require('../src/shared/seen.ts') });
   globalThis.document = { visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; }, removeEventListener() {} };
   globalThis.window = { agentrix: { nativeSession: { usage: () => new Promise(resolve => answers.push(resolve)) } } };
-  const usage = () => find(h.render(), node => 'installations' in node.props && 'usage' in node.props).props.usage;
+  const usage = () => h.render().usage;
   h.render();
   t.mock.timers.tick(0);
-  // Out of view and back: the card reads again while its first read is still open.
+  // Out of view and back: it reads again while its first read is still open.
   for (const state of ['hidden', 'visible']) { document.visibilityState = state; listeners.visibilitychange(); }
   assert.equal(answers.length, 2);
   answers[1]({ ok: true, value: { agents: {}, read: 'newer' } }); await settle();
@@ -673,22 +675,6 @@ test('a retry main refuses or no longer takes is said in words, and a failed swi
   assert.match(textOf(stale.render()), /会话或路由已变化/);
   stale.push(paneState({ ...failedPane, switchState: { ...failedPane.switchState, requestId: null } }));
   assert.equal(byAttr(stale.render(), 'data-retry-switch'), undefined);
-});
-
-test('the routing key puts a saved lead setting the conversation does not run yet after what it runs, for an effort, fast or Antigravity change', async t => {
-  const shown = async (current, effective) => {
-    globalThis.window = { agentrix: { routingSeats: async () => seatsInfo({ current: { ...DEFAULTS, orchestrator: current },
-      effective: { ...DEFAULTS, orchestrator: effective } }), onRouting: () => () => {} } };
-    const key = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' }, {});
-    key.render(); await settle();
-    const tree = key.render(), target = byAttr(tree, 'data-routing-target');
-    return target && [textOf(target), target.props.title, tree.props['aria-description']];
-  };
-  assert.equal(await shown({ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }), undefined);
-  assert.deepEqual(await shown({ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'xhigh' }),
-    [' → Opus · xhigh', 'Set to Opus · xhigh; this conversation still runs Opus · high', 'Set to Opus · xhigh; this conversation still runs Opus · high']);
-  assert.equal((await shown({ model: 'gpt-6.2-sol', effort: 'high' }, { model: 'gpt-6.2-sol', effort: 'high', fast: true }))[0], ' → GPT-6.2-Sol · high · Fast');
-  assert.equal((await shown({ model: 'agy:gemini-4-neon', effort: 'high' }, { model: 'agy:gemini-4-neon', effort: 'low' }))[0], ' → Gemini 4 Neon · low');
 });
 
 test('closing with an unsaved draft asks once, inline, before discarding', t => {
@@ -1392,7 +1378,7 @@ test('agy is grouped with an icon and its models can be assigned to the orchestr
   assert.equal(byAttr(controls, 'data-ultracode', 'architect'), undefined);
 });
 
-test('an agy session is set in model routing as Codex is: the lead takes agy models and efforts and the routing key shows the running lead', async t => {
+test('an agy session is set in model routing as Codex is: the lead takes agy models and efforts', t => {
   const installed = { claude: true, agy: true, codex: true }, model = 'gemini-4-neon';
   const models = seatModels.catalog(installed, [...catalog(), ...agyOptions.map(({ value, name }) => ({
     model: workerModelKey(value, 'agy'), label: name, efforts: ['low', 'high'], fast: false,
@@ -1403,14 +1389,6 @@ test('an agy session is set in model routing as Codex is: the lead takes agy mod
   byAttr(openMenu(h, 'orchestrator'), 'data-assign', model).props.onClick();
   const lead = openMenu(h, 'orchestrator');
   assert.deepEqual(['low', 'high'].map(effort => !!byAttr(lead, 'data-pop-effort', effort)), [true, true], 'the lead offers the agy model’s own efforts');
-  const key = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' }, {});
-  key.render();
-  await settle();
-  const tree = key.render();
-  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /^Orchestratorhigh/);
-  assert.match(textOf(byAttr(tree, 'className', 'activity-routing-group')), /^Gemini 4 NeonOrchestrator/, 'the key shows the agy lead the session runs');
-  assert.equal(tree.type, 'section', 'the key is a read-only summary');
-  assert.equal(tree.props.onClick, undefined, 'model routing opens from the bottom-left team entry, not the key');
 });
 
 test('an agy orchestration mode saved for a seat is shown as unlisted and keeps its ID', t => {
@@ -2032,113 +2010,6 @@ test('settings opened for a member show that member; an unknown or removed one, 
   assert.deepEqual([shown('nobody'), shown('qa', { roles: removed }), shown(undefined)], Array(3).fill('orchestrator'));
 });
 
-test('the activity key is a read-only summary with a row for each role, its model and setting', async t => {
-  const window = new EventTarget();
-  window.agentrix = { routingSeats: async () => seatsInfo() };
-  globalThis.window = window;
-  const props = { projectId: 'p1', terminalId: 't1', sessionId: 's1' };
-  const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', props);
-  assert.equal(h.render(), null);
-  await settle();
-  const tree = h.render();
-  assert.equal(tree.type, 'section');
-  assert.equal(tree.props.onClick, undefined, 'the team settings open from the bottom-left entry');
-  assert.equal(findAll(tree, node => node.type === 'button').length, 0);
-  assert.match(tree.props['aria-label'], /Model routing/i);
-  const heading = byAttr(tree, 'className', 'activity-card-title activity-routing-title');
-  assert.match(textOf(heading), /Model routing/i);
-  assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']).sort(), [...SEATS].sort());
-  assert.deepEqual(findAll(tree, node => node.props.className === 'activity-routing-model').map(textOf), ['Opus', 'Sonnet', 'GPT-6.2-Sol'], 'each model once, in the order the team first uses it');
-  assert.equal(findAll(tree, node => /^activity-routing-row( |$)/.test(node.props.className)).length, SEATS.length);
-  assert.equal(findAll(tree, node => /^activity-routing-row is-unavailable/.test(node.props.className)).length, SEATS.length, 'native mode greys every role, the lead too');
-  const developer = byAttr(tree, 'data-seat', 'developer');
-  assert.deepEqual(developer.props.children.slice(0, 2).map(textOf), ['Developer', 'high · Fast']);
-});
-
-test('the activity key shows the Orchestrator’s one row without a routing file, and 待确认 only for a file waiting for review', async t => {
-  const roles = team.roles.map(role => shipped(role, role.id === 'orchestrator' ? 'builtin' : 'library'));
-  for (const state of ['absent', 'pending']) {
-    const window = new EventTarget();
-    window.agentrix = { routingSeats: async () => seatsInfo({ roles, routing: source({ state, layer: state === 'absent' ? 'default' : 'file' }) }) };
-    globalThis.window = window;
-    const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' });
-    h.render(); await settle();
-    const tree = h.render();
-    assert.deepEqual(findAll(tree, node => node.props['data-seat']).map(node => node.props['data-seat']), ['orchestrator'], `${state}: the lead alone`);
-    assert.equal(!!byAttr(tree, 'data-routing-pending'), state === 'pending', `${state}: 待确认 only for a file waiting for review`);
-    assert.equal(tree.props['aria-label'], state === 'pending' ? 'Model routing · Routing file needs review' : 'Model routing');
-  }
-});
-
-test('the activity key names ultrafast apart from fast', async t => {
-  const window = new EventTarget();
-  const info = seatsInfo({ catalog: ultraRows() });
-  info.effective.developer = { ...info.effective.developer, fast: 'ultrafast' };
-  window.agentrix = { routingSeats: async () => info };
-  globalThis.window = window;
-  const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' });
-  h.render();
-  await settle();
-  const tree = h.render();
-  assert.equal(textOf(byAttr(tree, 'data-seat', 'developer').props.children[1]), 'high · Ultrafast');
-  assert.equal(textOf(byAttr(tree, 'data-seat', 'architect').props.children[1]), 'high', 'a seat with fast off shows no mark');
-});
-
-test('the routing list gives up the air between models, then row height, and takes them back as usage shrinks', async t => {
-  let resize, singleHeight = 668;
-  const attributes = new Set();
-  const observed = new Set(), usage = {}, button = {};
-  const pane = {
-    children: [usage, button], clientHeight: 708,
-    get scrollHeight() {
-      const saved = attributes.has('data-compact') ? 100 : attributes.has('data-dense') ? 40 : 0;
-      return Math.max(this.clientHeight, singleHeight - saved);
-    },
-  };
-  const rows = {
-    closest: selector => selector === '.activity-pane' ? pane : null,
-    removeAttribute: name => { attributes.delete(name); },
-    toggleAttribute: (name, value) => {
-      if (value) attributes.add(name);
-      else attributes.delete(name);
-      return value;
-    },
-  };
-  const observers = { ResizeObserver: globalThis.ResizeObserver, MutationObserver: globalThis.MutationObserver };
-  t.after(() => Object.assign(globalThis, observers));
-  globalThis.ResizeObserver = class {
-    constructor(callback) { resize = callback; }
-    observe(node) { observed.add(node); }
-    disconnect() { observed.clear(); }
-  };
-  globalThis.MutationObserver = class { observe() {} disconnect() {} };
-  const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { terminalId: 't1' });
-  // Stubbed after mount, so the unmount that cancels the card's frame runs before the stub is put back.
-  const frames = animationFrames(t), report = () => { resize(); frames.run(); };
-  window = { agentrix: { routingSeats: async () => seatsInfo() } };
-  h.render();
-  await settle();
-  h.render(tree => { byAttr(tree, 'className', 'activity-routing-rows').props.ref.current = rows; });
-  assert.deepEqual([...observed], [pane, usage, button]);
-  assert.deepEqual([...attributes], []);
-  singleHeight = 748;
-  resize();
-  assert.deepEqual([...attributes], [], 'a size report only asks for the next frame');
-  frames.run();
-  assert.deepEqual([...attributes], ['data-dense'], '24px rows still fit');
-  singleHeight = 749;
-  report();
-  assert.deepEqual([...attributes], ['data-dense', 'data-compact']);
-  report();
-  assert.deepEqual([...attributes], ['data-dense', 'data-compact'], 'a layout that fits must stay put');
-  singleHeight = 748;
-  report();
-  assert.deepEqual([...attributes], ['data-dense']);
-  singleHeight = 708;
-  report();
-  assert.deepEqual([...attributes], []);
-});
-
 test('role drafts follow their sources', () => {
   const info = seatsInfo({ roles: [
     ...team.roles.map(role => shipped(role)),
@@ -2320,41 +2191,6 @@ test('a dirty first project draft still creates a file and SSH explains its loca
   assert.match(textOf(byAttr(dirty, 'id', save.props['aria-describedby'])), /Creates \.agentrix\/routing\.json/);
   const remote = dialogHarness(t, seatsInfo({ routing: source({ layer: 'local', state: 'absent', remote: true, digest: null }) }));
   assert.match(textOf(byAttr(remote.render(), 'data-scope', 'project')), /SSH \(local settings\)/);
-});
-
-test('the routing key refreshes accepted roles and shows the lead the conversation runs now', async t => {
-  const lead = shipped(team.roles.find(role => role.id === 'orchestrator'));
-  const roles = [lead, ...Array.from({ length: 15 }, (_, index) => ({
-    id: 'x-role-' + index, name: 'Saved ' + index, enabled: true, source: 'custom',
-  }))];
-  const saved = { model: 'gpt-6.2-sol', effort: 'medium', fast: true };
-  const effective = Object.fromEntries(roles.map(role => [role.id, saved]));
-  const initial = seatsInfo({ current: DEFAULTS, currentRoles: team.roles.map(role => shipped(role)) });
-  let info = initial, notify;
-  globalThis.window = { agentrix: { routingSeats: async () => info, onRouting: listener => { notify = listener; } } };
-  const handle = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1' }, {});
-  handle.render();
-  await settle();
-  assert.equal(byAttr(handle.render(), 'data-seat', 'x-role-0'), undefined);
-  assert.doesNotMatch(textOf(handle.render()), /after restart/i);
-  info = { ...initial, effective, roles: [...roles, { id: 'x-off', enabled: false }],
-    routing: source({ state: 'pending' }) };
-  notify();
-  await settle();
-  const tree = handle.render();
-  assert.equal(findAll(tree, node => node.props['data-seat']).length, 16);
-  assert.equal(byAttr(tree, 'data-seat', 'x-off'), undefined);
-  assert.match(textOf(byAttr(tree, 'data-seat', 'x-role-0')), /^Saved 0medium · Fast/i);
-  assert.match(textOf(byAttr(tree, 'data-seat', 'orchestrator')), /^Orchestratorhigh/i);
-  assert.doesNotMatch(textOf(tree), /after restart/i);
-  assert.match(tree.props['aria-label'], /needs review/);
-  const ultracodeSeat = { ...DEFAULTS.orchestrator, ultracode: true };
-  info = { ...info, effective: { ...effective, orchestrator: ultracodeSeat, 'x-role-0': ultracodeSeat } };
-  notify();
-  await settle();
-  const withUltracode = handle.render();
-  assert.match(textOf(byAttr(withUltracode, 'data-seat', 'orchestrator')), /high · Ultracode/);
-  assert.doesNotMatch(textOf(byAttr(withUltracode, 'data-seat', 'x-role-0')), /Ultracode/);
 });
 
 test('the conversation box uses accepted settings across drafts and never asks for a restart', async t => {
@@ -2736,19 +2572,27 @@ test('drawn: in a wide and tall font the owner’s name and words stay apart in 
   }
 });
 
+const TeamWorkList = () => null;
+// What the right column draws with, its list and its last line stood in.
+const columnPart = rendererLoader({ '@phosphor-icons/react': {} }, /^\.{1,2}\/(?!.*\.(?:json|css|mjs|cjs)$)/);
+const COLUMN_PARTS = { ...Object.fromEntries(['../../shared/position-panes.ts', '../../shared/wait-words.ts',
+  './subagent-splits.ts', './team-directory.ts', './team-work.ts', './team-column.ts', './member-window.ts']
+  .map(name => [name, columnPart(path.join('src/features/agents', name))])), '../native-session/native-store.ts': { useNativeValue: () => undefined }, './ApiUsage': { useProjectUsage: () => ({}) },
+'./StuckDialog': { useStuckDialog: () => ({}) }, './TeamWork': { TeamWorkList, useKept: value => value }, './UsageFoot': { UsageFoot: () => null } };
 // The expanded project's views of one bridge, each on its own hooks: they meet only in the shared store.
 function routingViews(t, answer) {
   const { followTeamMode, teamMode } = require('../src/features/agents/team-mode.ts');
   const reads = [], routing = new Set(), stops = [];
   const agentrix = { onRouting: listener => { routing.add(listener); return () => routing.delete(listener); },
     routingSeats: (...ids) => { reads.push(ids); return answer(...ids); } };
-  const props = (terminalId, sessionId) => [{ terminal: { id: terminalId, sessionId, cliActive: true } }, { projectId: 'shared', terminalId, sessionId },
-    { projectId: 'shared', terminal: { id: terminalId, sessionId, cliActive: false } }];
-  const views = [['MainModel.tsx', 'MainModelGroup', { './lead-state.ts': { leadState: () => ({}) } }], ['RoutingKeyCard.tsx', 'RoutingKeyCard', {}],
-    ['ApiUsage.tsx', 'ApiUsage', { '../native-session/native-store.ts': { useUsageRevision: () => 0 },
-      '../native-session/native-bridge.ts': { nativeBridge: () => null } }]]
+  const props = (terminalId, sessionId) => [{ terminal: { id: terminalId, sessionId, cliActive: true } },
+    { projectId: 'shared', terminal: { id: terminalId, sessionId }, terminals: [], onError: assert.fail },
+    { projectId: 'shared', terminal: { id: terminalId, sessionId, cliActive: false }, read: { usage: null, error: null } }];
+  const views = [['MainModel.tsx', 'MainModelGroup', { './lead-state.ts': { leadState: () => ({}) } }], ['TeamColumn.tsx', 'TeamColumn', COLUMN_PARTS],
+    ['SettingsUsage.tsx', 'SettingsUsage', { '../native-session/native-store.ts': { useUsageRevision: () => 0 }, '../native-session/native-words': { noticeWords: () => null },
+      './routing-seats.ts': seatsLib, '../../shared/cli-updates.ts': require('../src/shared/cli-updates.ts'), '../../shared/useNow.ts': require('../src/shared/useNow.ts') }]]
     .map(([file, name, stubs], index) => mount(t, file, name, props('shared-1', 's1')[index], stubs));
-  globalThis.window = { agentrix };
+  globalThis.window = { agentrix, addEventListener() {}, removeEventListener() {} };
   stops.push(followTeamMode('shared'));
   // Like React: a commit ends every old effect before it starts a new one.
   const draw = (terminalId, sessionId) => {
@@ -2763,15 +2607,18 @@ test('the expanded project’s views share one routing read and one listener, an
   let info = seatsInfo({ current: DEFAULTS, conductor: false });
   const h = routingViews(t, async () => clone(info));
   h.draw('shared-1', 's1'); await settle();
-  assert.deepEqual(h.reads.splice(0), [['shared', null], [null, 'shared-1']], 'the heading, the key and the usage card ask once between them');
+  assert.deepEqual(h.reads.splice(0), [['shared', null], [null, 'shared-1']], 'the heading, the right column and the usage ask once between them');
   assert.equal(h.routing.size, 1);
-  const [heading, key] = h.draw('shared-1', 's1');
-  assert.ok(heading.props.seats && key, 'and all of them show the answer');
-  info = { ...info, conductor: true };
+  const people = tree => { const { working, pressing, standby } = find(tree, node => node.type === TeamWorkList).props.work; return [...working, ...pressing, ...standby].map(({ id }) => id); };
+  const [heading, column] = h.draw('shared-1', 's1');
+  assert.ok(heading.props.seats); assert.deepEqual(people(column), ['orchestrator'], 'and all of them show the answer');
+  info = { ...info, conductor: true, currentRoles: [...team.roles.map(role => shipped(role)),
+    { id: 'x-new', name: 'Saved', source: 'custom', enabled: true }, { id: 'x-off', name: 'Off', enabled: false }] };
   h.change(); await settle();
   assert.deepEqual(h.reads.splice(0), [['shared', null], ['shared', 'shared-1']], 'a change asks once for the project and once for its terminal');
   assert.equal(h.teamMode('shared'), true);
-  const changed = h.draw('shared-1', 's1')[0].props.seats;
+  const [{ props: { seats: changed } }, grown] = h.draw('shared-1', 's1');
+  assert.deepEqual(people(grown).sort(), [...SEATS, 'x-new'].sort(), 'a role added is in the column, one that is off is not');
   assert.equal(changed.conductor, true);
   h.change(); await settle();
   assert.equal(h.draw('shared-1', 's1')[0].props.seats, changed, 'an answer that says the same is the same object: no view draws again');

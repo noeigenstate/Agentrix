@@ -159,7 +159,7 @@ try {
     }, `${project.name}: PowerShell prompt ready`);
     const started = await readProject(project.id);
     assert.deepEqual([started.agent, started.cliActive, started.terminals[0].nativeMode], [null, false, null]);
-    await page.getByRole('button', { name: '返回总览', exact: true }).click();
+    await page.locator('[data-nav="all"]').click();
     await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
   }
   console.log('PASS: a project’s first pane opens plain PowerShell and the project expands to show it');
@@ -211,7 +211,7 @@ try {
   }, 'a Codex management subcommand keeps its arguments and prints in the terminal');
   await waitFor(async () => (await managed()).shellReady, 'Codex management subcommand returns prompt');
   assert.deepEqual([(await managed()).error, (await managed()).cliActive, (await managed()).terminals[0].nativeMode], [null, false, null]);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
 
   const runtime = (await fs.readdir(dataDir)).find(name => name.startsWith('runtime-'));
@@ -319,7 +319,7 @@ try {
   await waitFor(async () => JSON.stringify(await projectOrder()) === JSON.stringify(originalOrder), 'a second drop restores the original order');
   await page.locator(`[data-project-id="${projects[1].id}"] .panel-name`).click();
   await page.waitForSelector('.app-shell.focus-mode');
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   console.log('PASS: whole-card insertion reordering preserves PTYs, persists positions, cancels with Escape and keeps ordinary clicks');
 
   const panel = page.locator(`[data-project-id="${projects[0].id}"]`);
@@ -328,13 +328,13 @@ try {
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen()), false, 'opening a red tile expands the project inside the window');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread, 0);
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'src', exact: true }).waitFor();
   assert.equal(await page.locator('.focus-toolbar').count(), 0, 'old top toolbar removed');
-  // The sidebar opens on the project's name, which opens the list of projects, with its folder button; the way back is the title bar's 总览, not the sidebar.
-  assert.equal(await page.locator('.focus-sidebar:visible .explorer-title h2').innerText(), projects[0].name);
-  assert.equal(await page.locator('.focus-sidebar').getByRole('button', { name: '返回总览', exact: true }).count(), 0);
-  assert.equal(await page.locator('.titlebar').getByRole('button', { name: '返回总览', exact: true }).count(), 1);
+  // The title bar holds the path: every project, then the open one's name. The sidebar has neither.
+  assert.equal((await page.locator('.titlebar .project-path-name').innerText()).trim(), projects[0].name);
+  assert.equal(await page.locator('.titlebar [data-nav="all"]').count(), 1);
+  assert.equal(await page.locator('.focus-sidebar:visible').locator('[data-nav], .project-path-name').count(), 0);
   await page.getByRole('treeitem', { name: 'src', exact: true }).click();
   await page.getByRole('treeitem', { name: 'components', exact: true }).click();
   await page.getByRole('treeitem', { name: 'panel.tsx', exact: true }).waitFor();
@@ -542,7 +542,7 @@ try {
   assert.equal(await page.locator('.focus-sidebar.is-collapsed, .explorer-rail, .sidebar-toggle').count(), 0, 'the sidebar never collapses');
   assert.equal(await page.getByRole('button', { name: '收起目录栏', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: /标记开发完成|在 VS Code 打开/ }).count(), 0);
-  assert.ok(await page.locator('.focus-sidebar').getByRole('button', { name: 'Git 历史', exact: true }).isVisible());
+  assert.ok(await page.locator('.focus-sidebar:visible').getByRole('button', { name: 'Git 历史', exact: true }).isVisible());
   await page.getByRole('treeitem', { name: 'panel.tsx', exact: true }).waitFor();
   await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '折叠所有文件夹', exact: true }).click();
   await waitFor(async () => await page.getByRole('treeitem', { name: 'src', exact: true }).getAttribute('aria-expanded') === 'false', 'collapse nested folders');
@@ -555,7 +555,7 @@ try {
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   console.log('PASS: focused explorer, nested folders, safe file preview, refresh and a sidebar without collapse preserve the terminal session');
   await page.screenshot({ path: path.join(output, 'fullscreen.png') });
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await waitFor(async () => !await page.locator('.app-shell.focus-mode').count(), 'back to grid');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'SECOND_USER_INSTRUCTION'\r"), projects[0].id);
@@ -566,7 +566,7 @@ try {
 
   await panel.getByRole('button', { name: `查看 ${projects[0].name} 的完成结果` }).click();
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread === 0, 'viewing acknowledges the automatic completion');
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await waitFor(async () => !await page.locator('.app-shell.focus-mode').count(), 'viewed result returns to grid');
   assert.equal(await panel.evaluate(el => getComputedStyle(el).animationName), 'none');
   console.log('PASS: viewing an automatic completion clears attention without a manual project-finish action');

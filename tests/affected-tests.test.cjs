@@ -197,7 +197,7 @@ test('the --run entrypoint executes only selected unit argv and returns the firs
   f.write('plan.json', JSON.stringify(plan));
   const args = ['--plan', path.join(f.directory, 'plan.json'), '--run', '--kind', 'unit'], calls = [];
   assert.equal(main(args, (file, argv) => { calls.push([file, argv]); return { status: 0 }; }), 0);
-  assert.deepEqual(calls.map(([, argv]) => argv), [['scripts/build-ssh-askpass.cjs'], ['scripts/build-mac-titlebar.cjs', '--optional'], ['--test', '--test-concurrency=4', 'tests/affected-tests.test.cjs']]);
+  assert.deepEqual(calls.map(([, argv]) => argv), [['scripts/build-ssh-askpass.cjs'], ['--test', '--test-concurrency=4', 'tests/affected-tests.test.cjs']]);
   let count = 0;
   assert.equal(main(args, () => { count++; return { status: 7 }; }), 7);
   assert.equal(count, 1);

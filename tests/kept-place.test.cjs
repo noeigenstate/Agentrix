@@ -3,7 +3,6 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { appView } = require('./helpers/app-view.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
-const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const noop = () => {};
@@ -55,24 +54,10 @@ test('what leads to the conversation closes the file over it', async t => {
   assert.equal(await view.go('p', null), null, 'a badge of the card');
 });
 
-test('the head of the column goes to a project as it was left, or to its conversation, and asks about unsaved text first', async t => {
-  const view = await twoProjects(t), to = (id, talk) => view.step(() => view.explorer().onOpenProject(id, talk));
-  assert.deepEqual(view.explorer().projects, [{ id: 'p', name: 'p', state: 'idle' }, { id: 'q', name: 'q', state: 'idle' }]);
-  const lines = view.explorer().projects;
-  await view.has(['p', 'q']); assert.equal(view.explorer().projects, lines, 'news that says the same draws nothing');
-  assert.equal(view.explorer().talk, null, 'one lead has no such row');
-  await view.step(() => view.explorer().onSelectFile('a.txt'));
-  await to('q', false); await view.step(() => view.explorer().onSelectFile('b.txt'));
-  assert.deepEqual(await to('p', false), ['p', 'a.txt', undefined]);
-  assert.equal(await to('q', true), null, 'its conversation');
-  await to('p', false); view.guard()(async () => false);
-  assert.deepEqual([await to('q', true), view.focused()], [['p', 'a.txt', undefined], 'p'], 'the owner keeps the text');
-});
-
 test('with two positions the row shows the Researcher’s conversation, also over a file, and is current only while it is on screen', async t => {
-  stubGlobals(t, { matchMedia: () => ({ matches: false }) });
   const { pick, positionShown } = require('../src/features/terminal/position-shown.ts');
   const view = await twoProjects(t, undefined, { positions: { researcher: 'r', manager: 'm' }, terminals: [{ id: 'r' }, { id: 'm' }] }), talk = () => view.explorer().talk;
+  assert.equal((await twoProjects(t)).explorer().talk, null, 'one lead has no such row');
   assert.equal(talk().shown, true);
   pick('p', 'm'); assert.equal(talk().shown, false, 'the manager’s is shown');
   await view.step(() => view.explorer().onSelectFile('a.txt'));

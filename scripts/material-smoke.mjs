@@ -25,11 +25,11 @@ const layoutGap = 12;
 // Every card keeps the same gap to its neighbours, the title bar and the bottom of the window. In an expanded project the explorer and the project are
 // one joined panel (dc88ec6e) that floats one workbench gap (--space-2) from the window's sides and bottom, flush under the title bar, the explorer
 // meeting the project at a divider (the activity pane docks to the right); the project's own content keeps the layout gap inside it. A panel's 1px
-// edge stays within the tolerance. Beside an open activity pane the header is raised 4px, onto the line of the sidebar's title; the content stays where it is.
+// edge stays within the tolerance. In a project with the right column the header is raised 4px, the column open or closed (workspace.css); the content stays where it is.
 const focusedGap = (name, bench, raised) => ({ top: 0, sideTop: 0, sideToPanel: 0, headerToContent: raised, headerTop: layoutGap - raised, contentLeft: layoutGap })[name] ?? bench;
 async function checkGaps(mode) {
   const { gaps, bench, raised, ...layout } = await page.evaluate(() => {
-    const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
+    const rect = selector => [...document.querySelectorAll(selector)].find(node => node.checkVisibility())?.getBoundingClientRect();
     const slots = [...document.querySelectorAll('.project-slot')].filter(node => node.offsetParent).map(node => node.getBoundingClientRect());
     const bar = rect('.titlebar'), foot = { top: innerHeight }, side = rect('.focus-sidebar'), header = rect('.project-panel.is-focused .panel-header'), area = [...document.querySelectorAll('.panel-terminal-area')].find(node => node.offsetParent)?.getBoundingClientRect();
     const left = Math.min(...slots.map(box => box.left));
@@ -37,7 +37,7 @@ async function checkGaps(mode) {
     if (side) Object.assign(measured, { sideLeft: side.left, sideTop: side.top - bar.bottom, sideBottom: foot.top - side.bottom, sideToPanel: left - side.right, headerTop: header.top - bar.bottom, headerToContent: area.top - header.bottom, contentLeft: area.left - side.right });
     else measured.left = left;
     const bench = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--space-2'));
-    const raised = innerWidth > 1000 && document.querySelector('.focus-mode .project-panel.is-focused.has-activity .activity-pane') ? 4 : 0;
+    const raised = document.querySelector('.focus-mode.has-team-column .project-panel.is-focused') ? 4 : 0;
     return { gaps: measured, bench, raised, headerTop: header?.top, headerBottom: header?.bottom, contentTop: area?.top };
   });
   const focused = 'sideLeft' in gaps;
@@ -112,13 +112,14 @@ try {
   const { contentTop } = await checkGaps('focused');
   await first.getByRole('button', { name: `${projects[0].name} 的更多操作`, exact: true }).click();
   await first.getByRole('menu').waitFor();
-  await page.getByRole('button', { name: '隐藏活动栏', exact: true }).click();
+  await page.locator('.titlebar .activity-toggle').click();
   await first.locator('.activity-pane').waitFor({ state: 'detached' });
-  assert.equal(await first.locator('.status-badge, .panel-header > .icon-button, .panel-menu-anchor').count(), 0, 'the focused header actions disappear with the activity pane');
+  assert.equal(await first.locator('.status-badge, .panel-header > .icon-button, .panel-menu-anchor:visible').count(), 0, 'the focused header actions disappear with the activity pane');
   assert.equal((await checkGaps('focused without activity')).contentTop, contentTop, 'hiding the activity pane leaves the content at the same height');
-  await page.getByRole('button', { name: '显示活动栏：用量、团队与模型', exact: true }).click();
+  await page.locator('.titlebar .activity-toggle').click();
   await first.locator('.activity-pane').waitFor();
-  assert.equal(await first.locator('.status-badge, .panel-menu-anchor').count(), 2, 'the focused header actions return with the activity pane');
+  // Beside the open pane the badge is there without being drawn (workspace.css); the menu is the action the owner sees.
+  assert.equal(await first.locator('.status-badge, .panel-menu-anchor:visible').count(), 2, 'the focused header actions return with the activity pane');
   assert.equal(await first.getByRole('menu').count(), 0, 'the more menu stays closed when the activity pane returns');
   assert.equal((await checkGaps('focused with activity')).contentTop, contentTop, 'opening the activity pane leaves the content at the same height');
   await first.getByRole('button', { name: `${projects[0].name} 的更多操作`, exact: true }).click(); await first.getByRole('menuitem', { name: '新建终端并分屏', exact: true }).click();

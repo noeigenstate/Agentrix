@@ -48,13 +48,6 @@ test('on a selected row the time, the role and a failure read at 4.5:1, and a fa
   reads(pressed.color, ['--bg-selected'], 4.5, 'the time of a pressed row in the member window');
 });
 
-test('a meter without a known share is a dashed line at 3:1', () => {
-  const meter = pane.rule('.activity-meter.is-expired');
-  assert.equal(meter.opacity, undefined);
-  assert.match(meter.background, /^repeating-linear-gradient\(90deg, var\(--edge\) 0 4px, transparent 4px 8px\)$/);
-  reads(meter['--edge'], ['--bg-sidebar'], 3, 'the line');
-});
-
 test('the team search under the pointer and the place a lifted card left are outlined at 3:1', () => {
   reads(seats.rule('.seats-search:hover:not(:focus-within)')['border-color'], ['--bg-app', '--bg-menu', '--bg-input'], 3, 'the search');
   reads(seats.rule('.seats-team-slot.drag-placeholder::before').border.replace('1px dashed ', ''), ['--bg-app'], 3, 'the empty place');

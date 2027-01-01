@@ -32,7 +32,6 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === '../../shared/cli-names') return compileFile(path.join(__dirname, '../src/shared/cli-names.ts'), language);
     if (name === '../../shared/routing-command.ts') return compileFile(path.join(__dirname, '../src/shared/routing-command.ts'), language);
     if (name === './routing-seats.ts' || name === './routing-seats') return require('../src/features/agents/routing-seats.ts');
-    if (name === './RoutingKeyCard') return loadAgentsFile('RoutingKeyCard.tsx', language);
     if (name === './SeatsHost') return loadAgentsFile('SeatsHost.tsx', language);
     if (name === '../../shared/routing-role-icons.ts') return compileFile(path.join(__dirname, '../src/shared/routing-role-icons.ts'), language);
     if (name === '../../shared/call-model-name') return compileFile(path.join(__dirname, '../src/shared/call-model-name.ts'), language);
@@ -41,7 +40,7 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === '../../shared/useNow') return require('../src/shared/useNow.ts');
     if (name === '../terminal/active-terminal') return { useActiveTerminal: () => 'selected' };
     if (name === './AgentBrandIcon') return require('../src/features/agents/AgentBrandIcon.ts');
-    if (name === './ApiUsage') return { ApiUsage: () => null };
+    if (name === './ApiUsage') return loadAgentsFile('ApiUsage.tsx', language);
     if (name === './AgentCalls') return loadAgentsFile('AgentCalls.tsx', language);
     if (name === './team-directory.ts') return loadAgentsFile('team-directory.ts', language);
     if (name === '../../shared/time.ts') return compileFile(path.join(__dirname, '../src/shared/time.ts'), language);
@@ -71,78 +70,6 @@ function mainMarkup(calls, language = 'zh', terminal = {}) {
     ...terminal,
   } }));
 }
-
-function rightMarkup(terminal = {}, language = 'zh') {
-  const { ActivityPane } = loadAgentsFile('ActivityPane.tsx', language);
-  return renderToStaticMarkup(React.createElement(ActivityPane, { terminal: { id: 'placeholder', cliActive: true, ...terminal } }));
-}
-
-function routingWorkMarkup(terminal, { terminals = [terminal], conductor = true, language = 'en' } = {}) {
-  const { roles, defaults, catalog } = require('./fixtures/team-seats.json');
-  const info = { roles, effective: defaults, conductor, lead: 'orchestrator', catalog };
-  const component = file => path.join(__dirname, '../src/features/agents', file);
-  const routing = compileFile(component('RoutingKeyCard.tsx'), language, { useState: initial => React.useState(initial ?? info) });
-  const { ActivityPane } = compileFile(component('ActivityPane.tsx'), language, undefined, { './RoutingKeyCard': routing });
-  return renderToStaticMarkup(React.createElement(ActivityPane, { terminal, terminals }));
-}
-
-const hammerSeats = markup => [...markup.matchAll(/data-seat="([^"]+)"[^>]*>(?:(?!data-seat=).)*?data-icon="Hammer"/g)].map(match => match[1]);
-
-test('routing shows one hammer per seat with an unfinished role across the project and removes it after the last one ends', () => {
-  const terminal = { id: 'selected', cliActive: true };
-  const running = { seat: 'developer', state: 'running', endedAt: null };
-  const starting = { ...running, state: 'starting' };
-  const done = { ...running, state: 'done', endedAt: 42 };
-  const reviewing = { seat: 'reviewer', state: 'reviewing', endedAt: 42 };
-  const render = items => routingWorkMarkup(terminal, { terminals: [terminal, { id: 'other', agentUsage: { calls: [{ items }] } }] });
-  const both = render([running, starting, reviewing]);
-  assert.deepEqual(hammerSeats(both), ['developer']);
-  assert.match(both, /activity-routing-setting"[^>]*>[^<]*(?:<[^>]*>[^<]*)*?<\/span><span class="activity-routing-hammer">/);
-  assert.match(both, /<span class="activity-routing-hammer"><svg data-icon="Hammer" role="img" aria-label="Working" focusable="false" width="14"/,
-    'the moving box is HTML, not the svg');
-  assert.deepEqual(hammerSeats(render([done, starting, reviewing])), ['developer']);
-  assert.deepEqual(hammerSeats(render([done, done, reviewing])), []);
-});
-
-test('a specialty replica lights the hammer of the base seat main recorded for it', () => {
-  const terminal = { id: 'selected', cliActive: true, agentUsage: { calls: [{ items: [
-    { seat: 'developer/mobile#2', baseSeat: 'developer', replica: 2, state: 'running', endedAt: null },
-    { seat: 'developer/designer#2', baseSeat: 'designer', replica: 2, state: 'running', endedAt: null }] }] } };
-  assert.deepEqual(hammerSeats(routingWorkMarkup(terminal)), ['designer', 'developer']);
-});
-
-test('routing shows the lead hammer only while the selected main conversation works', () => {
-  const terminal = { id: 'selected', sessionId: 'pty', cliActive: true, mainTurn: { state: 'working' } };
-  const working = routingWorkMarkup(terminal, { language: 'zh' });
-  assert.deepEqual(hammerSeats(working), ['orchestrator']);
-  assert.match(working, /data-icon="Hammer" role="img" aria-label="正在工作" focusable="false"/);
-  const waiting = { ...terminal, needsInput: 'Allow command?' };
-  assert.deepEqual(hammerSeats(routingWorkMarkup(waiting)), []);
-  const finished = { ...terminal, mainTurn: { state: 'complete' } };
-  assert.deepEqual(hammerSeats(routingWorkMarkup(finished, { terminals: [finished, terminal] })), []);
-});
-
-test('native routing shows no hammer even when the lead and a role are working', () => {
-  const terminal = { id: 'selected', cliActive: true, mainTurn: { state: 'working' },
-    agentUsage: { calls: [{ items: [{ seat: 'developer', state: 'preparing', endedAt: null }] }] } };
-  assert.deepEqual(hammerSeats(routingWorkMarkup(terminal)), ['orchestrator', 'developer']);
-  assert.deepEqual(hammerSeats(routingWorkMarkup(terminal, { conductor: false })), []);
-});
-
-// The routing card only shows the team; its settings open from the Team and models entry at the bottom left.
-test('the routing card is a read-only section with no arrow and nothing to click', () => {
-  const markup = routingWorkMarkup({ id: 'selected', cliActive: true });
-  const card = /<section class="activity-card activity-routing-key"[^>]*>[\s\S]*?<\/section>/.exec(markup)?.[0];
-  assert.ok(card, 'the card is a section among the activity cards');
-  assert.match(card, /^<section[^>]*aria-label="Model routing"/);
-  assert.doesNotMatch(card, /<button|aria-haspopup|data-icon="CaretRight"|tabindex/);
-  assert.ok(card.includes('data-seat="orchestrator"'), 'the card still lists each role');
-  const css = readCss('src/features/agents/activity-pane.css');
-  const routing = css.blocks.filter(block => block.selectors.some(selector => selector.includes('.activity-routing-key')));
-  assert.ok(routing.length > 0);
-  assert.ok(routing.every(block => block.selectors.every(selector => !/:hover|:active|:focus/.test(selector))), 'no hover, press or focus look');
-  assert.ok(routing.every(block => block.properties.cursor === undefined), 'no pointer cursor');
-});
 
 // The called models, as the left bar's Agent tab (and the narrow window's popover) lists them.
 function callsMarkup(calls, language = 'zh', terminalId = 'placeholder') {
@@ -275,19 +202,28 @@ test('grouped call rows show the status icon and the state word on the task line
     toggleFinished('t1');
   }
 });
-// The pane's run-mode and allowance block, rendered from a main-process usage answer.
-// options[agent] is its connection kind; options.limits holds each agent's main-process limits; options.usage overrides parts of the answer.
+// The settings' usage, rendered from a main-process usage answer.
+// options[agent] is its connection kind; options.models the models other sessions of the project run on agy; options.limits holds each agent's main-process limits; options.usage overrides parts of the answer.
 function usageMarkup(language = 'zh', terminal = {}, options = {}) {
-  const { AgentSections } = loadAgentsFile('ApiUsage.tsx', language);
+  const { SettingsUsage } = loadAgentsFile('SettingsUsage.tsx', language);
   const connection = kind => ({ kind, source: null, observedAt: null });
   const state = agent => ({ path: null, reason: null, next: { path: agent === 'agy' ? 'native' : null, reason: null },
     limits: options.limits?.[agent] ?? null, connection: connection(options[agent] ?? 'subscription') });
   const agents = { claude: state('claude'), codex: state('codex'), ...(options.agy && { agy: state('agy') }) };
   const usage = { month: '2030-05', apiRecords: true, todayUsdMicros: 100000, monthUsdMicros: 6400000, estimated: true, budgetUsd: null, agents, ...options.usage };
-  return renderToStaticMarkup(React.createElement(AgentSections, { usage, installations: options.installations, models: options.models, terminal: {
-    id: 'placeholder', agent: 'claude', cliActive: true, prompts: [], agentSettings: { model: 'claude-opus-5-5', effort: 'xhigh', fast: false }, agentUsage: { provider: 'Anthropic', limits: [] }, ...terminal } }));
+  const shown = { id: 'placeholder', agent: 'claude', cliActive: true, prompts: [], agentSettings: { model: 'claude-opus-5-5', effort: 'xhigh', fast: false }, agentUsage: { provider: 'Anthropic', limits: [] }, ...terminal };
+  const others = (options.models ?? []).map(model => ({ id: model, agent: 'agy', cliActive: true, agentUsage: { model } }));
+  return renderToStaticMarkup(React.createElement(SettingsUsage, { read: { usage, error: null }, installations: options.installations, terminal: shown, terminals: [shown, ...others] }));
 }
-const agentSection = (html, name) => new RegExp('<section class="api-agent" aria-label="' + name + '">[\\s\\S]*?</section>').exec(html)[0];
+// What the usage says of one agent: its rows of the table, then its short rows. A table cell's words, and the figures of them all.
+const usageParts = html => [...html.matchAll(/<tr><th scope="row">[\s\S]*?<\/tr>|<div><dt>[\s\S]*?<\/div>/g)].map(([part]) => part);
+const agentSection = (html, name) => {
+  const parts = usageParts(html).filter(part => part.includes('<span>' + name + '</span>'));
+  assert.ok(parts.length, name); return parts.join('');
+};
+const cells = html => [...html.matchAll(/<td>([\s\S]*?)<\/td>/g)].map(([, cell]) => cell.replace(/<[^>]*>/g, '').trim());
+const figures = html => [...html.matchAll(/<b data-level="\w+"[^>]*>(\d+)%<\/b>/g)].map(([, percent]) => Number(percent));
+const CHANNEL = '<p>通道 <span>需用原生模式恢复</span></p>';
 // The main block and the called models together, for the heads they share.
 const bothMarkup = (calls, language, terminal) => mainMarkup(calls, language, terminal) + callsMarkup(calls, language);
 
@@ -320,10 +256,6 @@ test('the Agent tab leads with the selected terminal’s Orchestrator above call
   assert.doesNotMatch(html, /Opus 5\.5/);
 });
 
-test('the right Activity pane has no copy of the main model or its prompt list', () => {
-  assert.doesNotMatch(rightMarkup(), /activity-main|Opus 5\.5/);
-});
-
 test('the models list says what will appear when empty, and lists each model with its calls, their states and the how-it-runs in both languages', () => {
   const empty = callsMarkup([]);
   assert.ok(empty.includes('还没有调用其他模型。总指挥分派任务后，会显示在这里。') && !empty.includes('activity-call-groups'));
@@ -339,7 +271,6 @@ test('the models list says what will appear when empty, and lists each model wit
   assert.match(section, /title="Claude Code \/ Anthropic \/ Sonnet 5\.5"/);
   assert.match(section, /title="Codex \/ OpenAI \/ GPT-6\.1-Sol\n最高 · 快速"/);
   assert.ok(section.includes('aria-label="调用的模型"') && !section.includes('activity-card-title') && !section.includes('activity-count'), 'a labelled list with no heading of its own: the tab is its title');
-  assert.doesNotMatch(rightMarkup({ agentUsage: { calls } }), /activity-calls|调用的模型|activity-call-groups/, 'the right pane no longer lists the called models');
   assert.ok(section.includes('<span class="activity-call-text"><p>Polish &lt;card&gt;</p><small class="activity-call-sub">执行 · 运行中</small></span>'), 'two lines: what it does, then its role and state');
   assert.ok(section.includes('title="Polish &lt;card&gt;\n看它在做什么"'), 'the whole task, then what a click does');
   assert.match(section, /agent-brand-claude/); assert.match(section, /agent-brand-codex/);
@@ -464,26 +395,24 @@ test("Claude's usage keeps plan limits without token rows, a source line, reset 
   const now = Date.now();
   for (const language of ['zh', 'en']) {
     for (const [source, percent] of [['Claude Code', 6], ['Claude', 100], ['Claude', 12]]) {
-      const html = agentSection(usageMarkup(language, { agentUsage: {
+      const all = usageMarkup(language, { agentUsage: {
         limits: [{ minutes: 300, percent, resetsAt: now + 3600000 }, { minutes: 10080, percent: 84, resetsAt: now + 86400000 }],
         limitsAt: now, limitsFrom: source,
         round: { input: 1200, cached: 600, output: 30 }, total: { input: 2400, cached: 1200, output: 60 },
-      } }), 'Claude');
-      const labels = language === 'en' ? ['5-hour limit', 'Weekly limit'] : ['5 小时额度', '每周额度'];
-      for (const label of labels) assert.ok(html.includes(label), label);
-      assert.doesNotMatch(html, /本轮|本次对话|This round|This conversation/, 'no round or conversation row');
+      } }), html = agentSection(all, 'Claude');
+      assert.deepEqual([...all.matchAll(/<th scope="col">([^<]+)</g)].map(([, name]) => name), ['已用', '5 小时', '每周'].map(name => language === 'en' ? en[name] : name));
+      assert.doesNotMatch(html, /本轮|本次对话|This round|This conversation|token/, 'no round or conversation row');
       assert.doesNotMatch(html, /额度来自|Limits from|data-usage-detail/, 'no line says where the limits came from');
-      assert.ok(html.includes(`aria-valuenow="${percent}"`)); assert.match(html, /aria-valuenow="84"/);
-      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 0);
-      assert.equal((html.match(/activity-metric is-high/g) || []).length, percent >= 80 ? 2 : 1, 'only a window from 80% takes the red colour');
+      assert.deepEqual(figures(html), [percent, 84]);
+      assert.equal((html.match(/data-level="high"/g) || []).length, percent >= 80 ? 2 : 1, 'only a window from 80% takes the red colour');
       // The window's own reset time stays; only the reset control goes.
       assert.equal((html.match(/<small>[^<]*(?:重置|Resets)/gi) || []).length, 2);
-      assert.doesNotMatch(html, /activity-reset|activity-estop|重置额度|limit-reset/i);
+      assert.doesNotMatch(html, /<button|重置额度|limit-reset/i);
     }
     const empty = agentSection(usageMarkup(language), 'Claude');
     assert.ok(empty.includes(language === 'en' ? 'Plan limits are currently unavailable.' : '账号额度暂不可用。'));
     assert.doesNotMatch(empty, /\/usage/);
-    assert.doesNotMatch(empty, /activity-reset|activity-estop|重置|reset/i);
+    assert.doesNotMatch(empty, /<button|重置|reset/i);
   }
 });
 
@@ -496,12 +425,12 @@ test('expired terminal limits display unknown while waiting for a fresh observat
       const html = agentSection(usageMarkup(language, { agent, agentUsage: {
         limits: [{ minutes: 300, percent: 81.34, resetsAt: past }, { minutes: 10080, percent: 92.1, resetsAt: past }], limitsAt: now - 60000,
       } }), agent === 'claude' ? 'Claude' : 'Codex');
-      const limits = [...html.matchAll(/<div class="activity-metric(?: is-warn)? activity-limit">([\s\S]*?)<\/div>/g)];
+      const limits = cells(html);
       assert.equal(limits.length, 2);
-      for (const [, limit] of limits) {
+      for (const limit of limits) {
         assert.ok(limit.includes(language === 'en' ? 'Reset time reached; waiting for an update' : '已到重置时间，等待更新'));
         assert.ok(limit.includes(language === 'en' ? 'Unknown' : '未知'));
-        assert.doesNotMatch(limit, /aria-valuenow|(?:81|92)%/);
+        assert.doesNotMatch(limit, /(?:81|92)%/);
         assert.ok(!limit.includes(pastTime));
       }
     }
@@ -514,17 +443,18 @@ test('a percentage past its reset is hidden when drawn, and the underlying obser
   const terminal = { agentUsage: { limits: [{ minutes: 300, percent: 81.34, resetsAt }], limitsAt: now } };
   const time = new Date(resetsAt).toLocaleString([], { hour: '2-digit', minute: '2-digit', hour12: false });
   const before = agentSection(usageMarkup('en', terminal), 'Claude');
-  assert.match(before, />81%</); assert.match(before, /aria-valuenow="81"/);
+  assert.deepEqual(figures(before), [81]);
   assert.ok(before.includes(`<small>Resets ${time}</small>`));
-  assert.doesNotMatch(before, /is-expired|waiting for an update/);
+  assert.doesNotMatch(before, /waiting for an update/);
   t.mock.timers.tick(5000);
   const after = agentSection(usageMarkup('en', terminal), 'Claude');
   assert.match(after, /Reset time reached; waiting for an update/);
   assert.match(after, />Unknown</);
-  assert.doesNotMatch(after, /81%|aria-valuenow/);
+  assert.doesNotMatch(after, /81%|data-level/);
   assert.equal(terminal.agentUsage.limits[0].percent, 81.34);
 });
 
+const TOKENS = /本轮|本次对话|This round|This conversation|tokens? · |输入 \d|Input \d|缓存命中|cached/;
 test('a round or conversation total that is known or unknown adds no row and no note about earlier history', () => {
   const tokens = { input: 1200, cached: 600, output: 30 };
   for (const language of ['zh', 'en']) {
@@ -536,12 +466,12 @@ test('a round or conversation total that is known or unknown adds no row and no 
       assert.doesNotMatch(html, roundNote);
       assert.doesNotMatch(html, totalNote);
       assert.ok(!html.includes(first));
-      assert.equal((html.match(/class="activity-metric activity-tokens" title=/g) || []).length, 0);
+      assert.doesNotMatch(html, TOKENS);
     }
     const empty = agentSection(usageMarkup(language, { agentUsage: { limits: [], context: null, round: null, total: null } }), 'Claude');
     assert.ok(!empty.includes(first), 'no context length, so no hint that it comes with the first reply');
-    assert.doesNotMatch(empty, /上下文|Context|activity-tokens" title=/, 'no context length and no round or conversation rows');
-    assert.doesNotMatch(empty, roundNote); assert.doesNotMatch(empty, totalNote);
+    assert.doesNotMatch(empty, /上下文|Context/, 'no context length and no round or conversation rows');
+    assert.doesNotMatch(empty, TOKENS); assert.doesNotMatch(empty, roundNote); assert.doesNotMatch(empty, totalNote);
   }
 });
 
@@ -557,52 +487,43 @@ test('hover titles give one-decimal limit percentages and their observation time
         round: { input: 1230010, cached: 456789, output: 98765 }, total: { input: 123456789, cached: 90123456, output: 2000000 },
       } };
       const html = usageMarkup(language, terminal);
-      assert.doesNotMatch(html, /activity-figure|2,000,000 tokens/, 'the context length is not shown');
-      assert.doesNotMatch(html, /tokens · |1,328,775|125,456,789|activity-tokens" title=/, 'no round or conversation token row or its hover');
+      assert.doesNotMatch(html, /2,000,000/, 'the context length is not shown');
+      assert.doesNotMatch(html, /tokens · |1,328,775|125,456,789/, 'no round or conversation token row or its hover');
       assert.ok(html.includes(`title="83.3% · ${language === 'en' ? `Updated ${time}` : `${time} 更新`}"`));
-      assert.match(html, />83%</); assert.match(html, /aria-valuenow="83"/);
+      assert.deepEqual(figures(html), [83]);
       terminal.agentUsage.limitsAt = null;
       assert.ok(usageMarkup(language, terminal).includes('title="83.3%"'));
     }
   }
 });
 
-test('the lead shows the current prompt while Codex usage lists its limit bars, after its channel only outside native mode', () => {
+test('the lead shows the current prompt while Codex usage lists its limits, its channel only outside native mode', () => {
   const terminal = { agent: 'codex', codexActivity: 'working',
     prompts: [{ id: 'work', text: 'Continue responding while usage hangs', summary: 'Continue responding while usage hangs', state: 'working' }],
-    agentUsage: { provider: 'OpenAI', context: { used: 25000, window: 100000 }, limits: [{ minutes: 300, percent: 60 }], resets: { left: 2 }, resetQuery: { state: 'ready' }, calls: [{ agent: 'Codex', provider: 'OpenAI', model: 'gpt-6.1-sol', effort: null, fast: null, preparing: 0, running: 1, reviewing: 0, tasks: [], items: [{ state: 'running', role: '执行', title: 'one' }] }] },
+    agentUsage: { provider: 'OpenAI', context: { used: 25000, window: 100000 }, limits: [{ minutes: 300, percent: 60, resetsAt: null }], resets: { left: 2 }, resetQuery: { state: 'ready' }, calls: [{ agent: 'Codex', provider: 'OpenAI', model: 'gpt-6.1-sol', effort: null, fast: null, preparing: 0, running: 1, reviewing: 0, tasks: [], items: [{ state: 'running', role: '执行', title: 'one' }] }] },
   };
   const html = mainMarkup([], 'zh', terminal);
   assert.match(/<section class="activity-card activity-main agent-team-group"[\s\S]*?<\/section>/.exec(html)[0], /Continue responding while usage hangs/);
   assert.doesNotMatch(html, /activity-calls|activity-context|activity-usage|activity-gauges|activity-tasks|正在处理的任务|activity-progress/, 'the called models and the figures are not blocks of the pane');
   const codex = agentSection(usageMarkup('zh', terminal), 'Codex');
-  assert.match(codex, /5 小时额度/); assert.doesNotMatch(codex, /通道|原生模式/, 'native mode is not named');
+  assert.deepEqual(cells(codex), ['60%', '—']); assert.doesNotMatch(codex, /通道|原生模式/, 'native mode is not named');
   const outside = agentSection(usageMarkup('zh', { ...terminal, sessionId: 'old' }), 'Codex');
-  const positions = ['<dt>通道</dt><dd><span>需用原生模式恢复</span></dd>', '5 小时额度'].map(name => outside.indexOf(name));
-  assert.ok(positions.every((position, i) => position >= 0 && (!i || position > positions[i - 1])), 'the channel, then the limit bars');
-  assert.doesNotMatch(codex, /上下文长度|aria-valuenow="25"/); assert.match(codex, /aria-valuenow="60"/);
+  assert.ok(outside.includes(CHANNEL)); assert.deepEqual(figures(outside), [60], 'the channel, and the limits');
+  assert.doesNotMatch(codex, /上下文长度|25%/);
   assert.match(html, /class="loading-spinner"/);
   const css = readCss('src/features/agents/activity-pane.css');
   const removed = /activity-progress|activity-tasks|activity-prompts|activity-prompt-state|activity-task-quiet|activity-gauges|activity-count/;
   assert.deepEqual(css.blocks.filter(({ selector }) => removed.test(selector)), []);
 });
 
-test('the inactive pane shows its usage and routing hint; only the sidebar lists can scroll', () => {
-  const html = rightMarkup({ cliActive: false }, 'en');
-  assert.ok(html.includes('class="activity-empty"') && html.includes('its run mode, usage and model routing show here'));
-  for (const name of ['Claude Code', 'Codex', 'Antigravity']) assert.ok(html.includes(name), `the empty hint names ${name}`);
-  assert.doesNotMatch(html, /activity-main|activity-calls|activity-tasks|No task yet/);
+test('of the pane’s own styles only the sidebar lists can scroll', () => {
   const css = readCss('src/features/agents/activity-pane.css');
   // Expanded tasks and called model groups can scroll in the sidebar.
   const pane = css.rule('.activity-pane');
-  assert.equal(pane.overflow, 'hidden');
-  assert.notEqual(pane['overflow-y'], 'auto');
-  assert.equal(pane['scrollbar-width'], undefined);
+  assert.deepEqual(Object.keys(pane).filter(property => /^(overflow|scrollbar)/.test(property)), [], 'its list scrolls (team-column.css), never the whole pane');
   assertRule(css, '.activity-main:has([data-expanded])', { flex: '0 1 auto', 'min-height': '0' });
-  for (const selector of ['.api-agents', '.activity-routing-rows']) {
-    const properties = Object.keys(css.rule(selector));
-    assert.deepEqual(properties.filter(property => property.startsWith('overflow') || property === 'max-height'), [], selector);
-  }
+  const settings = readCss('src/features/agents/team-column.css');
+  for (const name of ['.usage-table', '.usage-more']) assert.deepEqual(Object.keys(settings.rule(name)).filter(property => /^overflow|^max-height/.test(property)), [], name);
   assertRule(css, '.activity-calls', { flex: '0 1 auto', 'min-height': '0' }, 'the called models take what the left bar gives and their list scrolls');
   assert.deepEqual(css.declarations.filter(({ property }) => property === 'max-height'), []);
   assertRule(css, '.activity-main > .activity-call-rows, .activity-call-groups', {
@@ -727,36 +648,19 @@ test('the clock reads m:ss and h:mm:ss', () => {
   assert.deepEqual([0, 999, 9000, 134000, 3600000, 3909000, -5].map(elapsedClock), ['0:00', '0:00', '0:09', '2:14', '1:00:00', '1:05:09', '0:00']);
 });
 
-test('metrics are label | meter | figure blocks: one number format, green, yellow from 50% and red from 80%, and 未知 for an unknown allowance', () => {
-  const metric = html => /<div class="activity-metric[^"]*"[^>]*>[\s\S]*?<\/div>/.exec(html)[0];
+test('usage figures have one number format, green, yellow from 50% and red from 80%, and 未知 for an unknown allowance', () => {
   const at = percent => agentSection(usageMarkup('zh', { agentUsage: { limits: [{ minutes: 300, percent, resetsAt: null }], limitsAt: 1,
     round: { input: 186000, cached: 0, output: 2000 }, total: { input: 2300000, cached: 0, output: 80000 } } }), 'Claude');
-  assert.deepEqual([27, 49.5, 79, 79.5].map(percent => /data-level="(\w+)"/.exec(metric(at(percent)))[1]), ['low', 'mid', 'mid', 'high']);
-  assert.doesNotMatch(metric(at(79)), /is-high/);
-  assert.match(metric(at(80)), /activity-metric is-high activity-limit/);
+  assert.deepEqual([27, 49.5, 79, 79.5, 80].map(percent => /data-level="(\w+)"/.exec(at(percent))[1]), ['low', 'mid', 'mid', 'high', 'high']);
   const full = at(93);
-  assert.ok(/<div class="activity-metric is-high activity-limit"[^>]*><span class="activity-metric-label">5 小时额度<\/span><span class="activity-meter"/.test(full), 'the title is the label of the meter line, with no separate heading');
-  assert.ok(full.includes('>93%<'));
-  assert.doesNotMatch(full, /本轮|本次对话|输入 \d/, 'the session’s round and conversation tokens have no row');
+  assert.deepEqual(cells(full), ['93%', '—']);
+  assert.doesNotMatch(full, TOKENS, 'the session’s round and conversation tokens have no row');
   const unknown = agentSection(usageMarkup('zh', { agentUsage: { limits: [{ minutes: 300, percent: null, resetsAt: null }], limitsAt: 1, round: null, total: null } }), 'Claude');
-  assert.ok(unknown.includes('>未知</b>'));
-  assert.doesNotMatch(unknown, /0%|role="meter"/);
-  const css = readCss('src/features/agents/activity-pane.css');
-  assertRule(css, '.activity-metric', { 'grid-template-columns': '88px minmax(0, 1fr) 48px', 'grid-template-rows': '32px' });
-  assertRule(css, '.activity-metric.activity-tokens > small', { 'grid-area': '1 / 2 / auto / -1' }, 'the breakdown starts in the meters column, on the label line');
-  assertRule(css, '.activity-metric.is-high > b', { color: 'var(--danger-text)' });
-  assertRule(css, '.activity-meter i', { background: 'var(--success)' });
-  assertRule(css, '.activity-meter[data-level="mid"] i', { background: 'var(--warning)' });
-  assertRule(css, '.activity-meter[data-level="high"] i', { background: 'var(--danger)' });
-  // Compact bar rows leave room for the routing key below both accounts.
-  assertRule(css, '.api-agent .activity-metrics', { gap: '2px' });
-  assertRule(css, '.api-agent .activity-metric', { 'grid-template-rows': '20px' });
-  // The usage title sits 12px above its first agent line, as the routing title above its first role (its 10px gap, then a 24px row's 2px above the 20px line).
-  assertRule(css, '.activity-pane .activity-card', { gap: '4px' });
-  assertRule(css, '.activity-pane .activity-api > .activity-card-title', { 'margin-bottom': '8px' });
-  assertRule(css, '.activity-card.activity-routing-key', { gap: '10px' });
-  assertRule(css, '.activity-routing-rows', { '--routing-row-height': '24px' });
-  assertRule(css, '.activity-routing-group', { 'font-size': '13px', 'line-height': '20px' }, 'the 13px words fit the 20px line uncut');
+  assert.deepEqual(cells(unknown), ['未知', '—']);
+  assert.doesNotMatch(unknown, /0%|data-level/);
+  const css = readCss('src/features/agents/team-work.css');
+  for (const [level, ink] of [['low', '--success-text'], ['mid', '--warning'], ['high', '--danger-text']])
+    assertRule(css, `:is(.team-foot, .team-settings-usage) b[data-level="${level}"]`, { color: `var(${ink})` });
   assert.doesNotMatch(full, /<h4[^>]*>用量<\/h4>|上下文长度/);
 });
 
@@ -788,7 +692,7 @@ test('the main model section: the model its latest reply records (the setting on
   assert.ok(main(mainMarkup([], 'en', { agentUsage: usage({}) })).includes('<h4>Orchestrator</h4>'));
 });
 
-test('an agy session shows its model and effort in the Orchestrator head; its usage card names the channel only outside native mode and shows no context length, as Codex does', () => {
+test('an agy session shows its model and effort in the Orchestrator head; its usage names the channel only outside native mode and shows no context length, as Codex does', () => {
   const agy = { id: 'placeholder', agent: 'agy', cliActive: true, prompts: [], agentSettings: { model: 'gemini-4-neon', effort: 'high', fast: null },
     agentUsage: { provider: 'Google Antigravity', limits: [], calls: [], model: 'gemini-4-neon', context: { used: 17400, window: 1000000 } } };
   const head = /<li class="activity-call-head" title="([^"]*)">[\s\S]*?<p><b>([^<]*)<\/b><span class="activity-call-settings">([^<]*)<\/span>/.exec(mainMarkup([], 'zh', agy));
@@ -796,31 +700,30 @@ test('an agy session shows its model and effort in the Orchestrator head; its us
   assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / Gemini 4 Neon\n高', 'Gemini 4 Neon', '高']);
   const markup = usageMarkup('zh', agy, { agy: 'subscription' }), section = agentSection(markup, 'Antigravity');
   assert.doesNotMatch(section, /通道|原生模式/);
-  assert.match(agentSection(usageMarkup('zh', { ...agy, sessionId: 'old' }, { agy: 'subscription' }), 'Antigravity'), /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span><\/dd>/);
+  assert.match(agentSection(usageMarkup('zh', { ...agy, sessionId: 'old' }, { agy: 'subscription' }), 'Antigravity'), new RegExp(CHANNEL));
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');
 });
 
-test('no CLI shows round or conversation token rows, and the bars and other rows stay', () => {
+test('no CLI shows round or conversation token rows, and the limits and other rows stay', () => {
   const tokens = { input: 102000, cached: 101000, output: 2300 }, total = { input: 937000, cached: 843000, output: 20000 };
   const window = (minutes, usedPercent) => ({ usedPercent, windowDurationMins: minutes, resetsAtMs: Date.now() + 3600000 });
   const limits = { state: 'ready', observedAtMs: Date.now(), limitsById: { all: { primary: window(300, 40), secondary: window(10080, 12) } } };
   const sections = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
   const modes = { claude: [undefined, 'claude-sdk'], codex: ['codex-app-server'], agy: ['agy-acp'] };
-  const rows = /本轮|本次对话|This round|This conversation|activity-tokens" title=|输入 \d|Input \d|缓存命中|cached/;
   for (const language of ['zh', 'en']) for (const [agent, name] of Object.entries(sections)) for (const nativeMode of modes[agent]) {
     // The session's own tokens for this round and this conversation, as each CLI reports them; one with a round still unknown, as after a resume.
     for (const agentUsage of [{ limits: [], context: { used: 120, window: 200000 }, round: tokens, total }, { limits: [], context: { used: 120, window: 200000 }, round: null, total }]) {
       const terminal = { agent, nativeMode, agentUsage }, options = { agy: 'subscription', limits: { claude: limits, codex: limits, agy: limits } };
       const plan = agentSection(usageMarkup(language, terminal, options), name);
-      assert.doesNotMatch(plan, rows, `${agent} ${nativeMode ?? 'terminal'} has no round or conversation row`);
-      assert.doesNotMatch(plan, /<dt>/, 'native mode has no channel row');
+      assert.doesNotMatch(plan, TOKENS, `${agent} ${nativeMode ?? 'terminal'} has no round or conversation row`);
+      assert.doesNotMatch(plan, /<p>/, 'native mode has no channel row');
       const outside = agentSection(usageMarkup(language, { ...terminal, sessionId: 'old' }, options), name);
-      assert.doesNotMatch(outside, rows, 'nor has a session outside native mode a round or conversation row');
-      assert.match(outside, /<dt>[^<]+<\/dt><dd><span>[^<]+<\/span>/, 'its channel row stays');
-      assert.equal((plan.match(/class="activity-metric(?: is-warn)? activity-limit"/g) || []).length, 2, 'the 5-hour and weekly bars stay');
+      assert.doesNotMatch(outside, TOKENS, 'nor has a session outside native mode a round or conversation row');
+      assert.match(outside, /<p>[^<]+ <span>[^<]+<\/span><\/p>/, 'its channel row stays');
+      for (const html of [plan, outside]) assert.deepEqual(figures(html), [40, 12], 'the 5-hour and weekly limits stay');
       if (agent === 'agy') continue;
       const api = agentSection(usageMarkup(language, terminal, { ...options, [agent]: 'api' }), name);
-      assert.doesNotMatch(api, rows, `${agent} on the API has no round or conversation row`);
+      assert.doesNotMatch(api, TOKENS, `${agent} on the API has no round or conversation row`);
       assert.equal(/API 花费|API spend/.test(api), agent === 'claude', 'Claude on the API keeps its spend');
     }
   }
@@ -885,20 +788,20 @@ test('a dispatched worker that has not reported its model shows the requested on
 
 test('an agent’s sections follow the connection: a session that reports plan windows is on a plan even when the connection is unknown; otherwise unknown and not connected say 额度 未知 and measure nothing', () => {
   const future = Date.now() + 3600000, own = { limits: [{ minutes: 300, percent: 20, resetsAt: future }], limitsAt: Date.now(), limitsFrom: 'Codex' };
-  // Unknown connection, but the session's own windows: the bars show without a source line, and no 额度 未知 row.
+  // Unknown connection, but the session's own windows: they show without a source line, and no 额度 未知 row.
   const plan = agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { codex: 'unknown' }), 'Codex');
-  assert.match(plan, /5 小时额度/); assert.doesNotMatch(plan, /额度来自/); assert.doesNotMatch(plan, /<dt>额度<\/dt>/);
+  assert.deepEqual(figures(plan), [20]); assert.doesNotMatch(plan, /额度/);
   // Without any window, from main or from the session: 额度 未知, and the session's own round tokens add no row.
   for (const kind of ['unknown', 'none']) {
     const none = agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: { limits: [], context: { used: 100, window: 1000 }, round: { input: 10, cached: 0, output: 1 } } }, { codex: kind }), 'Codex');
-    assert.match(none, /<dt>额度<\/dt><dd><span>未知<\/span><\/dd>/); assert.doesNotMatch(none, /5 小时额度|每周额度|API 花费|月预算|activity-estop/);
-    assert.doesNotMatch(none, /本轮|本次对话|activity-metrics/, 'no round row, so nothing to measure'); assert.doesNotMatch(none, /上下文长度/);
+    assert.match(none, /<p>额度 <span>未知<\/span><\/p>/); assert.doesNotMatch(none, /<td>|<b|API 花费|月预算/, 'nothing to measure');
+    assert.doesNotMatch(none, TOKENS, 'no round row'); assert.doesNotMatch(none, /上下文长度/);
   }
   // The other agent never borrows the session's windows.
-  assert.doesNotMatch(agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { claude: 'unknown' }), 'Claude'), /5 小时额度/);
+  assert.doesNotMatch(agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { claude: 'unknown' }), 'Claude'), /<td>|20%/);
   // An API connection shows no subscription windows even when the session has some, and has no limit reset.
   const api = agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: own }, { codex: 'api' }), 'Codex');
-  assert.doesNotMatch(api, /5 小时额度|activity-estop|API 花费/);
+  assert.doesNotMatch(api, /<td>|20%|<button|API 花费/);
 });
 
 test('the session’s own windows win when the screen read them after main did; main’s win otherwise, and neither an API connection nor another agent borrows them', () => {
@@ -914,41 +817,38 @@ test('the session’s own windows win when the screen read them after main did; 
   assert.match(codex({ ...screen(null), limitsAt: null }, main(at)), /70%/, 'a screen with no time never replaces main');
   assert.match(codex({ limits: [], limitsAt: at }, main(at - 60000)), /70%/, 'a screen with no windows replaces nothing');
   const api = codex(screen(at), main(at - 60000), 'api');
-  assert.doesNotMatch(api, /5 小时额度|20%|70%/, 'an API connection shows no subscription windows, whichever is newer');
+  assert.doesNotMatch(api, /<td>|20%|70%/, 'an API connection shows no subscription windows, whichever is newer');
   assert.doesNotMatch(agentSection(usageMarkup('zh', { agent: 'codex', agentUsage: screen(at) }, { claude: 'subscription', limits: { claude: main(at - 60000) } }), 'Claude'), /20%/, 'the other agent never borrows the session’s windows');
 });
 
-test('the activity pane leaves room for routing when agy is absent or has no usage to show', () => {
+test('the usage leaves agy out when it is absent or has no usage to show', () => {
   for (const options of [{ agy: 'none' }, { agy: 'unknown', installations: { agy: { installed: false } }, limits: { agy: { state: 'unavailable' } } }]) {
     const html = usageMarkup('en', {}, options);
-    assert.deepEqual([...html.matchAll(/<section class="api-agent" aria-label="([^"]+)"/g)].map(([, name]) => name), ['Claude', 'Codex']);
+    assert.deepEqual([...html.matchAll(/<span class="usage-name">.*?<span>([^<]+)<\/span>/g)].map(([, name]) => name), ['Claude', 'Codex']);
   }
 });
 
-test('agy lists only the quota group of the models the project runs on it, inline like Claude and Codex, each group named only when several show', () => {
+test('agy lists only the quota group of the models the project runs on it, in rows like Claude and Codex, each group named only when several show', () => {
   const window = (windowDurationMins, usedPercent) => ({ windowDurationMins, usedPercent, resetsAtMs: null });
   const agy = { state: 'ready', limitsById: {
     '3p': { primary: window(300, 51), secondary: window(10080, 77) },
     gemini: { primary: window(300, 0), secondary: window(10080, 26) },
   } };
-  const values = html => [...html.matchAll(/aria-valuenow="(\d+)"/g)].map(([, percent]) => Number(percent));
-  const headings = html => [...html.matchAll(/<h5 class="api-quota-group-title">([^<]+)<\/h5>/g)].map(([, label]) => label);
+  const headings = html => [...html.matchAll(/<th scope="row">[\s\S]*?<\/span> <small>([^<]+)<\/small>/g)].map(([, label]) => label);
   for (const [language, gemini, thirdParty] of [['zh', 'Gemini 模型', '第三方模型'], ['en', 'Gemini models', 'Third-party models']]) {
-    const labels = language === 'zh' ? ['5 小时额度', '每周额度'] : ['5-hour limit', 'Weekly limit'];
-    const section = models => agentSection(usageMarkup(language, {}, { agy: 'subscription', limits: { agy }, models: models && { agy: models } }), 'Antigravity');
+    const section = models => agentSection(usageMarkup(language, {}, { agy: 'subscription', limits: { agy }, models }), 'Antigravity');
     for (const html of [section(['gemini-3.8-flash']), section(['gemini-4-neon', 'agy:gemini-3.8-flash'])]) {
-      assert.deepEqual(values(html), [0, 26], 'a Gemini model in use: the Gemini group only');
-      assert.deepEqual(headings(html), [], 'one group: no group name, the rows sit in the block as Claude and Codex rows do');
-      assert.deepEqual([...html.matchAll(/<span class="activity-metric-label">([^<]+)<\/span>/g)].map(([, label]) => label), labels);
-      assert.doesNotMatch(html, /popover|api-quota-trigger|<button/, 'no quota button and no pop-up');
+      assert.deepEqual(cells(html), ['0%', '26%'], 'a Gemini model in use: the Gemini group only');
+      assert.deepEqual(headings(html), [], 'one group: no group name, its row is as those of Claude and Codex are');
+      assert.doesNotMatch(html, /popover|<button/, 'no quota button and no pop-up');
     }
-    assert.deepEqual(values(section(['agy:claude-opus-5-5'])), [51, 77], 'a third-party model in use: its group only');
+    assert.deepEqual(figures(section(['agy:claude-opus-5-5'])), [51, 77], 'a third-party model in use: its group only');
     const both = section(['gemini-3.8-flash', 'agy:claude-opus-5-5']);
     assert.deepEqual(headings(both), [gemini, thirdParty], 'both kinds in use: both groups, each named');
-    assert.deepEqual(values(both), [0, 26, 51, 77]);
+    assert.deepEqual(figures(both), [0, 26, 51, 77]);
     assert.deepEqual(headings(section()), [gemini, thirdParty], 'no model of agy known: every reported group, each named');
     const onlyGemini = agentSection(usageMarkup(language, {}, { agy: 'subscription', limits: { agy: { state: 'ready', limitsById: { gemini: agy.limitsById.gemini } } },
-      models: { agy: ['agy:claude-opus-5-5'] } }), 'Antigravity');
+      models: ['agy:claude-opus-5-5'] }), 'Antigravity');
     assert.deepEqual(headings(onlyGemini), [gemini], 'the group in use was not reported: what was reported keeps its name, so it is not read as that model');
   }
 });
@@ -976,8 +876,8 @@ test('agy reports unreadable allowance without a zero or a window from any termi
       const html = usageMarkup(language, { agent, agentUsage }, { agy: 'unknown', limits: { agy } });
       const section = agentSection(html, 'Antigravity');
       assert.ok(section.includes(message));
-      assert.doesNotMatch(section, /role="meter"|\d+%|api-quota-group/);
-      if (agent === 'claude') assert.match(agentSection(html, 'Claude'), /aria-valuenow="80"/);
+      assert.doesNotMatch(section, /<td>|\d+%/);
+      if (agent === 'claude') assert.deepEqual(figures(agentSection(html, 'Claude')), [80]);
     }
   }
 });
@@ -993,7 +893,7 @@ test('agy explains the detected quota failure in Chinese and English', () => {
     const limits = { agy: { state: 'unavailable', reason: zh, limitsById: {} } };
     const section = agentSection(usageMarkup(language, {}, { agy: 'unknown', limits }), 'Antigravity');
     assert.ok(section.includes(message), `${language}: ${section}`);
-    assert.doesNotMatch(section, /版本过低|outdated|role="meter"|\d+%/);
+    assert.doesNotMatch(section, /版本过低|outdated|<td>|\d+%/);
   }
 });
 
@@ -1003,7 +903,7 @@ test('agy explains unavailable SSH quota using the reason returned by main', () 
     const limits = { agy: { state: 'unavailable', reason, limitsById: {} } };
     const section = agentSection(usageMarkup(language, {}, { agy: 'unknown', limits }), 'Antigravity');
     assert.ok(section.includes(message));
-    assert.doesNotMatch(section, /role="meter"|\d+%/);
+    assert.doesNotMatch(section, /<td>|\d+%/);
   }
 });
 

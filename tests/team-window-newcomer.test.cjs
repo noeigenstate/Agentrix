@@ -154,13 +154,13 @@ test('a member that ended without a result shows its last words as plain text', 
   assert.equal(said('### / ---'), '没交回结果', 'marks alone are no words');
 });
 
-test('the usage panel names the channel only for an agent that is not in its native mode', t => {
+test('the usage names the channel only for an agent that is not in its native mode', t => {
   stubGlobals(t, { window: { agentrix: {} }, document: { documentElement: { dataset: {}, lang: '' } } });
   const load = rendererLoader({}, relative);
   load('src/shared/i18n.ts').applyLanguage('zh');
-  const { AgentSection } = load('src/features/agents/ApiUsage.tsx');
+  const { SettingsUsage } = load('src/features/agents/SettingsUsage.tsx');
   const usage = { agents: { claude: { next: { path: 'native' }, connection: { kind: 'subscription' }, limits: null } } };
-  const html = sessionId => renderToStaticMarkup(React.createElement(AgentSection, { agent: 'claude', usage, terminal: { id: 't', agent: 'claude', cliActive: true, sessionId, prompts: [] } }));
+  const html = sessionId => renderToStaticMarkup(React.createElement(SettingsUsage, { read: { usage, error: null }, terminal: { id: 't', agent: 'claude', cliActive: true, sessionId, prompts: [] } }));
   assert.doesNotMatch(html(null), /通道|原生模式/);
-  assert.match(html('old'), /<dt>通道<\/dt><dd><span>需用原生模式恢复<\/span>/);
+  assert.match(html('old'), /<p>通道 <span>需用原生模式恢复<\/span>/);
 });

@@ -11,7 +11,6 @@ test-results/
 integration/ssh-askpass.exe
 integration/file-clipboard.exe
 integration/process-job.exe
-native/mac-titlebar/build/
 __pycache__/
 
 # Promotional video project (HyperFrames sources, captures, renders); kept out of the app repo.

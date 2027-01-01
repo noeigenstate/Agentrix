@@ -150,7 +150,7 @@ test('the drag hint stands inside the 40px title bar, clear of every card, and a
 test('in a narrow window the drag hint stands before the window buttons, not over the tabs, and a lifted card shows no focus ring', () => {
   const narrow = workspace.rule('.reorder-hint', '@media (max-width: 1000px)'), buttons = 3 * px(styles.rule('.window-actions .icon-button').width);
   assert.deepEqual([narrow.left, narrow.transform, px(narrow.right)], ['auto', 'none', buttons + 8]);
-  // English is the longer: the tabs end at 323px and the hint is 303px wide, measured in the window.
+  // English is the longer: 全部项目 ends before 323px (the way back to a project leaves for the drag, App.tsx), and the hint is 303px wide, measured in the window.
   assert.ok(820 - px(narrow.right) - 303 > 323 + 8 && 1001 / 2 - 303 / 2 > 323 + 8);
   assertRule(workspace, '.agentrix.is-reordering .drag-source .panel-name', { outline: 'none' });
   assertRule(workspace, '.panel-name', { 'border-radius': 'var(--radius-control)' });
@@ -178,11 +178,11 @@ test('a lifted role card casts a window’s shadow, as a lifted project card doe
   assertRule(seats, '.seats-dialog', { border: '1px solid var(--border)' });
 });
 
-test('beside the explorer the pane’s first line, its menu button and the project’s name stand on one line', () => {
+test('beside the explorer the pane’s first line, its menu button and the explorer’s first line stand on one line', () => {
   const wide = '@media (min-width: 1001px)', focus = '.focus-mode .project-panel.has-activity';
   const header = workspace.rule(`${focus} .panel-header`, wide), pane = workspace.rule(`${focus} .activity-pane`, wide);
-  const name = readCss('src/features/files/files.css').rule('.explorer-title'), pad = px(workspace.rule('.focus-mode .project-panel')['--panel-pad']);
-  assert.equal(name.margin.split(' ')[0], 'var(--space-3)');
+  const top = readCss('src/features/files/column-head.css').rule('.column-top'), pad = px(workspace.rule('.focus-mode .project-panel')['--panel-pad']);
+  assert.deepEqual([top.margin.split(' ')[0], top.height], ['var(--space-3)', 'var(--h-control)']);
   const line = 12 + 32 / 2;
   assert.equal(pad + px(pane['padding-top']) + 20 / 2, line);
   const [up, , down] = header.margin.split(' ').map(px);

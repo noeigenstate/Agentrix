@@ -27,7 +27,7 @@ function closePanes() {
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {}, terminalError = null, startGate = null, stateGate = null, addGate = null, showGate = null, sshWithheld = null, fit = 0,
+  hooks = {}, terminalError = null, startGate = null, stateGate = null, addGate = null, showGate = null, sshWithheld = null, fit = 0, settleClicks = () => () => {},
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) closePanes();
@@ -71,7 +71,7 @@ function leadStart(calls, {
     './RoomHistory': { RoomHistory: props => React.createElement('div', { className: 'room-stub', 'data-terminal': props.terminalId }) },
     './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
       UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
-    './UserAvatar': { UserAvatar: () => null }, './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
+    './NativeRequestCard': { settleClicks }, './UserAvatar': { UserAvatar: () => null }, './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: () => null },
     // `fit`: which hint the box has room for (the measuring is tests/forced-layout.test.cjs).
     './useFittingHint': { ...fitting, useFittingHint: (_box, hints) => hints[fit] ?? '' },
   }, hooks, () => { changes++; wake?.(); });
@@ -331,6 +331,43 @@ test('a look that finds it still signed out, or that fails, says so again; model
   try { await server.run(); assert.match(server.text(), /还没有可以做总指挥的编码助手/); } finally { server.done(); }
 });
 
+test('while it is not settled which program leads, the start waits with its usual sign, and goes on as soon as main knows', async () => {
+  const waiting = { ...routingOf('gpt-6.2-sol'), leadPending: true, looking: ['claude'] }, unfound = { ...routingOf('gpt-6.2-sol'), looking: ['codex'] };
+  for (const routing of [waiting, unfound]) for (const ask of ['click', 'message']) {
+    const calls = [], view = leadStart(calls, { routing, armed: ask === 'click', agents: installed({ codex: { installed: routing === waiting } }) });
+    let change;
+    Object.assign(window.agentrix, { onRouting: listener => { change = listener; return () => {}; } });
+    try {
+      view.render(); await settle();
+      if (ask === 'message') { view.type('hello'); view.press(); await settle(); }
+      assert.match(view.text(), /role="status">.*正在读取总指挥的设置…/);
+      assert.deepEqual([calls, /role="alert"/.test(view.text())], [[], false]);
+      window.agentrix.routingSeats = async () => routingOf('opus');
+      view.render({ agents: installed() }); change();
+      await view.started();
+      assert.deepEqual(calls, [['resume', 't1', { agent: 'claude' }], ['refresh', 't1']]);
+    } finally { view.done(); }
+  }
+});
+
+test('a pane with a saved conversation starts that one’s program, whatever the seat names, and says so when it is missing', async () => {
+  const routing = { ...routingOf('opus'), savedLeads: { t1: 'codex' } };
+  const calls = [], view = leadStart(calls, { routing });
+  try {
+    await view.started();
+    assert.deepEqual(calls, [['resume', 't1', { agent: 'codex' }], ['refresh', 't1']]);
+    assert.match(view.text(), /正在启动 Codex…/);
+  } finally { view.done(); }
+  const none = [], missing = leadStart(none, { routing, agents: installed({ codex: { installed: false } }) });
+  try {
+    await missing.run();
+    assert.deepEqual(none, []);
+    assert.match(missing.text(), /总指挥用的 Codex 还没有安装，请在智能体设置里安装。/);
+  } finally { missing.done(); }
+  const other = [], beside = leadStart(other, { routing: { ...routing, savedLeads: { t2: 'codex' } } });
+  try { await beside.started(); assert.deepEqual(other[0], ['resume', 't1', { agent: 'claude' }], 'another pane’s says nothing here'); } finally { beside.done(); }
+});
+
 test('a start main refuses for the sign-in names the command too', async () => {
   for (const startError of ['agy_auth_required', '请先登录 Google Antigravity CLI（agy）。']) {
     const view = leadStart([], { startError, routing: routingOf('gemini-3-pro') });
@@ -519,6 +556,21 @@ test('typing the first message does not redraw the room’s earlier conversation
       assert.ok(keys.length === Object.keys(last.props).length && !changed.length, `typing "${words}" leaves its props the same: ${changed}`);
     }
     assert.equal(view.box().props.value, 'hello', 'every key reached the box');
+  } finally { view.done(); }
+});
+
+test('the page before a lead starts holds the buttons of its history to the rule for a press (settleClicks) until it goes', () => {
+  const layout = [], watched = [], box = { scrollTo() {} };
+  const view = leadStart([], { hooks: { useLayoutEffect: run => { layout.push(run); } }, settleClicks: node => { watched.push(node); return () => watched.pop(); } });
+  try {
+    const scroll = elements(view.render()).find(node => node.props.className === 'reading-scroll');
+    assert.ok(elements(scroll.props.children).some(node => node.props.scroller === scroll.props.ref), 'the history is drawn in it');
+    scroll.props.ref.current = box;
+    layout.length = 0; view.render();
+    const leave = layout.map(run => run());
+    assert.deepEqual(watched, [box]);
+    leave.forEach(stop => stop?.());
+    assert.deepEqual(watched, []);
   } finally { view.done(); }
 });
 

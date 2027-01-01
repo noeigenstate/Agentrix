@@ -28,13 +28,9 @@ const pane = readCss('src/features/agents/activity-pane.css'), seats = readCss('
 const settings = readCss('src/features/settings/settings.css'), memory = readCss('src/features/team-memory/team-memory.css');
 const px = value => parseFloat(value), sides = padding => { const [top, right = top, , left = right] = padding.split(' ').map(px); return [left, right]; };
 
-test('the usage rows of the right pane start their values on one line, in either language, wide or narrow', () => {
-  for (const [context, zh, en] of [[[], 88, 112], [['@container activity (max-width: 280px)'], 68, 80]]) {
-    for (const [lang, width] of [['', zh], [':lang(en)', en]]) {
-      const label = [pane.rule(`.activity-metric${lang}`, ...context)['grid-template-columns'], pane.rule(`.api-row${lang}`, ...context)['grid-template-columns']];
-      assert.deepEqual(label.map(px), [width, width], `${context} ${lang}`);
-    }
-  }
+test('the short usage rows in the column’s settings start their values on one line, in either language, wide or narrow', () => {
+  const columns = readCss('src/features/agents/team-column.css').declarations.filter(({ selector, property }) => selector.startsWith('.usage-more > div') && property === 'grid-template-columns');
+  assert.deepEqual(columns.map(({ value, context }) => [value, context]), [['104px minmax(0, 1fr)', []]]);
 });
 
 test('every dialog’s title is one size, and the settings’ title, the sidebar’s and the cross share one centre', () => {

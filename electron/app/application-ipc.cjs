@@ -46,7 +46,6 @@ function registerApplicationIpc(host) {
   if (host.leadPositions) for (const action of ['split', 'join']) handle(`positions:${action}`, projectId => host.leadPositions[action](projectId));
   if (host.stopManager) handle('project:stop-manager', projectId => host.stopManager(projectId));
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
-  registerTitlebarState(host, listen);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
   registerAgentsIpc({ handle, agents, openExternal: openOutside, getSession: id => sessions.get(id), findProject,
     gradeDelivery: (grade, project, session) => {
@@ -136,10 +135,6 @@ function registerCallFile(host, handle) {
     if (store.findTerminal(terminalId)?.project.kind !== 'local') return { ok: false, code: 'unavailable' };
     return AgentCalls.forTerminal(sessions, terminalId)?.callFile(callId, kind) ?? { ok: false, code: 'unavailable' };
   });
-}
-
-function registerTitlebarState(host, listen) {
-  if ((host.process || process).platform === 'darwin') listen('titlebar:state', state => host.macTitlebar?.update(state));
 }
 
 function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions, releaseProjectMemory, letters, teamFolders }, id) {
@@ -422,6 +417,6 @@ function registerAppTerminal(host, { handle, listen }) {
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
 }
 
-module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
+module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerImageSave,
   registerAppTerminal, registerAppWorkspace, removeProject, runningWork, restartBlocker, laterRestartBlocker, createTurnHold, createTypedDrafts, createHeldMessages, countRequests, watchKeeps,
   createCarryOn, createLeadPositions };

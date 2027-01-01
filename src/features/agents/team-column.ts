@@ -1,27 +1,13 @@
-// The right column of a project with two positions, where its team is set: which project has one now (App tells), how to ask for it, and what happens to
-// changes not saved in it as the app quits. No React here.
+// The right column of a project, its team at work and its settings: which project has one now (App tells), and what happens to changes not saved in them as the
+// app quits. No React here.
 import { openSeats } from '../../shared/routing-command.ts';
 import { followUnsaved, unsavedProjects, windowOpen } from './seats-draft.ts';
-
-export const TEAM_COLUMN = 'agentrix:team-column';
-// The project whose column was asked for and has not yet taken the focus.
-let wanted: string | null = null;
-/** Unfolds the right column, or opens it over the conversation in a narrow window. */
-export function openTeamColumn(projectId: string) {
-  wanted = projectId;
-  window.dispatchEvent(new CustomEvent<{ projectId: string }>(TEAM_COLUMN, { detail: { projectId } }));
-}
-export function takeFocus(projectId: string) {
-  const mine = wanted === projectId;
-  if (mine) wanted = null;
-  return mine;
-}
 
 // over: it lies over the conversation, and close takes it away.
 export type ColumnPlace = { projectId: string; over: boolean; close: () => void; onError: (message: string) => void };
 let place: ColumnPlace | null = null;
 const listeners = new Set<() => void>();
-/** The expanded project that sets its team in the right column, folded or not; null for one with a single lead and in the overview. */
+/** The expanded project's right column, folded or not; null in the overview. */
 export const teamColumn = () => place;
 export const followColumn = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export function placeColumn(next: ColumnPlace | null) {

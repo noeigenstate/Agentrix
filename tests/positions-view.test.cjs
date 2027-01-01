@@ -41,7 +41,7 @@ test('the Researcher is shown as its pane comes, a third terminal hides neither,
   assert.equal(positionShown(again), 'researcher', 'split again');
 });
 
-function grid(t, props) {
+function grid(t, props, sessions = new Map(), reads = []) {
   stubGlobals(t, { ResizeObserver: class { observe() {} disconnect() {} } });
   const expanded = [], buttons = [], runtime = require('react/jsx-runtime'), noted = make => (type, props, key) => { if (type === 'button') buttons.push(props); return make(type, props, key); },
     view = name => ({ [name]: props => React.createElement('i', { 'data-view': name, 'data-id': props.terminalId, 'data-paused': `${props.paused}`,
@@ -49,8 +49,8 @@ function grid(t, props) {
   const { ProjectTerminals } = rendererLoader({ 'react/jsx-runtime': { ...runtime, jsx: noted(runtime.jsx), jsxs: noted(runtime.jsxs) }, '@phosphor-icons/react': icons,
     './i18n': words, './position-shown.ts': require('../src/features/terminal/position-shown.ts'), './LeadStart': view('LeadStart'), './TerminalPane': { TerminalPane: none },
     './NativeSessionView': view('NativeSessionView'), './NativePathNote': { NativePathNote: none }, './NativeToast': {}, './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
-    './draft-handoff.ts': { useHandoff: () => ({}), handsDrafts: () => none }, './native-store.ts': { useNativeValue: select => select(new Map()), nativeShown: none,
-      ensureNativeSession() {} } }, REAL)('src/features/terminal/ProjectTerminals.tsx');
+    './draft-handoff.ts': { useHandoff: () => ({}), handsDrafts: () => none }, './native-store.ts': { useNativeValue: select => { reads.push(select); return select(sessions); },
+      nativeShown: none, ensureNativeSession() {} } }, REAL)('src/features/terminal/ProjectTerminals.tsx');
   const html = renderToStaticMarkup(React.createElement(ProjectTerminals, { project: project(), focused: false, fontSize: 14, activeId: null, setActiveId() {},
     onExpand: () => expanded.push(1), onAction: none, onError() {}, onOpenLink() {}, ...props }));
   return { html, expanded, buttons };
@@ -70,6 +70,26 @@ test('both conversations stand in the card: a small one shows the Researcher’s
   const plain = grid(t, { focused: true, project: project({ id: 'one', positions: null }) }).html;
   assert.doesNotMatch(plain, /work-|has-positions/); assert.match(plain, /has-splits/); assert.match(plain, /aria-label="P m"/);
   assert.match(grid(t, { focused: true, project: project({ id: 'third', terminals: [pane('shell'), pane('m'), pane('r')] }) }).html, /has-splits[\s\S]*slot="m"[\s\S]*slot="r"[\s\S]*slot="shell"/);
+});
+
+test('the manager’s line, its heading and the way back say what is waited for as the badge does, read anew only as that word changes', t => {
+  const { pick } = require('../src/features/terminal/position-shown.ts'), { pressingPosition } = require('../src/features/workspace/position-badge.ts');
+  const { askingPanes, WAIT_WORDS } = require('../src/shared/wait-words.ts'), held = { cliActive: true, needsInput: '' };
+  const entry = (...kinds) => ({ model: { requests: kinds.map(kind => ({ kind })) } }), message = { cliActive: true, awaitingDecision: { id: 'native:s:m1', at: 1, excerpt: '' } };
+  const draw = (focused, manager, researcher, sessions, { reads, ...more } = {}) => {
+    const item = project({ id: 'words', terminals: [pane('m', manager), pane('r', researcher)], ...more });
+    pick('words', 'r'); pick('words', 'm');
+    const { html } = grid(t, { focused, project: item }, sessions, reads), badge = pressingPosition(item, askingPanes(item.terminals, sessions)).badge.asks;
+    return [...['<b>工程经理<\/b><span>([^<]*)', 'soft-tag is-decide">([^<]*)', '<small>([^<]*) · 只能看'].flatMap(part => html.match(new RegExp(part))?.[1] ?? []), WAIT_WORDS[badge]];
+  };
+  const asks = new Map([['m', entry('question')]]), allows = new Map([['m', entry('command')]]), work = { tasks: [{ no: 1, title: 'a', state: 'question', parts: [], asks: 'native:s:m1#0' }] };
+  assert.deepEqual([draw(false, held, {}, asks), draw(false, held, {}, allows)], [['待回答', '待回答'], ['待批准', '待批准']]);
+  assert.deepEqual([draw(false, message, {}, new Map()), draw(false, message, {}, new Map(), { work })], [['待回答', '待回答'], ['待决定', '待决定']]);
+  assert.deepEqual(draw(true, held, held, new Map([['r', entry('question')], ['m', entry('command')]])), ['待回答', '待批准', '待回答'], 'each position its own word');
+  const reads = []; draw(false, held, {}, allows, { reads });
+  const values = (...kinds) => reads.map(read => read(new Map([['m', entry(...kinds)], ['other', entry('question')]])));
+  assert.deepEqual(values('command'), values('question', 'plan'), 'news that leaves the word');
+  assert.deepEqual(values('question').filter((value, at) => value !== values('command')[at]), ['待回答'], 'one value, the word, tells of a change');
 });
 
 test('what was not sent goes to the Researcher as the lead is split, also what comes back later, and to the one conversation as the two are joined', t => {

@@ -55,7 +55,7 @@ test('the Researcher’s conversation keeps the group, and an earlier segment ho
 test('the group says the question, and of each its name, model and state in words; every answer is folded', () => {
   const [item] = live.liveItems([run('a', 'reviewer', 'done', 1), answer('a', 'reviewer', 6, '放在边缘。'), run('b', 'qa', 'waiting', 2)]), html = draw(item), said = text(html);
   assert.match(said, /3 个研究员讨论：缓存放在哪一层？/);
-  assert.match(said, /审核 Sonnet 5\.6 已完成/); assert.match(said, /测试 Sonnet 5\.6 等你确认/);
+  assert.match(said, /审核 Sonnet 5\.6 已完成/); assert.match(said, /测试 Sonnet 5\.6 待批准/);
   assert.match(said, /另有 1 个还没有开始/);
   assert.match(html, /aria-expanded="false"/); assert.doesNotMatch(said, /放在边缘/);
 });

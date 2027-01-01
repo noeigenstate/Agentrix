@@ -14,7 +14,7 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { fastWord } from '../../shared/fast-mode.ts';
 import { knownTime } from '../../shared/time.ts';
 import { positionPanes, type Position } from '../../shared/position-panes.ts';
-import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
+import { MARK_WORDS, memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -161,7 +161,7 @@ function headStatus(member: Member | null, live: readonly CallRow[], waiting: bo
   const held = mark === 'working' && live.every(heldFor), dot = held ? 'is-starting' : mark === 'offline' ? null : HEAD_DOT[mark];
   // A copy someone stopped never speaks for the head while another still runs (member-window stoppedEnd).
   const first = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
-  const words = (now: number) => mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t)
+  const words = (now: number) => mark === 'awaiting' ? t(MARK_WORDS.awaiting) : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, now, t)
     : mark === 'offline' && presence ? offlineWords(presence, t, lead?.position)
     : live.length > 1 && !held ? t('{count} 个进行中', { count: live.length }) : first ? stateText(first, rowState(first), t) : t('待命');
   return { mark, dot, words };

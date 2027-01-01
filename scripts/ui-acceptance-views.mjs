@@ -152,21 +152,20 @@ async function reportType(item) {
 }
 
 // The workbench's frame (layout B): the composer ends where your message and the report card end, the conversation is the raised panel's colour (not the
-// canvas), and the sidebar's first line is the project's name alone, in the strong weight and the main ink.
+// canvas), and the title bar's path names the project alone, in the main ink.
 async function workbenchFrame(page) {
   const frame = await page.evaluate(() => {
     const box = selector => document.querySelector(selector)?.getBoundingClientRect(), style = selector => getComputedStyle(document.querySelector(selector));
-    const token = name => getComputedStyle(document.querySelector('.focus-sidebar')).getPropertyValue(name).trim();
     const paint = value => { const canvas = document.createElement('canvas').getContext('2d'); canvas.fillStyle = value; return canvas.fillStyle; };
-    const name = style('.explorer-title .column-name');
+    const name = document.querySelector('.project-path-name'), ink = getComputedStyle(name);
     return { composer: box('.reading-composer')?.right, card: box('.reading-step.is-report > .reading-step-body')?.right, bubble: box('.reading-user')?.right,
       view: paint(style('.reading-view').backgroundColor), panel: paint(style('.main-workspace').backgroundColor), canvas: paint(style('.app-shell').backgroundColor),
-      title: document.querySelector('.explorer-title h2').innerText, name: [paint(name.color), +name.fontWeight], ink: paint(token('--text-1')) };
+      title: name.innerText.trim(), name: paint(ink.color), ink: paint(ink.getPropertyValue('--text-1').trim()) };
   });
   const { composer, card, bubble } = frame;
   return [check('输入框右边缘与汇报卡片、你的消息对齐', Math.abs(composer - card) < 1 && Math.abs(composer - bubble) < 1, [composer, card, bubble].map(Math.round).join(' / ')),
     check('对话区是浮起面板的颜色', frame.view === frame.panel && frame.view !== frame.canvas, `${frame.view} / ${frame.panel} / ${frame.canvas}`),
-    check('侧边栏第一行只有项目名，深色半粗', !/^(项目：|Project:)/.test(frame.title) && frame.name[0] === frame.ink && frame.name[1] === 600, JSON.stringify([frame.title, frame.name]))];
+    check('标题栏路径只写项目名，主文字色', frame.title === '窗口验收' && frame.name === frame.ink, JSON.stringify([frame.title, frame.name]))];
 }
 
 // A role's report as the lead's reply is drawn: its opening, the tags of its checks, the rest of its words unfolded, the decision it leaves, and its picture as a thumbnail. None of
@@ -224,7 +223,7 @@ async function results({ page, shot }) {
 }
 
 async function routing({ page, shot }) {
-  await page.locator('.team-config').click();
+  await page.locator('.team-config:visible').click();
   const dialog = page.locator('.seats-dialog');
   await dialog.locator('[data-pick="developer"]').click();
   const tier = page.locator('[data-fast-tiers="developer"]');
@@ -469,7 +468,7 @@ async function nativeNoticeView({ app, page, shot }) {
 // grid as it is: only the header, the waiting action and the expand button open a project.
 async function otherWindows({ page, shot }) {
   const fits = async (name, locator) => { const out = await sideways(locator); return check(name + '没有内容横向超出', !out.length, [...new Set(out)].join('、')); };
-  await page.locator('.home-nav button[aria-label="返回总览"]').click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const card = page.locator('.project-panel').first(), talk = card.locator('.reading-scroll');
   const talking = await talk.count() > 0;
@@ -482,14 +481,14 @@ async function otherWindows({ page, shot }) {
   await shot('settings', settings, [label('设置标题', '.settings-brand h2'), label('分类', '.settings-nav')], [await fits('设置', settings)]);
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden' });
-  await page.locator('.home-nav button', { hasText: '工作台' }).click();
+  await page.locator('[data-nav="back"]').click();
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   await page.locator('.explorer-tabs:visible button[aria-label="资源管理器"]').click();
   await page.locator('.tree-row:visible', { hasText: report.page }).click();
   const preview = page.locator('.file-preview');
   await shot('file-preview', preview, [label('文件路径', '.file-preview-toolbar > span')], [await fits('文件预览', preview)]);
   await page.locator('.explorer-tabs:visible button[aria-label="Agent"]').click();
-  await page.locator('.team-config').click();
+  await page.locator('.team-config:visible').click();
   const team = page.locator('.seats-dialog');
   await shot('team', team, [], [await fits('团队与模型', team)]);
 }
@@ -542,7 +541,7 @@ async function columnAt(page, shot, state) {
 async function readingWidth({ app, page, shot }) {
   await page.locator('[data-room-entry="run:report"]').waitFor();
   const before = await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; return { bounds: win.getBounds(), maximized: win.isMaximized() }; });
-  const small = await page.evaluate(() => innerWidth === 1024), toggle = page.locator('.activity-toggle');
+  const small = await page.evaluate(() => innerWidth === 1024), toggle = page.locator('.titlebar .activity-toggle');
   const shown = () => page.locator('.app-shell.focus-mode .project-panel.has-activity').count().then(Boolean);
   const setPane = async open => {
     if (await shown() !== open) await toggle.click();
@@ -555,7 +554,7 @@ async function readingWidth({ app, page, shot }) {
         await setPane(open);
         const { row, pane } = await columnAt(page, shot, 'w' + width + (open ? '-pane' : ''));
         row.checks.push(check('窗口宽 ' + width, Math.abs(row.viewport[0] - width) <= 1, row.viewport.join('×')), check(open ? '活动栏显示' : '活动栏隐藏', pane === open));
-        if (open) row.checks.push(check('额度卡片显示', await page.locator('.activity-pane .activity-card').first().isVisible()));
+        if (open) row.checks.push(check('团队栏显示', await page.locator('.team-settings-button:visible').count() === 1));
       }
     }
   } finally {

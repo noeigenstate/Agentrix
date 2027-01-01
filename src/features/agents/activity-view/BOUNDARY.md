@@ -1,24 +1,30 @@
 # Boundary: Activity view
 
-Shows the expanded project's usage and quota in the Activity pane. The routing dialog supplies the routing section and host.
-In a project with two positions the routing dialog's team column stands where the routing section does (`TeamColumn`), and below 1200px the pane lies over the conversation.
-Each agent shows its channel and quota windows as soon as a project opens. An allowance split by model (`usage.quotaGroup`) shows the groups of the models the project runs.
+The right column of the expanded project, with one lead as with two positions: who of the team works on what and for how long, who waits for the owner or is stuck,
+who stands by, and always at its foot how full each account is. Below 1200px it lies over the conversation.
+Its settings open behind a button, left of the column over the conversation; the routing dialog's module supplies them, and this one the usage in them.
+There each account on a plan is a row of a table, 5 hours and the week its columns; what they do not hold, its run mode, API spend and notices are short rows under it. An allowance split by model (`usage.quotaGroup`) shows the groups of the models the project runs.
 ## Owns
 - `src/features/agents/ActivityPane.tsx`
-- `src/features/agents/ApiUsage.tsx`
-- `src/features/agents/Metric.tsx`
+- `src/features/agents/ApiUsage.tsx` (the project's usage as main reads it, and what of it each agent shows)
+- `src/features/agents/SettingsUsage.tsx` (the usage in the column's settings; `src/features/agents/team-column.css` lays it out)
+- `src/features/agents/Metric.tsx` (how a count and a reset time are written)
+- `src/features/agents/TeamColumn.tsx` (the head, the list, the foot and the button of the settings; `src/features/agents/team-work.css` lays it out)
+- `src/features/agents/TeamWork.tsx` (the list)
+- `src/features/agents/team-work.ts` (who stands in which part of it, and with which words)
+- `src/features/agents/UsageFoot.tsx`
 
 ## Interface
-- `ActivityPane` (`src/features/agents/ActivityPane.tsx`) — usage and routing for ProjectPanel's terminal and project. Re-exports `SeatsHost` for App.
+- `ActivityPane` (`src/features/agents/ActivityPane.tsx`) — the right column for ProjectPanel's terminal and project. Re-exports `SeatsHost` for App.
+- `SettingsUsage` (`src/features/agents/SettingsUsage.tsx`) — the usage in the column's settings, drawn from the column's own reading.
 - `exactCount` (`src/features/agents/Metric.tsx`) — formats exact counts for the activity view and the Agent tab.
 
 ## May import
 
 - `electron/features/cli-adapters/*.mjs`
 - `src/features/agents/AgentBrandIcon.ts`
-- `src/features/agents/lead-state.ts` (whether the lead works or waits, from main's state)
-- `src/features/agents/RoutingKeyCard.tsx`
-- `src/features/agents/TeamColumn.tsx` (loaded with the first project that has two positions) and `src/features/agents/team-column.ts` (whether the shown project has a team column, and whether it lies over the conversation)
+- `src/features/agents/TeamSettings.tsx` (loaded as the settings first open), `src/features/agents/team-column.ts` (whether the column lies over the conversation, and where its errors go) and `src/features/agents/seats-draft.ts` (how many changes are not saved)
+- `src/features/agents/team-directory.ts`, `src/features/agents/StuckDialog.tsx`, `src/features/agents/member-window.ts`, `src/features/agents/subagent-splits.ts` and `src/features/terminal/active-terminal.ts` (what each member does now, its window, the shared clock, and a lead's conversation)
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/routing-seats.ts` (the seat each enabled role runs, for the models in use)
 - `src/features/agents/routing-store.ts` (shared routing read and listener for the card)
@@ -29,16 +35,16 @@ Each agent shows its channel and quota windows as soon as a project opens. An al
 
 ## Invariants
 - The pane never acts on its own and types nothing into a CLI — test: `tests/boundary-activity-pane.test.cjs` › "the pane never acts on its own: no completion or editor controls"
-- The API usage card only reads usage — test: `tests/boundary-activity-pane.test.cjs` › "the API usage card only reads the main process"
-- A quota update refreshes only that project's card — test: `tests/native-session-ui.test.cjs` › "a quota change reported for one project makes only that project’s usage card read again"
-- No agent, in any run mode, shows this round's or this conversation's token counts — test: `tests/activity-route.test.cjs` › "no CLI shows round or conversation token rows, and the bars and other rows stay"
-- The routing section only shows the team; its settings open from Team and models at the bottom left — test: `tests/activity-route.test.cjs` › "the routing card is a read-only section with no arrow and nothing to click"
-- Every member in the routing section can be reached: the list scrolls where it does not fit, or the whole pane where fewer than four rows would show, never both — test: `tests/fps-panels.test.cjs` › "with no room for four rows under the usage the whole pane scrolls, never the list inside it as well"
+- The usage is only read — test: `tests/boundary-activity-pane.test.cjs` › "the usage only reads the main process"
+- A quota update refreshes only that project's usage — test: `tests/native-session-ui.test.cjs` › "a quota change reported for one project makes only that project’s usage card read again"
+- No agent, in any run mode, shows this round's or this conversation's token counts — test: `tests/activity-route.test.cjs` › "no CLI shows round or conversation token rows, and the limits and other rows stay"
+- Whoever works stands with what it works on and a clock, whoever needs the owner apart with the shared word, the rest in one line; a click leads to a lead's conversation, a member's window or the stuck dialog — test: `tests/team-work.test.cjs` › "who waits for the owner, is stuck or waits for room stands apart with the shared word and no clock; an offline member stands by and says why"; test: `tests/team-column.test.cjs` › "a click leads to a lead’s conversation, a member’s window, or for a stuck one the dialog that ends its task or waits"
+- What main says again draws nothing again — test: `tests/team-work.test.cjs` › "what main says again is the same list, so nothing of it is drawn again"
 - A working member's hammer is turned by the compositor in steps of 40 ms, on an HTML box round its icon, ten strikes to a cycle; no timer moves it, and the page wakes for it only as a cycle ends — test: `tests/member-working-rest.test.cjs` › "no timer moves the working hammer: the compositor does, in steps of 40 ms"
 - The panel's words stand 24px from both edges, with a scroll bar or without — test: `tests/activity-pane-gutter.test.cjs` › "both sides of the panel have the same gap, and a scroll bar stands inside it"
 
 ## Not ours
 - Reading agent records and account data — Activity pane.
 - Showing the lead model and its prompts — Agent tab.
-- Handling routing edits and showing accepted seat settings — Model-routing dialog.
+- The team in the column's settings, its edits and what is not saved — Model-routing dialog.
 - Deciding when to show the pane or expand the project — Workspace.

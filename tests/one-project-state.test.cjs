@@ -23,7 +23,7 @@ test('one lead: a question that waits for the owner is said in the place of a fi
   assert.match(lead({}), /本轮已完成/);
   for (const codexActivity of ['complete', 'interrupted']) {
     const asked = lead({ codexActivity, awaitingDecision: question });
-    assert.match(asked, /需要你决定[\s\S]*现在合并吗？/);
+    assert.match(asked, /待回答[\s\S]*现在合并吗？/);
     assert.doesNotMatch(asked, /本轮已完成|已中断|CheckCircle/);
   }
   const working = lead({ codexActivity: 'working', awaitingDecision: question });
@@ -53,7 +53,7 @@ test('the overview says one state: the time a round finished stands only beside 
   const read = card(t), said = (...args) => read(project(...args)).said;
   assert.deepEqual(said(), ['本轮已完成', true]);
   assert.deepEqual(said({ unread: 1 }), ['等待你查看', true]);
-  assert.deepEqual(said({ awaitingDecision: question }), ['需要你决定', false]);
+  assert.deepEqual(said({ awaitingDecision: question }), ['待回答', false]);
   assert.deepEqual(said({ codexActivity: 'interrupted' }), ['已中断', false]);
   assert.deepEqual(said({ error: 'x', codexActivity: 'unknown' }), ['需要检查', false]);
   const two = { positions: { researcher: 'r', manager: 'm' } }, stopped = { codexActivity: 'interrupted', mainTurn: { state: 'interrupted' } };

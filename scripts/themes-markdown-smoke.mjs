@@ -114,7 +114,7 @@ try {
   assert.equal((await terminalState()).sessionId, sessionId);
   assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalTerminal));
   assert.deepEqual(await colors(), ansiColors);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
@@ -125,7 +125,7 @@ try {
   assert.ok(await draftVisible());
   await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'docs', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
@@ -172,11 +172,11 @@ try {
   await markdown.getByRole('link', { name: '打开说明', exact: true }).click();
   await waitFor(async () => (await editor.inputValue()) === '普通文本打开即可编辑', 'relative file link opens editable text');
   assert.equal(await page.getByRole('button', { name: '编辑', exact: true }).count(), 0);
-  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.locator('[data-nav="all"]').click();
   const remoteId = (await page.evaluate(() => window.agentrix.addSSHProject({ host: 'fixture', path: '/srv/fixture', name: '远程 Markdown' }))).value;
   await waitFor(async () => (await state()).projects.find(item => item.id === remoteId).shellReady, 'remote shell');
   await page.getByRole('button', { name: '进入 远程 Markdown', exact: true }).click();
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
+  await page.locator('.explorer-tabs:visible').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'docs', exact: true }).click(); await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
   await page.getByRole('button', { name: '预览', exact: true }).click();
   await waitFor(async () => markdown.getByAltText('项目图标').evaluate(image => image.complete && image.naturalWidth === 256), 'SSH Markdown image');

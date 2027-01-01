@@ -48,7 +48,7 @@ import { NativeCutOff } from './NativeCutOff';
 import { goesOn } from '../reading/result-round.ts';
 import { dismissNative, failureResent, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry, type TakenModel } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
-import { NativeRequestCard } from './NativeRequestCard';
+import { NativeRequestCard, settleClicks } from './NativeRequestCard';
 import { TaskLine } from './TaskLine';
 import { NativePanel } from './NativePanel';
 import { NewConversationAsk } from './NewConversationAsk';
@@ -61,6 +61,7 @@ import { useNativeCommands } from './useNativeCommands.ts';
 import { aboutUnsent, picturesLost, readsLost, unsentList, waitsFor, whomLost, whyUnsent, type UnsentRow, type UnsentWords } from './unsent-list.ts';
 import { asksChoice, asksMode, ModeQuestion, SwitchLine, SwitchQuestion } from './SwitchNotice';
 import type { Position } from '../../shared/position-panes.ts';
+import { DecisionWord, requestWait, WAIT_WORDS } from '../../shared/wait-words.ts';
 import { joinButton, relayBar, relayed, researcherHints, stopAsked, watchStops } from '../../shared/position-bar.ts';
 import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReason, knownCause, moveTarget, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalReason, refusalWords,
   returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
@@ -264,6 +265,11 @@ type ConversationView = {
   whyCard: (messageId: string) => string; resendPrompt: (prompt: PendingPrompt) => void; discardPrompt: (prompt: PendingPrompt) => void; sendNow: () => void; showEarlier: () => void;
 };
 
+// The word of what waits for the owner: a request, then a message that asks; a switch to choose and a member wait to be allowed.
+function waitWord({ model: { requests }, waiting, decision }: ConversationView) {
+  return !requests.length && !waiting && decision ? <DecisionWord decision={decision} t={t} /> : t(WAIT_WORDS[requestWait(requests) ?? 'permission']);
+}
+
 // The conversation, with what the agent is doing, the result of the latest round and the requests waiting at its end.
 function conversationOf(view: ConversationView) {
   const { terminalId, projectId, sessionId, kind, model, entries, pending, change, speaker, open, working, result, unanswered, startLine, errorLine, denial, noticeLine, waitingFor } = view;
@@ -275,8 +281,8 @@ function conversationOf(view: ConversationView) {
   // The working line is the round's own: a new round counts from its own start, and a long silence in it is told.
   // While something waits for the owner and no step runs, the line says so instead of thinking.
   const round = model.round, waits = model.requests.length > 0 || !!view.decision || view.roleAwaiting;
-  const idleWord = waits || asksChoice(change) || asksMode(model.modeChange) ? t('等你确认') : t('正在思考');
-  const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
+  const idleWord = waits || asksChoice(change) || asksMode(model.modeChange) ? waitWord(view) : t('正在思考');
+  const status = view.waiting ? <div className="reading-status is-waiting" role="status">{waitWord(view)}</div>
     : working ? <TaskLine terminalId={terminalId} sessionId={sessionId}><WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind}
       startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt} sessionId={sessionId} waiting={waits || !!waitingFor} paused={view.paused} keys={!view.toManager}
       label={view.stopping ? t('正在停止') : waitingFor ? resourceWords(waitingFor, t)
@@ -582,6 +588,11 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // conversation, so it pulls the view down to it.
   const { stuck, unseen, toBottom, ready, holdPosition, following } = useStickToBottom(scroller, content, entries, sessionId);
   useLayoutEffect(() => scroller.current ? placeSession(terminalId, scroller.current) : undefined, [terminalId]);
+  // After the scroll that follows the end, so that a reply growing above a request which stays in its place on screen does not count as a move of it.
+  useLayoutEffect(() => scroller.current ? settleClicks(scroller.current) : undefined, [sessionId]);
+  // The question above the message box stands outside that scroll box.
+  const asking = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => asking.current ? settleClicks(asking.current) : undefined, [!!actions.membersAsk]);
   const atEnd = useSteady(() => stuck), hold = useSteady(() => holdPosition()), reader = useMemo(() => ({ atEnd, hold }), [atEnd, hold]);
   // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
   // pages (an older main has none: the window shows what it holds), and only then the room's history above. The feed draws the same groups, so a
@@ -1066,8 +1077,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {unsentList(rows, t, Warning)}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
     {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { revise({ quote: null }); input.current?.focus(); }} />}
-    {!!actions.membersAsk && <NewConversationAsk count={actions.membersAsk}
-      onAnswer={stop => { actions.answerMembers(stop); if (!stop) input.current?.focus(); }} />}
+    {!!actions.membersAsk && <div ref={asking}><NewConversationAsk count={actions.membersAsk}
+      onAnswer={stop => { actions.answerMembers(stop); if (!stop) input.current?.focus(); }} /></div>}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />
     {move && <div id={moveId} className="reading-attachments" role="status">{move.line}</div>}

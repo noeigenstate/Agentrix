@@ -44,9 +44,19 @@ function settle(shell: HTMLElement) {
   for (const turn of inView) if (turn) turn.dataset.turnSettled = '';
   // A conversation that is not shown has nothing to lay out. Asked of the conversation, not of its turns: asking one inside a held turn lays that turn out.
   // And asked once, in the frame that settles the first: asked as the card lets go, it had the page restyled within the click or the landing.
-  const turns = () => [...shell.querySelectorAll('.reading-content')].filter(conversation => conversation.checkVisibility())
+  let shown: Element[] | undefined;
+  const turns = () => (shown ??= [...shell.querySelectorAll('.reading-content')].filter(conversation => conversation.checkVisibility()))
     .flatMap(conversation => [...conversation.querySelectorAll<HTMLElement>(HELD)]).filter(turn => !('turnSettled' in turn.dataset));
-  stopSettling = spread(turns, turn => { turn.dataset.turnSettled = ''; }, { load: loadOf, done: () => { delete shell.dataset.turnsHeld; unmark(shell.querySelectorAll<HTMLElement>(MARKED)); } });
+  const letGo = () => { delete shell.dataset.turnsHeld; unmark(shell.querySelectorAll<HTMLElement>(MARKED)); };
+  // What came while they settled (an earlier page) settles too: let go of unsettled, it would be laid out at once, in the frame from which the browser keeps
+  // no place any more. It lies above the reader, so its last part is not left to that frame either: a pass that finds nothing more lets go.
+  const settleAll = (given: Parameters<typeof spread>[0]) => {
+    stopSettling = spread(given, turn => { turn.dataset.turnSettled = ''; }, { load: loadOf, done: () => {
+      let late: HTMLElement[] = [];
+      try { late = turns(); } finally { if (late.length || given !== turns && given.length) settleAll(late); else letGo(); }
+    } });
+  };
+  settleAll(turns);
 }
 
 // The messages and blocks in and near a view, which the browser lays out in any case. A turn in sight is laid out a step after its card's own change, and the

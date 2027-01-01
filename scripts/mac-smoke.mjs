@@ -53,9 +53,13 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.platform), 'darwin');
   assert.equal(await page.locator('.window-actions').isVisible(), false, 'no page-drawn window buttons');
   assert.equal(await page.locator('.titlebar-brand').count(), 0, 'the app menu lives in the system menu bar, not the window');
-  // The addon's native 总览 / 工作台 buttons sit after the traffic lights, so the page draws none of its own.
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.nativeTitlebar, true, 'the native title-bar buttons are attached');
-  assert.equal(await page.locator('.home-nav').count(), 0, 'the page draws no copies of them');
+  // The page draws the path through the projects itself, clear of the window buttons, which stand on the title bar's middle line at its zoom.
+  const allProjects = page.locator('.titlebar [data-nav="all"]'), zoom = (await page.evaluate(() => window.agentrix.getState())).value.uiZoom / 100;
+  await allProjects.waitFor();
+  const wordsAt = await allProjects.evaluate(node => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).paddingLeft));
+  assert.ok(wordsAt * zoom >= 74, `the path starts right of the window buttons: ${wordsAt * zoom}`);
+  const buttons = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition());
+  assert.deepEqual(buttons, { x: 16, y: Math.round((40 * zoom - 14) / 2) }, 'the window buttons are centred in the title bar');
   assert.deepEqual(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().items.map(item => item.label)), ['Kapelo'], 'the menu bar');
   await page.locator('.titlebar').screenshot({ path: path.join(output, 'titlebar.png') });
 
@@ -99,6 +103,12 @@ try {
   await waitFor(async () => /\nAFTER_CODEX/.test(await terminal.innerText()), 'Ctrl+C ends Codex and the prompt comes back');
   assert.equal((await state()).terminals[0].nativeMode, null);
   await page.screenshot({ path: path.join(output, 'terminal-codex.png') });
+
+  // To all projects and back to this one, by the title bar.
+  const settled = open => page.waitForFunction(open => !!document.querySelector('.app-shell.focus-mode') === open && !document.querySelector('[data-focus-motion]'), open);
+  await allProjects.click(); await settled(false);
+  await page.locator('.titlebar [data-nav="back"]').click(); await settled(true);
+  assert.equal((await page.locator('.project-path-name').innerText()).trim(), project.name);
 
   assert.deepEqual(errors, []);
   console.log(`PASS: macOS ${packaged ? 'packaged' : 'development'} app runs a ${shellName} terminal and runs a typed codex in it; screenshots: ${output}`);

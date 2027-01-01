@@ -1,46 +1,10 @@
-// The top of the left column: the project's name with the list of projects, the others that need the owner, the Researcher's conversation, the tabs and the foot.
+// The top of the left column: the Researcher's conversation, the folder button, the tabs, the questions under them, and the foot.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
-const { hookHarness } = require('./helpers/hook-harness.cjs');
-const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
-const noop = () => {}, line = (id, state = 'idle') => ({ id, name: `Project ${id}`, state });
-const words = node => [node.props.children].flat(Infinity).map(part => part?.props ? words(part) : typeof part === 'string' || typeof part === 'number' ? part : '').join('');
-function parts(t, document = {}) {
-  const view = hookHarness('src/features/files/ProjectExplorer.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './file-icons': {}, './entry-noise': {},
-    './ExplorerFileActions': { moveInMenu: noop }, './tree-reveal.ts': {}, './GitPanel': {}, './git-status': {}, './useGitStatus': {},
-    './i18n': { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]) } });
-  stubGlobals(t, { document: { addEventListener: noop, removeEventListener: noop, ...document } }, () => view.dispose());
-  return (name, props) => elements(view.render(name, props).result).filter(node => node.props);
-}
-const byRole = (nodes, role) => nodes.filter(node => node.props.role === role);
-
-test('the list names every project with its state, ticks the open one, and a choice closes it before it goes there', t => {
-  const went = [], name = { isConnected: true, focus: () => went.push('focus') }, draw = parts(t, { activeElement: name });
-  const props = { id: 'p', name: 'Project p', projects: [line('p', 'working'), line('q', 'decide'), line('r')], setOpen: open => went.push(open), onOpenProject: (...to) => went.push(to) };
-  const closed = draw('ProjectSwitcher', { ...props, open: false }), button = closed.find(node => node.type === 'button');
-  assert.deepEqual([button.props['aria-haspopup'], button.props['aria-expanded'], words(button), byRole(closed, 'menu').length], ['menu', false, 'Project p', 0]);
-  const open = draw('ProjectSwitcher', { ...props, open: true }), items = byRole(open, 'menuitemradio');
-  assert.deepEqual(items.map(item => [words(item), item.props['aria-checked']]), [['Project p正在处理', true], ['Project q需要你回答', false], ['Project r', false]]);
-  items[1].props.onClick(); assert.deepEqual(went.splice(0), [false, 'focus', ['q', false]]);
-  items[0].props.onClick(); assert.deepEqual(went.splice(0), [false, 'focus'], 'the open one only closes the list');
-  const press = key => { const event = { key, stopped: 0, preventDefault: noop, stopPropagation() { event.stopped++; } }; byRole(open, 'menu')[0].props.onKeyDown(event); return event.stopped; };
-  assert.equal(press('Escape'), 1, 'the key goes no further'); assert.deepEqual(went.splice(0), [false, 'focus']);
-  press('Tab'); assert.deepEqual(went.splice(0), [false, 'focus']); press('a'); assert.deepEqual(went, []);
-});
-
-test('only other projects that need the owner have a row, three at most, and the rest lead to the list', t => {
-  const draw = parts(t), went = [], rows = projects => draw('WaitingProjects', { id: 'p', projects, onMore: () => went.push('list'), onOpenProject: (...to) => went.push(to) })
-    .filter(node => node.type === 'button');
-  assert.equal(rows([line('p', 'decide'), line('q', 'working'), line('r', 'review'), line('s', 'error')]).length, 0, 'none waits: nothing, no empty box');
-  const three = rows([line('q', 'decide'), line('r', 'awaiting'), line('s', 'stuck')]);
-  assert.deepEqual(three.map(words), ['Project q需要你回答', 'Project r等你确认', 'Project s卡住了']);
-  const five = rows(['a', 'b', 'c', 'd', 'e'].map(id => line(id, 'decide')));
-  assert.deepEqual([five.length, words(five[3])], [4, '还有 2 个项目']);
-  five[0].props.onClick(); five[3].props.onClick(); assert.deepEqual(went, [['a', true], 'list'], 'a row leads to the conversation');
-});
+const elements = nodes => require('./helpers/renderer-fixtures.cjs').elements(nodes ?? null);
 
 test('the conversation’s row stands only where there is one, says when it is shown, and the foot stands under every tab', t => {
   const { render } = explorerView(t), talked = [], find = (nodes, name) => nodes.find(node => `${node.props.className}`.includes(name));
@@ -52,6 +16,25 @@ test('the conversation’s row stands only where there is one, says when it is s
     draw(true).find(node => node.props['aria-label'] === tab).props.onClick();
     assert.equal(find(draw(true), 'explorer-foot').props.children, 'manager', tab);
   }
+});
+
+test('the questions stand under the tabs, over the content of every tab, and are told when Files or Git is the one open', t => {
+  const { render } = explorerView(t), draw = () => render({ questions: 'questions' });
+  for (const [tab, behind] of [['Agent', false], ['资源管理器', true], ['Git 历史', true]]) {
+    draw().find(node => node.props['aria-label'] === tab).props.onClick();
+    const nodes = draw(), at = nodes.findIndex(node => node.props.children === 'questions'), place = name => nodes.findIndex(node => node.props.className === name);
+    assert.equal(nodes[at].props.value, behind, tab);
+    assert.ok(place('explorer-bar') < at && at < place('file-tree') && at < place('explorer-agent'), tab);
+  }
+});
+
+test('the folder button ends the first line: the conversation’s row, or the tabs with one lead; no project is named there', t => {
+  const { render } = explorerView(t);
+  const inside = (nodes, name) => elements(nodes.find(node => node.props.className === name)?.props.children).some(node => `${node.props.className}`.includes('explorer-folder'));
+  const two = render({ talk: { shown: true, open() {} } }), one = render({});
+  assert.deepEqual([inside(two, 'column-top'), inside(two, 'explorer-tabs-line')], [true, false]);
+  assert.deepEqual([inside(one, 'column-top'), inside(one, 'explorer-tabs-line')], [false, true]);
+  for (const nodes of [two, one]) assert.equal(nodes.some(node => node.type === 'h2' || node.props.children === 'Fixture'), false);
 });
 
 test('the column is 344px wide from 1440px of window and 300px below; the tabs are one bar of equal parts that cuts no word', () => {

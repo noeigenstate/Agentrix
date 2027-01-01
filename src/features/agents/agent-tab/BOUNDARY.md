@@ -21,9 +21,9 @@ Shows the selected terminal's Orchestrator, current step and prompt history in t
 - `src/shared/elapsed-clock.ts` and `src/shared/message-notes.ts` (a prompt's words without the notes of its attachments)
 - `src/shared/i18n.ts`
 - `src/shared/lead-routing-notices.ts` (the active automatic switch failure for the selected terminal's conversation)
-- `src/shared/model-name.ts`
-- `src/shared/types.ts`
+- `src/shared/model-name.ts` and `src/shared/types.ts`
 - `src/shared/useNow.ts`
+- `src/shared/wait-words.ts` (the word of what the lead waits for)
 
 ## Invariants
 - The main model, rate and current step come from the selected terminal's own records, with the configured model used until the first reply — test: `tests/activity-route.test.cjs` › "the main model section: the model its latest reply records"

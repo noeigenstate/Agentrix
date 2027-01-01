@@ -1,4 +1,4 @@
-// The workbench of a project with two positions in a narrow window: its menu, the right column over the conversation, and what its states and names say.
+// The workbench of a project in a narrow window: its menu, the right column over the conversation, and what its states and names say.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
@@ -22,7 +22,7 @@ function bench(t) {
   const view = hookHarness('src/features/workspace/ProjectPanel.tsx', {
     '@phosphor-icons/react': icons, 
     './native-store.ts': { useNativeValue: select => select(new Map()), nativeTells: () => false, nativeShown: () => false },
-    './ProjectTerminals': { ProjectTerminals: none }, './active-terminal': { useActiveTerminal: none }, './ActivityPane': { ActivityPane: none }, './SubagentChip': { SubagentChip: none },
+    './routing-store.ts': { followSeats: (_project, _terminal, listener) => { page.tell = listener; } }, './ProjectTerminals': { ProjectTerminals: none }, './active-terminal': { useActiveTerminal: none }, './ActivityPane': { ActivityPane: none }, './SubagentChip': { SubagentChip: none },
     './voice-input': { useVoice: () => false }, './i18n': { t: fill }, './time': { relativeTime: () => '', relativeTimeChange: none }, './shortcuts': { shortcut: none },
     './ProjectImageDialog': {}, './IconButton': { IconButton: none } });
   stubGlobals(t, {}, () => { view.dispose(); placeColumn(null); });
@@ -31,7 +31,7 @@ function bench(t) {
     view.render('ColumnDismiss', { projectId: 'p' }); };
   const at = names => ({ closest: selector => names && selector.split(', ').includes(names) ? {} : null });
   const send = (type, event) => listeners[type]?.({ button: 0, target: at(''), preventDefault: () => log.push('taken'), stopPropagation: () => log.push('kept'), ...event });
-  return { draw, over, at, send, page, log, listeners };
+  return { view, draw, over, at, send, page, log, listeners };
 }
 const hasMenu = nodes => nodes.some(node => node.props.className === 'panel-menu-anchor');
 
@@ -39,14 +39,25 @@ test('the project’s menu is there in a narrow window with the right column clo
   const { draw } = bench(t);
   assert.deepEqual([false, true].map(activityOpen => hasMenu(draw({ activityOpen }))), [true, true]);
   assert.equal(draw().some(node => /^status-badge/.test(node.props.className)), false, 'only the menu comes back');
-  assert.equal(hasMenu(draw({ project: project({ positions: null }) })), false, 'one lead is as before');
+  const lone = project({ positions: null, terminals: [pane('r')] });
+  for (const activityOpen of [false, true]) {
+    const nodes = draw({ project: lone, activityOpen });
+    assert.deepEqual([hasMenu(nodes), nodes.some(node => node.type?.name === 'ColumnDismiss')], [true, true], 'one lead has the same menu and the same way to close the column');
+  }
   const css = readCss('src/features/workspace/workspace.css'), open = '.app-shell.has-team-over .project-panel.has-activity';
-  // Without the column a wide window keeps it away: from 1200px, with the list of questions beside it from 1480px, where App folds the column no more.
+  // Without the column a wide window keeps it away: from 1200px, where App folds the column no more.
   const closed = '.project-panel:not(.has-activity) .panel-menu-anchor';
-  assert.equal(css.rule(`.focus-mode.has-team-column:not(.has-questions) ${closed}`, '@media (width >= 1200px)').display, 'none');
-  assert.equal(css.rule(`.focus-mode.has-team-column ${closed}`, '@media (min-width: 1480px)').display, 'none');
+  assert.equal(css.rule(`.focus-mode.has-team-column ${closed}`, '@media (width >= 1200px)').display, 'none');
   assertRule(css, `${open} .panel-header > .panel-menu-anchor`, { visibility: 'visible' });
   assert.ok(+css.rule(`${open} .panel-header`)['z-index'] > +css.rule(`${open} .activity-pane`)['z-index'], 'the button stands on the open column');
+});
+
+test('the header’s list of called models stands only where the right column lists no members: one lead without a team', t => {
+  const { draw } = bench(t), held = item => draw({ project: item }).find(node => node.type?.name === 'WithoutTeam');
+  assert.equal(held(project()), undefined, 'two positions have a team');
+  const { props } = held(project({ positions: null, terminals: [pane('r')] })), { view, page } = bench(t), shown = () => view.render('WithoutTeam', props).result === props.children;
+  assert.equal(shown(), false, 'not before the team is known');
+  for (const [info, seen] of [[{ conductor: false }, true], [{ conductor: true }, false], [null, true]]) { page.tell(info); assert.equal(shown(), seen); }
 });
 
 test('Esc closes the column that lies over the conversation; what is open above it, or already took the key, comes first', t => {
@@ -55,7 +66,7 @@ test('Esc closes the column that lies over the conversation; what is open above 
   over(true);
   page.layers = [{ checkVisibility: () => true }]; assert.deepEqual(esc(), []);
   page.layers = [{ checkVisibility: () => false }];
-  for (const event of [{ key: 'a' }, { defaultPrevented: true }, { isComposing: true }, { target: at('.activity-pane') }, { target: at('dialog') }]) assert.deepEqual(esc(event), []);
+  for (const event of [{ key: 'a' }, { defaultPrevented: true }, { isComposing: true }, { target: at('.activity-pane') }, { target: at('dialog') }, { target: at('.column-questions') }]) assert.deepEqual(esc(event), []);
   assert.deepEqual(esc(), ['taken', 'kept', 'close'], 'and the reply that runs is not stopped by it');
 });
 

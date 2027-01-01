@@ -92,6 +92,7 @@ function session(t, events) {
   const hooks = { ...React, useMemo, useCallback: (call, deps) => useMemo(() => call, deps), useRef: current => slot(() => ({ current })), useEffect: skip, useLayoutEffect: skip,
     useState: initial => { const kept = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
       return [kept.value, next => { kept.value = typeof next === 'function' ? next(kept.value) : next; }]; }, useSyncExternalStore: (subscribe, read) => read() };
+  const saysOwner = node => node.type?.name === 'DecisionWord' || /待回答|待批准|待决定/.test([node.props.children, node.props.label].filter(said => typeof said === 'string').join());
   const { NativeSession } = rendererLoader({ react: hooks, './i18n': words, '@phosphor-icons/react': icons, './feed-parts': feed,
     './native-store.ts': { dismissNative() {}, placeSession: () => () => {}, loadEarlierNativeHistory: async () => false,
       nativeShown: () => true, resolveSwitch: state => state ?? null, useNativeEntry: none },
@@ -109,8 +110,8 @@ function session(t, events) {
     const all = elements(NativeSession({ terminalId: 't1', projectId: 'p', entry: { model, dismissed: null, handoff: null }, autoFocus: false, handoff, waitingFor,
       roleAwaiting: false, onError() {}, onOpenLink() {} }));
     const conversation = all.find(node => node.type === Provider), shown = elements([conversation, conversation.props.value.status]);
-    return { line: shown.find(node => node.type === WorkingLine)?.props ?? null, running: conversation.props.value.running, asksOwner: shown.some(node => node.type === OwnerDecisionLine
-      || node.props.children === '等你确认'), stop: all.find(node => node.type === 'button' && node.props['aria-label'] === '中断（Esc）') };
+    return { line: shown.find(node => node.type === WorkingLine)?.props ?? null, running: conversation.props.value.running,
+      asksOwner: shown.some(node => node.type === OwnerDecisionLine || saysOwner(node)), stop: all.find(node => node.type === 'button' && node.props['aria-label'] === '中断（Esc）') };
   } };
 }
 
@@ -133,6 +134,12 @@ test('with a round under way the wait replaces the thinking line, and the line t
   assert.equal(draw(cpu).line.label, '等待系统资源（处理器剩余 9%）');
   const after = draw(null).line;
   assert.deepEqual([after.label, after.waiting], ['正在思考', false]);
+});
+
+test('a request that is open asks the owner in the same line', t => {
+  const { draw } = session(t, [['session.state', { state: 'running', reason: null }], ['turn.started', { origin: 'user', clientMessageId: null }],
+    ['request.opened', { requestId: 'q1', kind: 'command', blocking: true }]]);
+  assert.equal(draw(null).asksOwner, true);
 });
 
 test('a session that ended shows no wait', t => {

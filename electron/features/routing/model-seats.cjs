@@ -273,6 +273,13 @@ function leadConfiguration(map, lead, installed, models, remote = false, refusal
   return { leads, leadAgent: preferred ? (leads[preferred] ? preferred : null) : ids.find(id => leads[id]) ?? null };
 }
 
+// Whether a default lead may still give way to a CLI that main looks for (`looking`): one that leads by its own model comes before it, or none leads yet.
+function leadMayChange(agent, looking) {
+  const order = adapters().filter(({ manifest }) => canLead(manifest) && manifest.models.fallback).map(({ manifest }) => manifest.id);
+  const at = order.indexOf(agent);
+  return looking.some(id => order.includes(id) && (at < 0 || order.indexOf(id) < at));
+}
+
 function cliStateOf(agents, family) {
   if (!object(agents) || !Object.hasOwn(agents, family) || !object(agents[family])) return 'unknown';
   const state = agents[family];
@@ -355,4 +362,4 @@ const seatStop = (seat, row) => unreadableValue(seat)
 
 module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor, depthsOf, modelsOf,
   cliStateOf, absentClis, modelIdentity, catalog, defaultsFor, leadsToRead, effective, hasRemoteCatalog,
-  leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };
+  leadOptions, leadConfiguration, leadMayChange, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

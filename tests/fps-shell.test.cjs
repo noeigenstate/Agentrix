@@ -19,12 +19,13 @@ const agents = () => ({ codex: { installed: true }, claude: { installed: true },
 // is a memo (as the real card is) and every prop is the same.
 async function shell(t, focusedId, { bridge = {}, ...overrides } = {}) {
   const push = {}, listen = name => fn => { push[name] = fn; return noop; };
-  const parts = Object.fromEntries(['ProjectSwitchHud', 'AgentSidebar', 'SeatsHost', 'OverviewMemberWindow', 'VoiceOverlay', 'AppMenu', 'IconButton', 'FilePreview', 'AddProjectDialog']
+  const parts = Object.fromEntries(['ProjectSwitchHud', 'AgentSidebar', 'SeatsHost', 'OverviewMemberWindow', 'VoiceOverlay', 'AppMenu', 'ProjectPath', 'ColumnQuestions', 'IconButton', 'FilePreview', 'AddProjectDialog']
     .map(name => [name, part(name)]));
-  const { ProjectSwitchHud, AgentSidebar, SeatsHost, OverviewMemberWindow, VoiceOverlay, AppMenu, IconButton, AddProjectDialog } = parts;
+  const { ProjectSwitchHud, AgentSidebar, SeatsHost, OverviewMemberWindow, VoiceOverlay, AppMenu, ProjectPath, ColumnQuestions, IconButton, AddProjectDialog } = parts;
   const app = appView(t, { bridge: { onState: fn => { push.state = fn; fn(state()); return noop; }, onAgents: listen('agents'), onUpdateState: listen('updates'), ...bridge },
     './ProjectSwitchHud': { ProjectSwitchHud }, './AgentSidebar': { AgentSidebar, OverviewMemberWindow }, './ActivityPane': { SeatsHost }, './VoiceButton': { VoiceOverlay },
-    './AppMenu': { AppMenu, NAV_ICON_SIZE: 16 }, './IconButton': { IconButton }, './AddProjectDialog': { AddProjectDialog }, './ProjectPanel': { ProjectCard: memo(part('ProjectCard')) },
+    './AppMenu': { AppMenu }, './ProjectPath': { ProjectPath }, './ColumnQuestions': { ColumnQuestions },
+    './IconButton': { IconButton }, './AddProjectDialog': { AddProjectDialog }, './ProjectPanel': { ProjectCard: memo(part('ProjectCard')) },
     './ready-view': { readyView: read => /FilePreview/.test(read) ? parts.FilePreview : part('View'), loadViewsAhead: noop },
     './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId, focus: noop }) }, ...overrides });
   await settle();
@@ -78,23 +79,36 @@ test('another language or other keys draw every part again, and a ready update d
   const { push, redrawn } = await shell(t, 'a');
   for (const settings of [{ language: 'en' }, { language: 'en', shortcuts: { search: 'Ctrl+J' } }]) {
     const counts = redrawn([() => push.state(state(0, settings))]);
-    for (const name of ['AppMenu', 'IconButton', 'AgentSidebar', 'SeatsHost', 'VoiceOverlay']) assert.ok(counts[name], name);
+    for (const name of ['AppMenu', 'IconButton', 'AgentSidebar', 'SeatsHost', 'VoiceOverlay', 'ProjectPath']) assert.ok(counts[name], name);
     assert.equal(counts.ProjectCard, 3);
   }
   assert.equal(redrawn([() => push.updates({ status: 'ready' })]).AppMenu, 1);
 });
 
-test('the native title bar’s buttons are listened to once however many states come, and open the first project of the newest', async t => {
-  let navigate, listened = 0;
-  const opened = [], focus = id => opened.push(id);
-  const { app, push } = await shell(t, null, { bridge: { acknowledge: async () => ({ ok: true }), setTitlebarState: noop, onTitlebarNavigate: fn => { navigate = fn; listened++; return noop; } },
-    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: null, focus }) },
-    './app-commands': { handleTitlebarNavigate: (_document, target, show) => show(target) } });
-  for (let tokens = 1; tokens <= 10; tokens++) { push.state(state(tokens, {}, { nativeTitlebar: true })); app.render(); }
-  assert.equal(listened, 1);
-  push.state({ ...state(0, {}, { nativeTitlebar: true }), projects: [project('c')] }); app.render();
-  navigate('workspace'); await settle();
-  assert.deepEqual(opened, ['c']);
+test('the questions in the sidebar are handed the same projects while other news comes, and new ones with a name or an asker', async t => {
+  const { app, push } = await shell(t, 'a');
+  const given = () => app.render().find(node => node.type.name === 'AgentSidebar').props.children({}).props.questions.props, first = given();
+  push.state(state(5)); assert.equal(given(), first);
+  const renamed = structuredClone(state(5)); renamed.projects[1].name = 'B2'; push.state(renamed);
+  assert.equal(given().projects[1].name, 'B2');
+  const asked = { ...renamed, ownerQuestions: [{ id: 'q' }] }; push.state(asked);
+  assert.deepEqual([given().questions.length, given().projectId, given().language], [1, 'a', 'zh']);
+});
+
+test('a project with a conversation has the right column, also with one lead; in a narrow window it folds and opens over the conversation', async t => {
+  let narrow = false;
+  const placed = [], { app, push } = await shell(t, 'a', { './team-column.ts': { ...require('../src/features/agents/team-column.ts'), placeColumn: place => placed.push(place) } });
+  stubGlobals(t, { matchMedia: () => ({ matches: narrow }) });
+  const look = () => { const nodes = app.render(), root = nodes.find(({ props }) => `${props.className}`.startsWith('app-shell')).props.className;
+    return { open: nodes.find(({ type, props }) => type.type?.name === 'ProjectCard' && props.project.id === 'a').props.activityOpen, column: root.includes('has-team-column'),
+      over: root.includes('has-team-over'), toggle: nodes.find(({ type }) => type.name === 'TeamColumnButton')?.props.toggle }; };
+  const { toggle, ...wide } = look();
+  assert.deepEqual(wide, { open: true, column: true, over: false }); assert.ok(toggle); assert.equal(placed.at(-1).projectId, 'a');
+  narrow = true; push.state(state(1)); assert.equal(look().open, false);
+  look().toggle(); const open = look();
+  assert.deepEqual([open.open, open.over, placed.at(-1).over], [true, true, true]);
+  const shellOnly = state(1); shellOnly.projects[0].terminals[0].ownerShell = true; push.state(shellOnly);
+  assert.deepEqual([look().column, look().toggle, placed.at(-1)], [false, undefined, null], 'a terminal of the owner’s alone has none');
 });
 
 // Three sessions answering in one frame, each with a reader; the first one's throws.

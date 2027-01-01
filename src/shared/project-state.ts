@@ -1,12 +1,15 @@
 // What a project's state tag tells the owner, the first that holds over all its terminals. Pure: it reads what main published, so no notice or
 // unread mark comes of it.
 import { positionPanes } from '../../electron/shared/positions.mjs';
+import { decisionWait, holdsRound, isAsking, paneWait, taskMessages, type WaitKind } from './wait-words.ts';
 import type { AgentCall, Project, ProjectTerminal, ResourceWait } from './types';
 
 type CallItem = AgentCall['items'][number];
-// items: the members the state is about; none while the Orchestrator itself works. wait: what a 'resources' state waits for.
+// items: the members the state is about; none while the Orchestrator itself works. wait: what a 'resources' state waits for. asks: what a
+// 'decide' or 'awaiting' state wants of the owner, whose word (WAIT_WORDS) it is told by.
 export type ProjectState = {
   kind: 'decide' | 'awaiting' | 'stuck' | 'resources' | 'working' | 'review' | 'error' | 'complete' | 'idle'; items: CallItem[]; wait?: ResourceWait;
+  asks?: WaitKind;
 };
 
 const AT_WORK: ReadonlySet<string> = new Set(['starting', 'preparing', 'running', 'reviewing']);
@@ -22,14 +25,17 @@ export function resourceWords({ reason, freePercent }: ResourceWait, t: (key: st
   return reason === 'memory' ? t('等待系统资源（内存剩余 {percent}%）', { percent }) : t('等待系统资源（处理器剩余 {percent}%）', { percent });
 }
 
+// asking: the terminals whose session waits with a question (askingPanes); that of any other waits for a permission.
 export function projectState(project: Pick<Project, 'terminals' | 'unread' | 'error' | 'cliActive' | 'codexActivity' | 'awaitingDecision'>
-  & Partial<Pick<Project, 'kind' | 'positions'>>): ProjectState {
+  & Partial<Pick<Project, 'kind' | 'positions' | 'work'>>, asking = ''): ProjectState {
   const { terminals } = project, atWork = callsAtWork(terminals);
   // Main's round leaves out the runs the owner started, so a member (a call with a seat) counts here even when the round is complete.
   const members = atWork.filter(item => item.seat), awaiting = members.filter(item => item.awaiting), stuck = members.filter(item => item.stuck);
-  // Asked by a message that calls the owner, or by a question or permission request that holds the round.
-  if (project.awaitingDecision || terminals.some(terminal => terminal.cliActive && terminal.needsInput != null)) return { kind: 'decide', items: [] };
-  if (awaiting.length) return { kind: 'awaiting', items: awaiting };
+  // Asked by a question or permission request that holds the round, or by a message that calls the owner.
+  const asker = terminals.find(holdsRound), messages = taskMessages(project.work);
+  const asks = asker ? paneWait(asker, messages, isAsking(asking, asker)) : project.awaitingDecision && decisionWait(project.awaitingDecision, messages);
+  if (asks) return { kind: 'decide', items: [], asks };
+  if (awaiting.length) return { kind: 'awaiting', items: awaiting, asks: 'permission' };
   if (stuck.length) return { kind: 'stuck', items: stuck };
   // With two positions the Researcher's answer waits for the owner while the manager works on.
   if (project.unread && positionPanes(project)) return { kind: 'review', items: [] };

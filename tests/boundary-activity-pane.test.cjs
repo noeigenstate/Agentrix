@@ -23,11 +23,12 @@ const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
 
 // The pane only observes: no bridge of its own, no completion or editor controls.
 test('the pane never acts on its own: no completion or editor controls', () => {
-  const file = 'src/features/agents/ActivityPane.tsx';
-  assert.deepEqual(identifiers(file, ['openInEditor', 'markComplete', 'agentrix', 'ipcRenderer']), []);
   const forbidden = ['vs code', 'vscode', 'code.cmd', 'mark-complete', '完成项目', '标记完成'];
-  const labels = sourceNodes(file, node => ts.isStringLiteralLike(node) || ts.isJsxText(node)).map(node => node.text.toLowerCase());
-  assert.ok(labels.every(label => forbidden.every(word => !label.includes(word))), file);
+  for (const file of ['ActivityPane.tsx', 'TeamColumn.tsx', 'TeamWork.tsx', 'UsageFoot.tsx'].map(name => `src/features/agents/${name}`)) {
+    assert.deepEqual(identifiers(file, ['openInEditor', 'markComplete', 'agentrix', 'ipcRenderer']), [], file);
+    const labels = sourceNodes(file, node => ts.isStringLiteralLike(node) || ts.isJsxText(node)).map(node => node.text.toLowerCase());
+    assert.ok(labels.every(label => forbidden.every(word => !label.includes(word))), file);
+  }
 });
 
 test('account modules read usage without changing credentials, and only the owner action can consume a reset', () => {
@@ -81,22 +82,25 @@ test('a called model’s row asks for its member’s window only on a click, not
   }
 });
 
-// The API card shows state and changes nothing; a word for a sub-agent goes to the worker, so the relay into the planner's input is gone.
-test('the API usage card only reads the main process, and the parent relay can no longer type into a terminal', () => {
-  const card = 'src/features/agents/ApiUsage.tsx';
-  assert.deepEqual([...new Set(bridgeMembers(card, 'bridge'))], ['usage']);
-  assert.deepEqual([...new Set(bridgeMembers(card, 'api'))].sort(), [], 'routing is read through the shared routing-store, nothing saved directly');
-  assert.deepEqual(identifiers(card, [...terminalWrites, 'setSettings', 'keySave', 'keyClear', 'answer', 'interrupt', 'send', 'start']), []);
+// The usage shows state and changes nothing; a word for a sub-agent goes to the worker, so the relay into the planner's input is gone.
+test('the usage only reads the main process, and the parent relay can no longer type into a terminal', () => {
+  for (const [name, asks] of [['ApiUsage', ['usage']], ['SettingsUsage', []], ['UsageFoot', []]]) {
+    const file = `src/features/agents/${name}.tsx`;
+    assert.deepEqual([...new Set(bridgeMembers(file, 'bridge'))], asks, name);
+    assert.deepEqual([...new Set(bridgeMembers(file, 'api'))].sort(), [], 'routing is read through the shared routing-store, nothing saved directly');
+    assert.deepEqual(identifiers(file, [...terminalWrites, 'setSettings', 'keySave', 'keyClear', 'answer', 'interrupt', 'send', 'start']), [], name);
+  }
   assert.equal(fs.existsSync(path.join(__dirname, '../src/features/agents/parent-relay.ts')), false);
-  const ApiUsage = () => null;
+  const TeamColumn = () => null;
   const view = hookHarness('src/features/agents/ActivityPane.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' },
-    './ApiUsage': { ApiUsage }, './RoutingKeyCard': { RoutingKeyCard: () => null }, './SeatsHost': {},
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text }, './TeamColumn': { TeamColumn }, './SeatsHost': {},
   });
   const terminal = { id: 'terminal', cliActive: true, agent: 'codex' };
   const installations = { agy: { installed: false } };
-  const nodes = elements(view.render('ActivityPane', { terminal, projectId: 'project', installations }).result);
-  assert.deepEqual(nodes.find(node => node.type === ApiUsage).props, { terminal, terminals: [terminal], projectId: 'project', installations });
+  const work = { tasks: [] };
+  const nodes = elements(view.render('ActivityPane', { terminal, projectId: 'project', work, installations }).result);
+  const { onError, ...given } = nodes.find(node => node.type === TeamColumn).props;
+  assert.deepEqual(given, { terminal, terminals: [terminal], projectId: 'project', work, installations });
 });
 
 // The left bar's Agent tab shows the called models without the files module knowing the agents module: the node and the running count come from the agents module and the app only passes them.

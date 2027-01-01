@@ -4,7 +4,8 @@ import { escapeFrom, showPanel } from './panel-keys.ts';
 import './new-conversation-ask.css';
 
 // The question above the message box when a new conversation would stop members at work: main has done nothing yet (useComposerActions). Its Esc is the
-// result window's (panel-keys.ts), so one pressed in another project is never its.
+// result window's (panel-keys.ts), so one pressed in another project is never its. 停止并新建 takes a press only once it has stood still: the conversation view
+// holds the question to that (settleClicks); 取消 changes nothing and is always free.
 export function NewConversationAsk({ count, onAnswer }: { count: number; onAnswer: (stop: boolean) => void }) {
   const card = useRef<HTMLElement>(null), answer = useRef(onAnswer);
   answer.current = onAnswer;
@@ -27,7 +28,7 @@ export function NewConversationAsk({ count, onAnswer }: { count: number; onAnswe
   return <section ref={card} tabIndex={-1} className="reading-choice new-conversation-ask" role="group" aria-label={words}>
     <p>{words}</p>
     <div className="reading-question-actions">
-      <button type="button" className="button primary" onClick={() => onAnswer(true)}>{t('停止并新建')}</button>
+      <button type="button" className="button primary press-settled" onClick={() => onAnswer(true)}>{t('停止并新建')}</button>
       <button type="button" className="button" onClick={() => onAnswer(false)}>{t('取消')}</button>
     </div>
   </section>;

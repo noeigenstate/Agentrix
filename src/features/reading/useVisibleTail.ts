@@ -132,28 +132,35 @@ export function prependScrollTop(top: number, beforeHeight: number, afterHeight:
 const GESTURES: Record<string, (node: HTMLElement, event: Event) => boolean> = { wheel: () => true, touchmove: () => true,
   keydown: (_node, event) => !!scrollKey(event as KeyboardEvent), pointerdown: (node, event) => onScrollbar(node, event as PointerEvent) };
 
-// The first entry in view keeps its place while a page lands above it. Until the page has settled, commits, Markdown ones in a child too, are
-// compensated before the next frame (a content ResizeObserver misses changes that cancel in total height); after that only sizes are followed, so a
-// picture or a diagram drawn late above still leaves the words in place. Once the reader moves the view, the place is theirs and the hold ends; but
+// The line being read, the block of the first entry in view that the view begins in, keeps its place while a page lands above it. Until the page has
+// settled, commits, Markdown ones in a child too, are compensated before the next frame (a content ResizeObserver misses changes that cancel in total height); after
+// that only sizes are followed, so a picture or a diagram drawn late above still leaves the words in place. Once the reader moves the view, the place is theirs and the hold ends; but
 // from the moment the page is asked to be drawn (landed) until the commit that draws it, nothing ends the hold: what lands above is added to wherever
 // the reader is then, once (at the top the browser anchors nothing), and only after that does their move end it.
 function holdPlace(node: HTMLElement) {
   const y = node.getBoundingClientRect?.().top;
   const anchor = y === undefined ? undefined : Array.from(node.querySelectorAll<HTMLElement>('[data-reading-entry]')).find(element => element.getBoundingClientRect().bottom > y);
-  // place: the anchor's top in the content (its top in view plus the scroll), which no scroll moves; height: the content's, for an anchor that went.
-  let place = anchor && anchor.getBoundingClientRect().top + node.scrollTop, height = node.scrollHeight;
-  // at: where the hold left the view. Found anywhere else, someone moved it (a key that scrolls, a quote's jump, a drag selecting text).
+  // What is held, by its top in the content (its top in view plus the scroll), which no scroll moves: the line, and the anchor for a line that is drawn anew.
+  // The parts of a long answer above the line change their height too, so its own top is no place of the line's. height: the content's, for an anchor that went.
+  const placeOf = (element: Element) => element.getBoundingClientRect().top + node.scrollTop;
+  const line = anchor && [...anchor.querySelectorAll?.('.reading-markdown > *') ?? []].find(block => block.getBoundingClientRect().bottom > y!);
+  const marks = [line, anchor].filter(element => element !== undefined).map(element => ({ element, place: placeOf(element) }));
+  let height = node.scrollHeight;
+  // at: where the hold left the view. Found anywhere else and the words with it, someone moved it (a key that scrolls, a quote's jump, a drag selecting text).
   let held = true, watching = true, arriving = false, at = node.scrollTop;
   let idle: ReturnType<typeof setTimeout> | undefined, deadline: ReturnType<typeof setTimeout> | undefined;
   const adjust = () => {
     if (!held) return;
-    const now = node.scrollTop;
-    if (!arriving && Math.abs(now - at) > 1) { stop(); return; }
-    // How far what changed above moved the anchor in the content: the view goes as far from where it is now.
-    const moved = anchor?.isConnected && place !== undefined ? anchor.getBoundingClientRect().top + now - place : prependScrollTop(0, height, node.scrollHeight);
-    if (place !== undefined) place += moved;
-    height = node.scrollHeight; at = now + moved;
-    if (moved) node.scrollTo({ top: at, behavior: 'instant' });
+    const now = node.scrollTop, scrolled = now - at;
+    // How far what changed above moved the line in the content: the view goes as far from where it is now.
+    const left = marks.filter(({ element }) => element.isConnected), before = left[0]?.place;
+    for (const mark of left) mark.place = placeOf(mark.element);
+    const moved = left.length ? left[0].place - before : prependScrollTop(0, height, node.scrollHeight);
+    // While the turns are held (held-turns.ts) the browser keeps the words in their place itself: the view has gone as far as they did, and nobody moved it.
+    const kept = Math.abs(scrolled) > 1 && Math.abs(moved - scrolled) <= 1;
+    if (!arriving && !kept && Math.abs(scrolled) > 1) { stop(); return; }
+    height = node.scrollHeight; at = kept ? now : now + moved;
+    if (moved && !kept) node.scrollTo({ top: at, behavior: 'instant' });
   };
   // Settled: a commit is read no more, so a reply streaming in below costs nothing; the sizes above are still followed.
   const settled = () => { clearTimeout(idle); clearTimeout(deadline); watching = false; mutations?.disconnect(); };
