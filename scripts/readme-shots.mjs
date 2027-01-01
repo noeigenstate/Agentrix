@@ -19,28 +19,34 @@ import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 import { startConversation } from '../tests/helpers/desktop-task-fixture.mjs';
 
 const require = createRequire(import.meta.url);
+const { openDispatchMemory } = require('../electron/features/agents/dispatch-memory.cjs');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const images = path.resolve(process.argv.find(arg => arg.startsWith('--out='))?.slice(6) || path.join(root, 'docs', 'images'));
 const names = ['商城前端', '支付服务', '数据看板', '文档站点', '移动端 App', '运维脚本'];
-const fence = '```';
-const STOREFRONT_ANSWER = ['改好了，结算页现在可以输入优惠券，合计会实时重算。', '## 方案',
-  '- 新增受控组件 `CouponInput`，输入后实时重算合计\n- `applyCoupon(total, code)` 对未知券码保持原价',
-  [`${fence}ts`, 'const COUPONS: Record<string, number> = { SPRING20: 0.8 };', '', 'export function applyCoupon(total: number, code: string) {',
-    '  const rate = COUPONS[code.trim().toUpperCase()] ?? 1;', '  return Math.round(total * rate);', '}', fence].join('\n'),
-  '| 文件 | 改动 |\n| --- | --- |\n| `Checkout.tsx` | 接入优惠券，合计改用 `applyCoupon` |\n| `CouponInput.tsx` | 新增优惠券输入框 |\n| `price.ts` | 新增券码表和 `applyCoupon` |',
-  '效果图在 `design/coupon-preview.png`：'].join('\n\n');
 const PICTURE = 'design/coupon-preview.png';
+// The storefront's round as its team did it: what each member handed back, in order, and the files it changed.
+const MEMBERS = [
+  { seat: 'backend', name: '后端', agent: 'codex', model: 'gpt-6.2-sol', title: '券码表和金额计算', files: ['src/lib/price.ts'], passed: 6,
+    summary: '券码表和 `applyCoupon` 已加好，6 项测试全过。\n\n- **未知券码**：合计保持原价\n- **金额**：统一按分计算，四舍五入' },
+  { seat: 'frontend', name: '前端', agent: 'claude', model: 'claude-opus-5-5', title: '优惠券输入框和结算页', files: ['src/pages/Checkout.tsx', 'src/pages/CouponInput.tsx'], passed: 4,
+    summary: `结算页可以输入优惠券，合计实时重算。\n\n- **新增** \`CouponInput\`：输入后立即生效\n- **结算页**：合计改用 \`applyCoupon\`\n\n效果图 ${PICTURE}` },
+];
+// The same work as the task list of the two positions has it, oldest first: the Researcher's letters and the manager's reports. ago: minutes since it was handed over.
+const TASKS = [
+  { title: '订单金额统一按分计算', ago: 200, report: '金额统一按分计算，旧订单显示不变。' },
+  { title: '结算页接入优惠券', ago: 95, members: MEMBERS, report: '结算页可以使用优惠券，合计会实时重算。未知券码保持原价，10 项测试全部通过。' },
+  { title: '结算页显示满减进度', ago: 12, working: true },
+  { title: '优惠券和满减一起使用', ago: 3 },
+];
+const RESEARCH_TURN = { say: '优惠券能和满减活动一起用吗？', answer: ['现在还不能：结算页只会用其中一个。', '- **建议顺序**：先减满减，再按券码打折\n- **要改的地方**：只有 `src/lib/price.ts` 的合计计算\n- **影响**：已下的订单不变',
+  '我已把「优惠券和满减一起使用」交给工程经理，排在满减进度之后。'].join('\n\n') };
 const tool = (name, input, result) => ({ tool: name, input, result });
 // The turns each card is sent, as the demo Claude plays them: its words and tools (a tool with no result is still running),
 // then its answer. A turn without an answer keeps working; `ask` stops at a command for the owner to allow, and `release` waits
-// for an agentrix-release file in the project folder. Three cards end at work, two awaiting review, one finished and seen.
+// for an agentrix-release file in the project folder; after a `team` turn the members hand back. Three cards end at work, two awaiting review, one finished and seen.
 const TURNS = [
-  [{ say: '结算页接入优惠券，并补上测试', answer: STOREFRONT_ANSWER, steps: ['先看一下结算页的组件结构和现有的价格计算。',
-    tool('Read', { file_path: 'src/pages/Checkout.tsx' }, '读取了 12 行'), tool('Read', { file_path: 'src/lib/price.ts' }, '读取了 2 行'),
-    tool('Edit', { file_path: 'src/pages/Checkout.tsx', old_string: 'const total = totalOf(cart);', new_string: 'const total = applyCoupon(totalOf(cart), coupon);' }, '已更新'),
-    tool('Write', { file_path: 'src/pages/CouponInput.tsx', content: 'export function CouponInput({ value, onChange }: Props) { … }' }, '已创建'),
-    tool('Edit', { file_path: 'src/lib/price.ts', old_string: 'export const totalOf', new_string: 'export function applyCoupon(total: number, code: string) { … }\nexport const totalOf' }, '已更新')] },
-  { say: '顺手把结算相关的测试跑一遍', steps: ['好的，先跑结算相关的测试。', tool('Bash', { command: 'npm test -- checkout', description: '运行结算相关的测试' })] }],
+  [{ say: '结算页接入优惠券，并补上测试', team: true, answer: '分成两块同时做：**后端**加券码表和金额计算，**前端**做输入框并接到结算页。' },
+  { say: '顺手把结算相关的测试跑一遍', steps: ['两份都收到了，优惠券可以用了。现在跑结算相关的测试。', tool('Bash', { command: 'npm test -- checkout', description: '运行结算相关的测试' })] }],
   [{ say: '退款接口加幂等校验', answer: '已完成：退款请求按 `idempotency_key` 去重，重复请求直接返回第一次的结果。\n\n- 新增 `refund_requests` 唯一索引\n- 补了 6 个测试，`go test ./...` 全部通过' }],
   [{ say: '把日活图表改成按周汇总', answer: '已完成：图表按 ISO 周聚合，悬停显示每日明细。\n\n- 修改 `charts/active-users.ts`\n- 快照测试已更新' }],
   [{ say: '给部署文档补一节回滚步骤', steps: ['我先读一下现有的部署文档结构。', tool('Read', { file_path: 'docs/deploy.md' })] }],
@@ -92,26 +98,85 @@ async function storefront(shop, env) {
     'export function applyCoupon(total: number, code: string) {', '  const rate = COUPONS[code.trim().toUpperCase()] ?? 1;', '  return Math.round(total * rate);', '}']));
 }
 
-// The demo Claude in place of the fixture's: AGENTRIX_FAKE_CLI names it, and claude.exe passes its input on byte for byte. The
-// fixture's launcher re-encodes each line in the console's code page, which breaks a Chinese request's JSON.
+// The models the stand-ins list; the offline fixture lists none, and the team would show a warning on every seat.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const MODELS = {
+  claude: ['Opus', 'Sonnet', 'Haiku'].map(name => ({ value: name.toLowerCase(), resolvedModel: `claude-${name.toLowerCase()}-5-5`, displayName: `${name} 5.5`,
+    description: name, supportsEffort: true, supportedEffortLevels: EFFORTS, supportsFastMode: name === 'Opus' })),
+  codex: ['Sol', 'Luna'].map(name => ({ model: `gpt-6.2-${name.toLowerCase()}`, displayName: `GPT-6.2-${name}`,
+    supportedReasoningEfforts: EFFORTS.slice(0, 4).map(reasoningEffort => ({ reasoningEffort })),
+    serviceTiers: [{ id: 'fast' }] })),
+};
+// Runs in the stand-in's own process, by its source, before the fixture: its empty model list goes out as the one above, and Claude's replies name their effort.
+function listModels(models) {
+  const [cli, ...args] = process.argv.slice(2), write = process.stdout.write.bind(process.stdout), asked = new Set();
+  if (cli === 'claude') process.stdout.write = (text, ...rest) => write(String(text).replace('"models":[]', () => `"models":${JSON.stringify(models.claude)}`)
+    .replace('"type":"assistant",', '"type":"assistant","effort":"high",'), ...rest);
+  if (cli !== 'codex' || !args.includes('app-server')) return;
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => { const { id, method } = JSON.parse(line); if (method === 'model/list') asked.add(id); });
+  process.stdout.write = (text, ...rest) => {
+    const { id } = JSON.parse(text);
+    return write(asked.delete(id) ? JSON.stringify({ id, result: { data: models.codex, nextCursor: null } }) + '\n' : text, ...rest);
+  };
+}
+
+// The demo Claude in place of the fixture's: AGENTRIX_FAKE_CLI names it.
 async function demoClaudeEnvironment(work, env) {
-  const cli = path.join(work, 'demo-claude.cjs'), source = path.join(work, 'demo-launcher.cs');
-  const turns = Object.fromEntries([...TURNS.flat(), VIDEO_TURN].map(turn => [turn.say, turn]));
+  const cli = path.join(work, 'demo-claude.cjs');
+  const turns = Object.fromEntries([...TURNS.flat(), VIDEO_TURN, RESEARCH_TURN].map(turn => [turn.say, turn]));
   const demo = JSON.stringify(path.join(root, 'tests', 'fixtures', 'readme-demo-claude.cjs'));
   // Antigravity is the lead-switch smoke's offline agy (a version and an ACP model list), so the team shows all three CLIs.
   const agy = JSON.stringify(pathToFileURL(path.join(root, 'tests', 'fixtures', 'lead-switch-cli.mjs')).href);
-  await fs.writeFile(cli, `if (process.argv[2] === 'agy') import(${agy});\n`
+  await fs.writeFile(cli, `(${listModels})(${JSON.stringify(MODELS)});\nif (process.argv[2] === 'agy') import(${agy});\n`
     + `else require(${demo}).demoClaude(${JSON.stringify(env.AGENTRIX_FAKE_CLI)}, ${JSON.stringify(turns)});\n`);
-  const lines = 'string line; while ((line = Console.ReadLine()) != null) p.StandardInput.WriteLine(line);';
-  const bytes = 'var stdin = Console.OpenStandardInput(); var buffer = new byte[65536]; int read; while ((read = stdin.Read(buffer, 0, buffer.Length)) > 0) '
-    + '{ p.StandardInput.BaseStream.Write(buffer, 0, read); p.StandardInput.BaseStream.Flush(); }';
-  const { source: launcher } = require('../tests/fixtures/claude-sdk-launcher.cjs');
-  assert.ok(launcher.includes(lines), 'the fixture launcher still copies stdin line by line');
-  await fs.writeFile(source, launcher.replace(lines, bytes));
-  const compiler = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  execFileSync(compiler, ['/nologo', '/target:exe', `/out:${path.join(work, 'bin', 'claude.exe')}`, source], { windowsHide: true });
   await fs.copyFile(path.join(work, 'bin', 'claude.exe'), path.join(work, 'bin', 'agy.exe'));
   return { ...env, AGENTRIX_FAKE_CLI: cli };
+}
+
+// The storefront's tasks as the app keeps them: each member's run in the project's own record with the files it changed, and the letters
+// and runs of the two positions in the profile. The task nobody began has no order, as one the manager has not read.
+async function storefrontTasks(project, dataDir, env) {
+  const folder = name => path.join(dataDir, 'native-session', name), now = Date.now(), letters = [], runs = [];
+  const memory = openDispatchMemory(project.path, { env });
+  assert.ok(memory.available, memory.reason);
+  try {
+    for (const [index, { title, ago, members = [], report, working }] of TASKS.entries()) {
+      const no = index + 1, at = now - ago * 60_000, about = { task: no, title, state: 'delivered' };
+      letters.push({ id: randomUUID(), no, from: 'researcher', to: 'manager', kind: 'task', text: '', at, deliveredAt: at,
+        ...(report || working) && { order: letters.length }, ...about });
+      for (const [turn, { seat, agent, model, title, files }] of members.entries()) {
+        const id = randomUUID(), startedAt = at + 60_000 + turn * 1200, endedAt = startedAt + (6 + turn * 3) * 60_000;
+        memory.writer.createRun({ run_id: id, title, description: title, brief_text: title, role_type: '执行',
+          seat, agent, requested_model: model, cwd: project.path, allow: files, started_at: startedAt });
+        memory.writer.finalizeRun({ run_id: id, reason: 'exit', exit_code: 0, run_changed_files: files });
+        runs.push({ id, seat, title, cwd: project.path, state: 'done', startedAt, endedAt,
+          session: null, taskId: null, readOnly: false, begun: true, owners: false, task: no });
+      }
+      if (report) letters.push({ id: randomUUID(), no: letters.length, from: 'manager', to: 'researcher', kind: 'report', result: 'done', text: report, at: at + 20 * 60_000,
+        deliveredAt: at + 20 * 60_000, order: letters.length, ...about });
+    }
+  } finally { memory.close(); }
+  for (const [name, saved] of [['letters', { format: 'agentrix.letters', version: 1, tasks: TASKS.length, others: letters.length, order: letters.length, letters }],
+    ['work', { format: 'agentrix.manager-work', version: 1, runs }]]) {
+    await fs.mkdir(folder(name), { recursive: true });
+    await fs.writeFile(path.join(folder(name), `${name}-${project.id}.json`), JSON.stringify(saved));
+  }
+}
+
+// What the storefront's members handed back, told to its conversation as main tells it (electron/app/room-entries.cjs). No member runs.
+async function handBack(application, page, projectId, terminalId) {
+  const { conversation } = await page.evaluate(ids => window.agentrix.room.entries(...ids), [projectId, terminalId]).then(answer => answer.value ?? answer);
+  assert.ok(conversation, 'the storefront has a conversation');
+  const now = Date.now(), lead = { kind: 'agent', role: 'lead', seatId: 'orchestrator', seatName: '总指挥', agent: 'claude', model: 'claude-sonnet-5-5', modelVerified: true };
+  const entries = MEMBERS.flatMap(({ seat, name, agent, model, title, files, passed, summary }, index) => {
+    const runId = randomUUID(), startedAt = now - 2, endedAt = now + index;
+    const speaker = { kind: 'agent', role: 'role', seatId: seat, seatName: name, runId, agent, model, modelVerified: true };
+    const entry = (key, at, speaker, block) => ({ id: `${conversation}:room:${key}:${runId}`, roomId: terminalId, segmentId: conversation, turnId: null,
+      at, speaker, provenance: 'runtime_event', conversation, blocks: [block] });
+    return [entry('dispatch', startedAt, lead, { kind: 'dispatch', runId, seat, title, state: 'done', readOnly: false, startedAt, endedAt, speaker }),
+      entry('handback', endedAt, speaker, { kind: 'handback', runId, summary, changedFiles: files.length, checks: { passed, failed: 0 }, needsDecision: 0 })];
+  });
+  await application.evaluate(({ BrowserWindow }, packet) => BrowserWindow.getAllWindows()[0].webContents.send('room:entries', packet), { projectId, terminalId, conversation, entries });
 }
 
 // The checkout with its coupon, drawn by the app's own renderer into the storefront's design folder: the picture its answer names.
@@ -131,6 +196,8 @@ async function couponPreview(application, shop) {
     const window = new BrowserWindow({ show: false, width: 760, height: 520, webPreferences: { offscreen: true } });
     try {
       await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      // Two frames on, one is drawn: a capture asked for before the first one fails now and then.
+      await window.webContents.executeJavaScript('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))');
       return (await window.webContents.capturePage()).toPNG().toString('base64');
     } finally { window.destroy(); }
   }, COUPON_PREVIEW);
@@ -164,8 +231,7 @@ async function recordDemo({ page, work, project, say, state, panel }) {
     await fs.writeFile(path.join(project(2).path, 'agentrix-release'), '');
     await waitFor(async () => (await state(2)).unread > 0, 'dashboard finished');
     await page.waitForTimeout(4200);
-    await panel(0).getByRole('button', { name: `进入 ${project(0).name}`, exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
+    await openStorefront(page, panel);
     await page.mouse.move(800, 2);
     await page.waitForTimeout(3000);
     await openTeam(page);
@@ -198,7 +264,7 @@ async function recordDemo({ page, work, project, say, state, panel }) {
 }
 
 // The cards of the running app: what each holds, its element, and a message to its conversation as the reading view sends one.
-function cardsOf(page, projects) {
+function cardsOf(application, page, projects) {
   const panes = [];
   const state = async index => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === projects[index].id);
   const panel = index => page.locator(`[data-project-id="${projects[index].id}"]`);
@@ -220,10 +286,11 @@ function cardsOf(page, projects) {
           const current = await state(index);
           return settles(turn) ? current.lastCompletedAt !== lastCompletedAt : current.codexActivity === 'working';
         }, `${project.name}: ${turn.say}`);
+        if (turn.team) await handBack(application, page, project.id, panes[index]);
       }
     }
   }
-  return { state, panel, say, start, project: index => projects[index] };
+  return { state, panel, say, start, pane: (index, id) => { panes[index] = id; }, project: index => projects[index] };
 }
 
 // The overview: three cards at work (one stopped at a command to approve), two awaiting review, one finished and seen.
@@ -231,19 +298,49 @@ async function overviewShot(page, { panel, project }, shot) {
   const acknowledged = await page.evaluate(id => window.agentrix.acknowledge(id), project(2).id);
   assert.ok(acknowledged.ok);
   await waitFor(() => panel(2).locator('.status-badge.is-complete').isVisible(), 'dashboard acknowledged');
-  for (const index of [0, 3, 5]) assert.ok(await panel(index).locator('.status-badge.is-working').isVisible(), `${names[index]} working`);
+  for (const index of [0, 3]) assert.ok(await panel(index).locator('.status-badge.is-working').isVisible(), `${names[index]} working`);
   for (const index of [1, 4]) assert.ok(await panel(index).locator('.status-badge.is-review').isVisible(), `${names[index]} awaiting review`);
   await panel(5).getByRole('button', { name: '允许本次', exact: true }).waitFor();
+  await panel(5).locator('.status-badge.is-decide').waitFor();
   // The title bar has only 总览 and 工作台.
   assert.deepEqual(await page.locator('.titlebar .home-nav button').allInnerTexts(), ['总览', '工作台']);
   await shot('overview.jpg');
 }
 
 // The storefront's team in conductor mode: the lead plans, and builders and checkers on Claude Code, Codex and Antigravity do the
-// work. Only the routing is saved; no role runs. The lead keeps the model the demo Claude reports.
+// work. Only the routing is saved; no role runs. The lead and the Researcher keep the model the demo Claude reports.
 const TEAM = { conductor: true, roles: { orchestrator: { model: 'sonnet', effort: 'high' },
-  frontend: { enabled: true, model: 'opus', effort: 'medium' }, backend: { enabled: true, model: 'gpt-6.1-sol', effort: 'high' },
-  reviewer: { enabled: true, model: 'gemini-4-neon', effort: 'high' }, qa: { enabled: true, model: 'gpt-6.1-sol', effort: 'medium' } } };
+  'research-lead': { enabled: false, model: 'sonnet', effort: 'high' },
+  frontend: { enabled: true, model: 'opus', effort: 'medium' }, backend: { enabled: true, model: 'gpt-6.2-sol', effort: 'high' },
+  reviewer: { enabled: true, model: 'gemini-4-neon', effort: 'high' }, qa: { enabled: true, model: 'gpt-6.2-sol', effort: 'medium' } } };
+
+async function openStorefront(page, panel) {
+  await panel(0).getByRole('button', { name: `进入 ${names[0]}`, exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
+}
+
+// The storefront's lead as two positions: the Researcher's conversation, and the work list with a finished task opened. Its conversation so far
+// becomes the manager's, so this comes last.
+async function positionsShot(application, page, { panel, pane, say, state, project }, shot) {
+  await resize(application, page, 1040);
+  await openStorefront(page, panel);
+  const split = await page.evaluate(id => window.agentrix.leadPositions.split(id), project(0).id);
+  assert.ok(split.ok !== false, JSON.stringify(split));
+  let researcher;
+  await waitFor(async () => {
+    const { positions, terminals } = await state(0), terminal = terminals.find(({ id }) => id === positions?.researcher);
+    return researcher = terminal?.cliActive && terminal.nativeRuntimeSessionId && terminal.id;
+  }, 'the Researcher runs');
+  pane(0, researcher);
+  await say(0, RESEARCH_TURN.say);
+  await panel(0).getByText('交给工程经理，排在满减进度之后').waitFor();
+  const list = page.locator('.focus-sidebar:visible .work-column'), task = list.locator('.work-task').filter({ hasText: TASKS[1].title });
+  await list.locator('.work-fold').click();
+  await task.locator('.work-go').click();
+  await task.locator('.result-file').filter({ hasText: 'CouponInput.tsx' }).waitFor();
+  await page.waitForTimeout(1500);
+  await shot('positions.jpg');
+}
 
 // The window's content height, waited for: the next picture is taken at that size.
 async function resize(application, page, height) {
@@ -253,8 +350,8 @@ async function resize(application, page, height) {
 
 // The expanded card's Agent tab, then 团队与模型 from its foot: the routing dialog with its team chart.
 async function openTeam(page) {
-  await page.locator('.focus-sidebar .explorer-tabs').getByRole('button', { name: 'Agent', exact: true }).click();
-  await page.locator('.focus-sidebar').getByRole('button', { name: '团队与模型', exact: true }).click();
+  await page.locator('.focus-sidebar:visible .explorer-tabs').getByRole('button', { name: 'Agent', exact: true }).click();
+  await page.locator('.focus-sidebar:visible').getByRole('button', { name: '团队与模型', exact: true }).click();
   await page.locator('.seats-chart [data-conductor][aria-pressed="true"]').waitFor();
 }
 async function closeTeam(page) {
@@ -262,12 +359,15 @@ async function closeTeam(page) {
   await page.locator('.seats-chart').waitFor({ state: 'detached' });
 }
 
-async function teamShot(application, page, projectId, shot) {
+async function saveTeam(page, projectId) {
   const saved = await page.evaluate(async ({ projectId, config }) => {
     const current = await window.agentrix.routingSeats(projectId, null);
     return window.agentrix.saveRouting('project', projectId, config, current.routing.digest ?? null);
   }, { projectId, config: TEAM });
   assert.ok(saved.ok, JSON.stringify(saved));
+}
+
+async function teamShot(application, page, shot) {
   await resize(application, page, 1040);
   await openTeam(page);
   for (const seat of ['frontend', 'backend', 'reviewer', 'qa']) await page.locator(`.seats-chart [data-seat="${seat}"]`).waitFor();
@@ -278,33 +378,32 @@ async function teamShot(application, page, projectId, shot) {
 }
 
 // The storefront expanded, its Git change, its team, then dictation over the payments card.
-async function detailShots(application, page, { panel, project }, shot) {
-  // The storefront, expanded: its laid-out answer and the picture it names, with the activity pane, while its tests run.
+async function detailShots(application, page, { panel }, shot) {
+  // The storefront, expanded: its members' hand-back cards and the picture one of them names, while the lead runs the tests.
   await resize(application, page, 1040);
-  await panel(0).getByRole('button', { name: '进入 商城前端', exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
+  await openStorefront(page, panel);
   const reader = panel(0).locator('.reading-view');
-  await reader.getByRole('heading', { name: '方案', exact: true }).waitFor();
-  await reader.locator('table').waitFor();
-  await waitFor(() => reader.locator('.file-card img').evaluate(image => image.complete && image.naturalWidth > 0), 'the answer shows its picture');
+  for (const { name } of MEMBERS) await reader.locator('.is-report').filter({ hasText: name }).first().waitFor();
+  await waitFor(() => reader.locator('.is-report img').evaluateAll(images => images.some(image => image.complete && image.naturalWidth > 0)), 'the report shows its picture');
   assert.equal(await page.locator('.titlebar-tools').getByRole('group', { name: '显示方式', exact: true }).count(), 0, 'there is no reading / terminal switch');
   await page.locator('.activity-pane').waitFor();
+  await page.locator('[data-routing-target]').waitFor({ state: 'detached' });
   await shot('reading-view.jpg');
 
   // Git: the change, hunk by hunk.
   await resize(application, page, 900);
-  await page.locator('.focus-sidebar .explorer-tabs').getByRole('button', { name: 'Git 历史', exact: true }).click();
-  await page.locator('.git-panel').getByRole('button', { name: '已修改 src/pages/Checkout.tsx', exact: true }).click();
+  await page.locator('.focus-sidebar:visible .explorer-tabs').getByRole('button', { name: 'Git 历史', exact: true }).click();
+  await page.locator('.git-panel:visible').getByRole('button', { name: '已修改 src/pages/Checkout.tsx', exact: true }).click();
   const diff = page.locator('.git-diff-view');
   await diff.getByRole('listitem', { name: '第 1 处更改', exact: true }).waitFor();
   await diff.getByRole('button', { name: '保留 第 1 处', exact: true }).waitFor();
   assert.ok(await diff.getByRole('button', { name: '还原 第 1 处', exact: true }).isEnabled());
   assert.ok(await diff.locator('.git-line-added').filter({ hasText: '<CouponInput' }).isVisible());
   assert.ok(await diff.locator('.git-line-removed').filter({ hasText: 'const total = totalOf(cart)' }).isVisible());
-  await page.locator('.git-history .git-commit-row').filter({ hasText: '结算页初版' }).waitFor();
+  await page.locator('.git-history:visible .git-commit-row').filter({ hasText: '结算页初版' }).waitFor();
   await shot('git-review.jpg');
   await diff.getByRole('button', { name: '关闭更改视图', exact: true }).click();
-  await teamShot(application, page, project(0).id, shot);
+  await teamShot(application, page, shot);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
 
@@ -339,6 +438,7 @@ await withGuiLock('readme-shots', async () => {
     delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
     for (const directory of [dataDir, env.CODEX_HOME, images, ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
     await storefront(projects[0].path, env);
+    await storefrontTasks(projects[0], dataDir, env);
     await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { startView: 'workspace', language: 'zh',
       activityPane: true, explorerCollapsed: false, notifications: false, sound: false, announce: false, closeToTray: false, restoreSessions: false, fontSize: 13, guideVersion: '9.9.9' } }));
     // A scale of 1.5 keeps the images 2400 pixels wide, as the committed ones are.
@@ -372,13 +472,15 @@ await withGuiLock('readme-shots', async () => {
     await couponPreview(application, projects[0].path);
     // The lead seat names the model the demo Claude reports, so no lead shows a model switch under way.
     await page.evaluate(() => window.agentrix.saveRouting('template', null, { roles: { orchestrator: { model: 'sonnet', effort: 'high' } } }, null));
-    const cards = cardsOf(page, projects);
+    await saveTeam(page, projects[0].id);
+    await page.evaluate(id => window.agentrix.refreshRouting(id, null), projects[0].id);
+    const cards = cardsOf(application, page, projects);
     await cards.start();
     await overviewShot(page, cards, shot);
     await detailShots(application, page, cards, shot);
-    console.log(`README screenshots written to ${images}`);
-
     if (video) await recordDemo({ page, work, ...cards });
+    await positionsShot(application, page, cards, shot);
+    console.log(`README screenshots written to ${images}`);
     assert.deepEqual(errors, [], 'renderer errors');
   } catch (error) {
     if (page && !page.isClosed()) await page.screenshot({ path: path.join(work, 'failure.png') }).catch(() => {});

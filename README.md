@@ -39,11 +39,11 @@ On work that splits into parallel modules, a team on the **same model** finished
   <tr>
     <td width="33%" valign="top"><h3>🧩 Every project on one grid</h3><b>Overview · Workbench</b> in the title bar. A Working label shows activity; a breathing glow marks a round waiting for you. Local and SSH projects side by side.</td>
     <td width="33%" valign="top"><h3>💬 Your AI team in one chat</h3>The orchestrator and every role talk in one group chat. Type <code>@</code> anywhere in a message to reach any number of roles, screenshots included.</td>
-    <td width="33%" valign="top"><h3>🌳 You pick the team and models</h3>Add roles from the role library or write your own, and give each one a Claude Code, Codex or Antigravity model.</td>
+    <td width="33%" valign="top"><h3>🌳 You pick the team and models</h3>Add roles from the role library, write your own or ask for them in the chat, and give each one a Claude Code, Codex or Antigravity model.</td>
   </tr>
   <tr>
     <td valign="top"><h3>📖 One clean conversation view</h3>Replies laid out like a document, with pictures, web pages and videos in place. Long conversations open on their last two screens.</td>
-    <td valign="top"><h3>✅ Keep it hunk by hunk</h3>Review changes the way Git shows them and keep or revert each hunk in one click.</td>
+    <td valign="top"><h3>✅ Keep it hunk by hunk</h3>Review changes the way Git shows them, keep or revert each hunk, and settle merge conflicts.</td>
     <td valign="top"><h3>📊 See how models do</h3>A dashboard of each model's results over time, by project and by kind of task.</td>
   </tr>
 </table>
@@ -111,55 +111,56 @@ Switch between **Overview** (every project as a card) and **Workbench** (one pro
 - ✓ **No glow**: seen and ready for the next instruction
 - 🔴 **Red edge**: something went wrong
 
-The card waits for the whole team, including background roles and queued messages, before it alerts, and each instruction alerts once. Drag cards by their header to reorder them. Typing, selecting and copying inside a small card never opens it; the header or the expand button does.
+The card waits for the whole team, including background roles and queued messages, before it alerts, and each instruction alerts once. **Questions** in the title bar lists what waits for you in all projects, one card per question or approval, and you answer there. Typing, selecting and copying inside a small card never opens it.
 
-Any folder works: it does not need to be a Git repository. **SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews all run over SSH, all three CLIs and conductor mode work there, and a dropped connection reconnects on its own. A folder button opens a window to browse remote files and download them.
+**SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews run over SSH, all three CLIs and conductor mode work there, and a dropped connection reconnects on its own.
 
 ### 💬 Your AI team in one group chat
 
 <img src="docs/images/reading-view.jpg" alt="Workbench group chat with the orchestrator and roles, and a role's hand-back card showing its key conclusions" width="100%" />
 
-Open a project and you are talking to the **orchestrator**, the model that leads the project. By default it does the work itself. Turn on **Conductor mode** under **Team & models** and it becomes a planner: it splits your goal into tasks and hands them to the roles on your team, each limited to the files its task allows.
+Open a project and you are talking to the **orchestrator**, the model that leads the project. By default it does the work itself. The first role you add switches on **Conductor mode**: it splits your goal into tasks for the roles, each limited to the files its task allows.
 
-- **One group chat.** You, the orchestrator and every role talk in the same feed. Hand-offs, a role's questions and its results all show up there, each with the speaker's name and model.
-- **The orchestrator is in charge.** Roles do not discuss among themselves: each works only on the task the orchestrator gave it and hands back to the orchestrator, which decides what happens next.
-- **`@` anyone, any number.** Type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work or while the orchestrator is replying. Pasted screenshots go with the message, and for a simple request the role answers you directly.
-- **Clean hand-back cards.** A role's card shows its key conclusions, figures and anything waiting for your decision, with no extra folded sections. Pictures it makes appear right in the chat.
-- **Batch dispatch, tests on hand-back.** The orchestrator sends out several roles at once and does small tasks itself; when coding roles hand back, the project tests run once and the result is summed up.
-- **No idle waiting.** The orchestrator hands out work and moves on; Kapelo wakes it when a role finishes or gets stuck.
+- **One group chat.** You, the orchestrator and every role talk in the same feed, each with name and model. Roles do not confer: each hands back a card with its conclusions to the orchestrator, which decides what happens next.
+- **`@` anyone, any number.** With a single orchestrator, type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work. Pasted screenshots go along, and for a simple request the role answers you directly.
+- **No idle waiting.** The orchestrator sends out several roles at once and does small tasks itself. Kapelo wakes it when a role finishes or gets stuck, or a GitHub CI run ends; in local projects the project tests run once after the last hand-back.
+- **Two positions** (local projects). A switch in **Team & models** splits the orchestrator: you talk with the **Researcher**, who answers and looks things up, while the **Engineering Manager** runs the team in its own conversation. Talking never interrupts the work; the manager's Stop button ends it.
+- **A work list on the left.** With two positions, the left column sorts the tasks: what needs you, under way, next, new results, earlier. Click a finished task for its report and changed files.
+- **Discussions** (local projects). Ask for several researchers, and 2 to 12 read-only roles answer the same question, each on its own; you get one summary of where they agree and differ.
 
-Tasks, results and findings are kept in a per-project record, so a role picking up later work knows what was already done and checked.
+<img src="docs/images/positions.jpg" alt="Two positions: the Researcher's conversation, with the work list on the left and a finished task opened to its report and changed files" width="100%" />
 
 ### 🌳 You pick the team and models
 
-<img src="docs/images/team-models.jpg" alt="Team and models tree with conductor mode on: the orchestrator, its roles and the model behind each role" width="100%" />
+<img src="docs/images/team-models.jpg" alt="Team and models with conductor mode on: the orchestrator above a table of its roles, each with its model and duty" width="100%" />
 
-**Team & models** (in the project's Agent tab) shows the team as a tree: the orchestrator, its roles, and the model behind each role. For every role you choose the model, its thinking effort and fast mode.
+**Team & models** (in the Agent tab, or the right column with two positions) lists the orchestrator and its roles, each with its duty and model. For every role you choose the model, its thinking effort and fast mode.
 
-- **Role library.** New setups start with only the orchestrator; add ready-made roles from the role library as needed — product, architect, designer, developer, frontend, backend, reviewer, QA, DevOps, security, performance, a game-development team and a concept artist that draws concept images in the chat.
-- **Your own roles.** Copy a role or start from the template: mission, what it must not do, its steps, how it reports, its tools and when it stops. You can hand the template to an AI and paste back what it writes.
-- **Mix CLIs freely.** Any role can run on Claude Code, Codex or Antigravity. Change the orchestrator to a model from another CLI and the conversation moves over once the current round ends, with running roles, the task board and your recent messages handed across.
+- **Role library.** New setups start with only the orchestrator; add ready-made roles such as architect, designer, frontend, backend, reviewer, QA, security, a game-development team or a concept artist that draws in the chat.
+- **Your own roles.** Say in your own words what the role does, then set what it may change and its model.
+- **Changed by talking** (local projects). Say which role you want and the orchestrator adds, changes or removes it; it also fits the team to a task by itself. Changes show in the chat and can be undone, and it asks before giving a role full access.
+- **Mix CLIs freely.** Any role can run on Claude Code, Codex or Antigravity. Give the orchestrator a model from another CLI and the conversation moves over once the current round ends, running roles included.
 
-New projects do not create a routing file automatically and follow your default template until you save a project team to `.agentrix/routing.json`, where changes apply right away. Reopening an old project keeps the team you last confirmed.
+New projects follow your default template until you save a team for them to `.agentrix/routing.json`; changes apply right away.
 
 ### 📖 One clean conversation view
 
-Every project opens straight into its conversation; there is no terminal or reading switch to choose. Replies are laid out as Markdown, with headings, tables and code blocks you can copy. Pictures, web pages, videos and Markdown files an agent makes appear right in the reply; click one to preview it over the view.
+Every project opens straight into its conversation. Replies are laid out as Markdown, with tables and code blocks you can copy. Pictures, web pages, videos and Markdown files an agent makes appear right in the reply; click one to preview it over the view.
 
-- **Fast history.** Long conversations open on their last two screens, older messages load as you scroll up, and reopening a project does not scroll on its own. Continuing a project picks up that folder's most recent conversation.
-- **Pictures in the message box.** Paste a screenshot with <kbd>Ctrl</kbd>+<kbd>V</kbd>; click × to remove it before sending.
-- **The CLI when you need it.** Slash commands and `!` shell commands open the real CLI in a pop-up. Permission prompts and the agent's questions become cards you click.
-- **Activity at a glance.** The Agent tab shows the model at work, its context, the roles and sub-agents it called, and your usage limits.
+- **Fast history.** Long conversations open on their last two screens, an unread long answer at its first line, and older messages load as you scroll up. A project picks up its folder's latest conversation; the card's menu lists earlier ones.
+- **Pictures, files and video.** Paste, drop or pick them. The agent gets a video as timed frames plus its transcribed speech (with a speech model installed), and any other file by its path.
+- **Cards instead of typing.** Permission prompts and the agent's questions become cards you click. Commands after `!` run from the message box.
+- **Activity at a glance.** The Agent tab shows the model at work and the roles and sub-agents it called; the right column shows your usage limits.
 
 ### ✅ Keep it hunk by hunk
 
 <img src="docs/images/git-review.jpg" alt="Git review with removed lines in red, added lines in green, each hunk kept or reverted on its own" width="100%" />
 
-Open a changed file from the Git tab and see it the way `git diff` does. Keep (stage) or revert each hunk on its own, unstage what you staged, and bring back a deleted file.
+Open a changed file from the Git tab and see it the way `git diff` does. Keep (stage) or revert each hunk on its own, unstage what you staged, and bring back a deleted file. Settle merge conflicts there too: keep either side or both in the editor, then mark the file as resolved (in an SSH project, in its terminal).
 
 ### 📊 Dashboard
 
-It opens from the **Kapelo** menu at the top left, in its own window. It shows, by project and over the last 7 or 30 days, how many of each model's handed-out tasks came back with passing tests, how that rate changes, and how each model does on each kind of task. Its records stay on your machine.
+It opens from the **Kapelo** menu at the top left. It shows, by project and over the last 7 or 30 days, how many of each model's handed-out tasks came back with passing tests, how that rate changes, and how each model does on each kind of task. Its records stay on your machine.
 
 ### 🎙️ Voice and project skills
 
@@ -167,17 +168,16 @@ It opens from the **Kapelo** menu at the top left, in its own window. It shows, 
 
 Press <kbd>Ctrl</kbd>+<kbd>T</kbd>, talk, and press Enter: the words land in the message box for you to check and send. Recognition runs offline on your machine, **audio never leaves it**, and no API key is needed. A high-accuracy model for mixed Chinese and English is available.
 
-Keep reusable instructions in the project's `skills/` folder, one folder with a `SKILL.md` per skill. Agents read and edit them like any project file.
+Keep reusable instructions in the project's `skills/` folder, one folder with a `SKILL.md` per skill.
 
 ### And also
 
-- **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder.
-- **Projects kept apart**: each project keeps its own sign-in and environment settings, and terminal commands run exactly as typed, with no wrapper layer.
-- **Install and sign in inside the window**: a missing Claude Code or Codex installs in one click, and sign-in runs in a pop-up. Install and sign in to Antigravity (`agy`) yourself.
-- **CLI updates on your terms**: Kapelo checks each CLI for a new version at startup and updates only when you click; for Antigravity it shows the official command to copy.
-- **CI in the background**: waiting for a GitHub CI run happens quietly, and the orchestrator reports once when it ends.
-- **Files at hand**: a folder tree, an auto-saving editor, and previews for pictures, web pages, videos and Markdown.
-- **Terminal splits**: open a plain terminal beside the conversation for your own commands or other CLIs.
+- **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder. On Windows the app opens again by itself after a crash.
+- **Automatic updates** (Windows, off by default): once no work runs and nothing is unsaved, a new version installs after a countdown you can cancel or postpone, and the last conversation goes on.
+- **Projects kept apart**: each project keeps its own sign-in and environment settings, and terminal commands run exactly as typed.
+- **Install in one click**: a missing Claude Code or Codex installs from the window; sign in to each CLI once in a terminal. Install Antigravity (`agy`) yourself.
+- **CLI updates on your terms**: Kapelo checks each CLI at startup and updates only when you click; for Antigravity it shows the command to copy.
+- **Files and terminals at hand**: a folder tree, an auto-saving editor, previews, and plain terminals beside the conversation for your own commands or other CLIs.
 - **Appearance**: a single dark look, adjustable fonts, and interface zoom from 80% to 150%; [project thumbnails](docs/project-images.md) are picked automatically.
 - **English and Chinese**, remappable shortcuts, and a stable or beta update channel.
 
@@ -188,7 +188,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 1. **Install** the build for your system from [Releases](https://github.com/noeigenstate/Agentrix/releases/latest).
 2. **Add projects** with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>: one or more folders, or an SSH project.
 3. **Open a project and say what you want.** The orchestrator gets to work; come back when the card glows.
-4. **Want a team?** Open **Team & models** in the Agent tab, pick the roles and their models, and turn on **Conductor mode**.
+4. **Want a team?** Open **Team & models** in the Agent tab and add roles with their models; to talk with a Researcher instead, switch on **Two positions** there.
 
 New installs start in English; switch to 中文 under **Settings → Appearance → Language**.
 
@@ -196,7 +196,7 @@ The installer file, the program file and the `agentrix` command still carry the 
 
 | System | Download | Updates |
 | --- | --- | --- |
-| **Windows x64** | `Agentrix-Setup-<version>-x64.exe` | Built in; choose stable or beta in Settings › Updates and about |
+| **Windows x64** | `Agentrix-Setup-<version>-x64.exe` | Built in; choose the channel and automatic install in Settings › Updates and about |
 | **macOS arm64** | `Agentrix-<version>-mac-arm64.dmg` / `.zip`, or the command below | Rerun the command |
 | **Linux x64** | `Agentrix-<version>-x86_64.AppImage` / `Agentrix-<version>-linux-x64.tar.xz` | AppImageUpdate, or replace the archive |
 | **Linux arm64** | `Agentrix-<version>-arm64.AppImage` / `Agentrix-<version>-linux-arm64.tar.xz` | Same as Linux x64 |
@@ -205,7 +205,7 @@ The installer file, the program file and the `agentrix` command still carry the 
 curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | bash
 ```
 
-The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.7.0` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
+The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.7.5` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
 
 <details>
 <summary><strong>⌨️ Shortcuts</strong> (all remappable in Settings; macOS also uses Control)</summary>
@@ -230,7 +230,7 @@ The macOS command installs the latest release after checking its SHA-256 checksu
 <details>
 <summary><strong>Is my code or data uploaded?</strong></summary>
 
-Kapelo itself **collects nothing and sends no analytics**. It contacts GitHub for update checks, Hugging Face (or its mirror) for the offline speech models, and npm when you install a CLI. Claude Code, Codex and Antigravity talk to their own services exactly as they do in a terminal. The dashboard's records stay on your machine.
+Kapelo itself **collects nothing and sends no analytics**. It contacts GitHub for update checks, Hugging Face (or its mirror) for the offline speech models, npm for CLI versions and installs, and Anthropic for your Claude usage limits. Claude Code, Codex and Antigravity talk to their own services exactly as they do in a terminal.
 
 </details>
 
@@ -261,7 +261,7 @@ Claude Code, Codex and Antigravity get the full conversation view and can fill a
 - [ ] The conversation view for more CLIs (OpenCode, Gemini CLI and others)
 - [ ] WSL workspaces
 
-Ideas are welcome as [issues](https://github.com/noeigenstate/Agentrix/issues). If it helps you, a ⭐ helps others find it.
+Ideas are welcome as [issues](https://github.com/noeigenstate/Agentrix/issues).
 
 ## 🛠️ Development
 
@@ -284,7 +284,6 @@ Electron · React · TypeScript · xterm.js · node-pty. Screenshots and the dem
 ---
 
 <p align="center">
-  <strong>Let the AI team do the work. Keep your attention for the calls that are yours.</strong><br />
   <a href="https://github.com/noeigenstate/Agentrix/releases/latest">Download</a> ·
   <a href="https://github.com/noeigenstate/Agentrix/issues">Feedback</a>
 </p>
