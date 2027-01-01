@@ -511,7 +511,17 @@ export function App() {
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
   const questionsPanel = useMemo(() => listProjects
     && <QuestionsPanel questions={questions} projects={listProjects} language={language ?? 'en'} onOpenProject={showConversation} />, [questions, listProjects, showConversation, language]);
-  const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
+  // A project the dialog added takes the keyboard to its message box in the commit the dialog goes with, so no key typed after it is lost. Not over another
+  // window, and its card stays folded.
+  const beforeAdd = useRef<{ ids: ReadonlySet<string>; added: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const before = beforeAdd.current, ids = (latestProjects.current ?? []).map(({ id }) => id);
+    beforeAdd.current = addOpen ? { ids: new Set(ids), added: false } : null;
+    const fresh = !addOpen && before?.added && ids.find(id => !before.ids.has(id));
+    if (fresh && !document.querySelector(LAYERS)) focusOverviewProject(fresh);
+  }, [addOpen]);
+  const projectAdded = useCallback(() => { setQuery(''); if (beforeAdd.current) beforeAdd.current.added = true; }, []);
+  const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={projectAdded} onError={reportError} />,
     [addOpen, reportError, language, shortcuts]);
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Kapelo 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
   if (!workspace) return startupError

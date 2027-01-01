@@ -14,17 +14,22 @@ import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../
 import { isSeen } from '../../shared/seen.ts';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { nativeBridge } from './native-bridge.ts';
-import { type NativeHistory, type NativeModel, type NativeTasks, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
+import { type NativeHistory, type NativeModel, type NativeTasks, applyEvents, emptyModel, fromSnapshot, isCutOff, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
 
 // The model with the turn that took each message, by the message's id: a Claude message names the turn that ran as it was sent, and only its receipt says
 // whether that turn or a later one read it.
-export type TakenModel = NativeModel & { taken?: Readonly<Record<string, string>> };
+// failures: the turns of this session that failed, oldest first. Main tells of each once and leaves it out of its later snapshots, so the window keeps them.
+export type TakenModel = NativeModel & { taken?: Readonly<Record<string, string>>; failures?: readonly FailedTurn[] };
+// resent: the owner sent what the turn was asked again.
+export type FailedTurn = { turnId: string; said: readonly (string | null)[]; resent?: true };
 export type NativeEntry = {
   model: TakenModel;
   // The session the owner closed the finished view of: a different session shows again.
   dismissed: string | null;
   // Main's copy of the owner's drafts from the last snapshot, until `takeHandoff` takes it off (draft-handoff.ts says when it is used).
   handoff: NativeHandoff | null;
+  // The conversation that broke off where this session starts, until it has opened: one that does not gives it back (followMain).
+  before?: TakenModel;
 };
 
 // A snapshot that fails is asked for again this many times, each after a pause twice as long; a refresh asked for begins anew.
@@ -72,14 +77,24 @@ const mainSessions = new Map<string, string | null>(), mainAfterFailure = new Ma
 // after may never have arrived). A start that only had a passing error, or none, is not one.
 const failedStart = (model: NativeModel) => model.session?.state === 'starting' && model.error?.willRetry === false;
 
+// A conversation that broke off without the owner's stop, which its CLI still holds: it can be read, and gone back into (NativeCutOff).
+const brokeOff = (model: NativeModel) => model.order.length > 0 && (isCutOff(model) || model.session?.state === 'failed' && !!model.conversation);
+// Why the newest try to go back into it failed stands at its end, in place of what ended it, which its last round says.
+const endedBy = (model: TakenModel, reason: string | null | undefined): TakenModel => reason ? { ...model, session: { ...model.session!, reason } } : model;
+const opened = (model: NativeModel) => !!model.session && model.session.state !== 'starting' && !isOver(model);
+
 // A session that is over and that main no longer holds (a restart that could not reopen it) is shown no more, as one the owner closed: the
-// conversation without a session comes back until a new session starts there, with the way to start one again. One not over yet (still starting,
-// main has not named it) stays; a start that failed for good goes only on main's word given after its error, since a word given before it may be
-// one from before main named the session, and an empty snapshot is never main's word.
+// conversation without a session comes back until a new session starts there, with the way to start one again. A conversation that broke off stays
+// instead, also where a session that was to go on with it did not open: main lets that one go, and nothing else here shows what was said. One not
+// over yet (still starting, main has not named it) stays; a start that failed for good goes only on main's word given after its error, since a word
+// given before it may be one from before main named the session, and an empty snapshot is never main's word.
 function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
-  const { model } = entry, id = model.identity?.runtimeSessionId;
+  const { model, before } = entry, id = model.identity?.runtimeSessionId;
+  if (before && opened(model)) return { ...entry, before: undefined };
   const ended = isOver(model) || failedStart(model) && mainAfterFailure.get(terminalId) === id;
-  return id && id !== entry.dismissed && mainSessions.get(terminalId) === null && ended ? { ...entry, dismissed: id } : entry;
+  if (!id || id === entry.dismissed || mainSessions.get(terminalId) !== null || !ended) return entry;
+  if (before) return { ...entry, model: endedBy(before, model.error?.message ?? model.session?.reason), before: undefined };
+  return brokeOff(model) ? entry : { ...entry, dismissed: id };
 }
 
 const put = (terminalId: string, entry: NativeEntry) => { entries = new Map(entries).set(terminalId, followMain(terminalId, entry)); };
@@ -158,6 +173,26 @@ function withTaken(model: TakenModel, events: readonly AgentEvent[]): TakenModel
   return found.length ? { ...model, taken: { ...model.taken, ...Object.fromEntries(found) } } : model;
 }
 
+const withFailures = (model: TakenModel, heard: readonly FailedTurn[] = []): TakenModel => {
+  const { failures = [] } = model, fresh = heard.filter(({ turnId }) => !failures.some(known => known.turnId === turnId));
+  return fresh.length ? { ...model, failures: [...failures, ...fresh] } : model;
+};
+// What the events say beside the model's own reading of them: of its session who read which message and the turns that failed, and why a start over it,
+// whose session never shows, failed.
+function withHeard(model: TakenModel, events: readonly AgentEvent[]): TakenModel {
+  const session = model.identity?.runtimeSessionId, own = events.filter(event => event.runtimeSessionId === session);
+  const failures = own.flatMap(({ type, payload, turnId }) => type === 'turn.completed' && payload.status === 'failed' && turnId
+    ? [{ turnId, said: [payload.message ?? null, payload.error] }] : []);
+  const refused = own.length < events.length && brokeOff(model) ? events.filter(event => event.runtimeSessionId !== session)
+    .flatMap(({ type, payload }) => type === 'error' && payload.willRetry === false ? [payload.message] : []).at(-1) : null;
+  return endedBy(withFailures(withTaken(model, own), failures), refused);
+}
+// The conversation a session read anew is to go on with: the one that broke off here, or the one the session it takes over from was to go on with.
+function beforeOf(known: NativeEntry | undefined, model: NativeModel): TakenModel | undefined {
+  if (!known || !nativeShown(known)) return undefined;
+  return known.model.identity?.runtimeSessionId !== model.identity?.runtimeSessionId && brokeOff(known.model) ? known.model : known.before;
+}
+
 // The one frame every terminal's events and views wait for.
 let frameTimer: ReturnType<typeof setTimeout> | undefined, paceTimer: ReturnType<typeof setTimeout> | undefined, frame = 0;
 const draws = () => typeof requestAnimationFrame === 'function' && !document.hidden && isSeen();
@@ -192,10 +227,12 @@ async function load(terminalId: string) {
   if (showingOf(terminalId) !== showing || !loading.delete(terminalId)) return;
   const known = entries.get(terminalId), asked = waiting.get(terminalId) ?? [];
   waiting.delete(terminalId);
-  const snapshot = result?.ok && result.value ? withTaken(fromSnapshot(result.value), result.value.events) : null;
+  const snapshot = result?.ok && result.value ? withHeard(fromSnapshot(result.value), result.value.events) : null;
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
-  const { model, resync: again } = applyEvents(base, asked);
-  publish(terminalId, { model: withTaken(model, asked), dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null });
+  const { model: read, resync: again } = applyEvents(base, asked), same = known?.model.identity?.runtimeSessionId === read.identity?.runtimeSessionId;
+  const model = withHeard(same ? withFailures({ ...read, failures: known?.model.failures }, (base as TakenModel).failures) : read, asked);
+  publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null,
+    before: beforeOf(known, model) });
   if (pendingRefresh.delete(terminalId)) { stopResync(terminalId); void load(terminalId); return; }
   const failures = result?.ok ? 0 : (snapshotFailures.get(terminalId) ?? 0) + 1;
   snapshotFailures.set(terminalId, failures);
@@ -315,7 +352,7 @@ function fold(terminalId: string) {
   const events = takeBatch(terminalId), known = entries.get(terminalId);
   if (!events.length || !known) return;
   const { model, resync: again } = applyEvents(known.model, events);
-  put(terminalId, { ...known, model: withTaken(model, events) });
+  put(terminalId, { ...known, model: withHeard(model, events) });
   if (!events.every(event => event.type === 'plan.updated')) listOnly.delete(terminalId);
   else if (!untold.has(terminalId)) listOnly.set(terminalId, (known.model.round?.lastActivityAt ?? 0) + LIST_WAIT);
   untold.add(terminalId);
@@ -430,6 +467,10 @@ const keep = (terminalId: string, change: (entry: NativeEntry) => NativeEntry) =
 
 // The owner is done with a finished session's view: the launcher comes back until a new session starts there.
 export const dismissNative = (terminalId: string) => keep(terminalId, entry => ({ ...entry, dismissed: entry.model.identity?.runtimeSessionId ?? null }));
+
+// The owner sent again what a failed turn was asked: its words stay, its retry goes.
+export const failureResent = (terminalId: string, turnId: string) => keep(terminalId, entry => ({ ...entry, model: { ...entry.model,
+  failures: entry.model.failures?.map(failure => failure.turnId === turnId ? { ...failure, resent: true as const } : failure) } }));
 
 // Whether the terminal's card shows the native view: a session exists and the owner has not closed its finished view.
 export const nativeShown = (entry: NativeEntry | undefined): entry is NativeEntry => !!entry?.model.identity && entry.model.identity.runtimeSessionId !== entry.dismissed;

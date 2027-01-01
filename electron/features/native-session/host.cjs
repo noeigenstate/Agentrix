@@ -1331,10 +1331,22 @@ function trackedCodex(deps, codexFactory) {
   } };
 }
 
+// The program a local start runs, from its locator's `start`: a missing one is searched for once more before the start is refused.
+// A new answer is told to the settings, and first to `observe`, whoever else keeps what the last check said.
+async function programForStart(deps, locator, observe) {
+  const before = locator.peek(), found = await locator.start();
+  if (found !== before) {
+    await observe?.();
+    deps.agents?.changed();
+  }
+  return found;
+}
+
 function createClaudeProvider(deps, directory, createClaudeRuntime) {
   const runtime = createClaudeRuntime({ directory, safeStorage: deps.safeStorage, translate: deps.t,
     loadSdk: deps.createSdkLoader({ packaged: deps.app.isPackaged }), request: deps.netRequest(deps.electronNet),
-    inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
+    inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({
+      locator: { locate: () => programForStart(deps, deps.claudeLocator, () => deps.checkClaude()) } }),
     // A role of an SSH project runs on the channel its request came over (features/ssh/control-tunnel.cjs), never a new one.
     launchRemote: (spec, options) => spec.channel ? spec.channel.open(spec, options) : launchRemote(deps, spec, { ...options, spawner: true }),
     connectionSpec: deps.connectionSpec,
@@ -1359,7 +1371,8 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
 }
 
 function createCodexProvider(deps, createCodexRuntime) {
-  return createCodexRuntime({ resolveExecutable: deps.codexExecutable, renderImage: deps.generatedImages.render,
+  return createCodexRuntime({ resolveExecutable: async () => (await programForStart(deps, deps.codexLocator)).file,
+    renderImage: deps.generatedImages.render,
     settleImage: deps.generatedImages.settle, translate: deps.t, launchRemote: launchRemote.bind(null, deps),
     // The hook an owner's Codex thread runs before each command, to refuse a stop by program name (codex-app-server/process-guard.cjs).
     ...(deps.integrationDir && { processGuard: { command: process.execPath, args: [path.join(deps.integrationDir, 'dispatch.cjs'), 'guard-command'] } }),

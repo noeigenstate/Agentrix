@@ -161,7 +161,8 @@ const onShareOf = (folder, real, path) => !shareOf(real, path) || shareOf(real, 
 // nothing is scanned. `wait(ms)` is the scan's deadline timer.
 function createCodexLocator({ probe = execFile, files = fs, storedPath = readStoredPath, registry = readRegistry, readNpmPrefix, now = Date.now,
   scan = null, store = null, changed = () => {}, wait = ms => new Promise(resolve => { setTimeout(resolve, ms).unref?.(); }) } = {}) {
-  const versions = new Map();
+  // `searched`: the answers a full search (a refresh) gave.
+  const versions = new Map(), searched = new WeakSet();
   let stored = null, registered = null, lastFull = null, last = null, latest = null;
   // The running scan, when this process last began one, and how many scans settled with what last (a hit or null).
   // `scanOutcome` is how this process's last scan that found nothing ended: 'done' (everywhere) or 'partial'.
@@ -358,6 +359,10 @@ function createCodexLocator({ probe = execFile, files = fs, storedPath = readSto
       });
   }
   async function answer(options, mode) {
+    if (mode === 'start') {
+      const found = await answer(options, 'locate');
+      return namesNone(found) ? answer(options, 'refresh') : found;
+    }
     const full = mode === 'refresh' || mode === 'scan' || mode === 'throttled' && (lastFull === null || now() - lastFull >= REFRESH_MS);
     const windows = options.platform === 'win32', settledBefore = scansSettled;
     if (full) {
@@ -386,15 +391,27 @@ function createCodexLocator({ probe = execFile, files = fs, storedPath = readSto
     const leads = result.path && await files.realpath(result.path).catch(() => null);
     last = { key, result, leads, windows };
     latest = result;
+    if (full) searched.add(result);
     if (due) scanning = driveScan(options);
     return result;
   }
   const normalized = ({ env = process.env, platform = process.platform, arch = process.arch, home, prefer } = {}) =>
     ({ env, platform, arch, home: home ?? variable(env, platform === 'win32' ? 'USERPROFILE' : 'HOME') ?? null, prefer });
   const shared = queueSearch(answer, normalized);
+  // The answer for a start. One that names no Codex stands with no file to check it by, so a start never takes it as held: it
+  // joins the full search that runs, or makes one. What a locate under way gives it is such a held answer: it asks again.
+  const namesNone = result => !result.file;
+  async function start(options) {
+    const held = last?.result;
+    for (;;) {
+      const found = await shared(options, 'start');
+      if (!namesNone(found) || found !== held && searched.has(found)) return found;
+    }
+  }
   return {
     // `prefer`: a file to try before the search (the dispatch helper's AGENTRIX_CODEX_EXECUTABLE).
     locate: options => shared(options, 'locate'),
+    start,
     // `throttled` (window focus) searches anew at most once a minute; an explicit refresh always does, and with `scan`
     // (asked for by the user, as after an install) also scans the drives at once when nothing is found.
     refresh: (options, { throttled = false, scan: scanNow = false } = {}) => shared(options, scanNow ? 'scan' : throttled ? 'throttled' : 'refresh'),

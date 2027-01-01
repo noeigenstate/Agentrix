@@ -105,7 +105,8 @@ const generic = via => via === 'path' || via === 'registry-path' || via === 'npm
 function createLocator({ probe = execFile, files = fs, storedPath = readStoredPath, now = Date.now,
   timers = { setTimeout: (callback, delay) => setTimeout(() => setImmediate(callback), delay), clearTimeout, now: Date.now },
   timeoutMs = VERSION_TIMEOUT_MS, graceMs = CLOSE_GRACE_MS } = {}) {
-  const versions = new Map();
+  // `searched`: the answers a full search (a refresh) gave.
+  const versions = new Map(), searched = new WeakSet();
   let stored = null, lastFull = null, last = null;
 
   // The version a file printed, run once per file, size and mtime; one that printed none is run again after a while,
@@ -223,6 +224,10 @@ function createLocator({ probe = execFile, files = fs, storedPath = readStoredPa
     return true;
   }
   async function answer(options, mode) {
+    if (mode === 'start') {
+      const found = await answer(options, 'locate');
+      return namesNone(found) ? answer(options, 'refresh') : found;
+    }
     const full = mode === 'refresh' || mode === 'throttled' && (lastFull === null || now() - lastFull >= REFRESH_MS);
     if (full) {
       if (options.platform === 'win32') stored = await storedPath(options.env) ?? stored;
@@ -233,12 +238,24 @@ function createLocator({ probe = execFile, files = fs, storedPath = readStoredPa
     const key = JSON.stringify([options.platform, options.home, options.arch, effective, variable(options.env, 'PATHEXT')]);
     if (!full && last?.key === key && await stands()) return last.result;
     last = { key, result: await search(options, mode === 'refresh'), at: now() };
+    if (full) searched.add(last.result);
     return last.result;
   }
   const normalized = ({ env = process.env, platform = process.platform, arch = process.arch, home = os.homedir() } = {}) => ({ env, platform, arch, home });
   const shared = queueSearch(answer, normalized);
+  // The answer for a start. One that names no Claude Code stands with no file to check it by, so a start never takes it as held: it
+  // joins the full search that runs, or makes one. What a locate under way gives it is such a held answer: it asks again.
+  const namesNone = result => !result.terminal && !result.failure;
+  async function start(options) {
+    const held = last?.result;
+    for (;;) {
+      const found = await shared(options, 'start');
+      if (!namesNone(found) || found !== held && searched.has(found)) return found;
+    }
+  }
   return {
     locate: options => shared(options, 'locate'),
+    start,
     // `throttled` (window focus) searches anew at most once a minute; an explicit refresh always does.
     refresh: (options, { throttled = false } = {}) => shared(options, throttled ? 'throttled' : 'refresh'),
     // The last result, for synchronous readers; null before the first search.

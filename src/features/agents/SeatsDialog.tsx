@@ -6,7 +6,7 @@ import { useReorder } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
 import type { AgentProvider, SwitchState } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
+import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, RoutingStop, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   allowedEffortsFor, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
@@ -111,16 +111,41 @@ function afterWrite(now: SeatsInfo, next: SeatsInfo | null, { scope, config, bas
   return { ...(next ?? now), config, routing: { layer: 'file', state: 'trusted', remote: false, path: now.routing.path, digest, actions: [] } };
 }
 
+// Why this provider's program cannot run any model now, in the owner's language. Main's own reason in a row is English, for the agents that read the list.
+function stoppedCli(info: SeatsInfo, family: AgentProvider) {
+  const agent = agentShortLabel(family), refused = info.remoteRefusals?.[family];
+  if (refused) return refused;
+  switch (info.cliStates?.[family] ?? (info.installed[family] ? 'ready' : 'missing')) {
+    case 'unknown': return t('正在检查 {agent}…', { agent });
+    case 'missing': return t('{agent} 未安装', { agent });
+    case 'outdated': return t('{agent} 版本过低', { agent });
+    case 'incomplete': return t('{agent} 安装不完整', { agent });
+  }
+}
+
+const unreadableWords = {
+  model: '保存的模型「{value}」不是有效的模型名，请选择一个模型。',
+  effort: '保存的强度「{value}」无法识别，请选择一个强度。',
+  fast: '保存的速度「{value}」无法识别，请选择一个速度。',
+} as const;
+// A seat whose settings hold a value that means nothing: main names the value beside its English reason.
+type UnreadableIssue = SeatIssue & { unreadable?: Pick<RoutingStop, 'field' | 'value'> };
+function wordedIssues(info: SeatsInfo): SeatsInfo {
+  const issues = info.issues as UnreadableIssue[] | undefined;
+  if (!issues?.some(issue => issue.unreadable)) return info;
+  return { ...info, issues: issues.map(issue => issue.unreadable
+    ? { ...issue, reason: t(unreadableWords[issue.unreadable.field], { value: issue.unreadable.value }) } as SeatIssue : issue) };
+}
+
 // The model list with the reason beside each model that cannot run. In an SSH project main sends the server's own lists,
 // which every other window and the start use too. A failed read of a list takes nothing off it (ListNote says it may be out of date).
 function pickableCatalog(info: SeatsInfo) {
-  const unavailableReason = (family: AgentProvider) => info.remoteRefusals?.[family]
-    ?? (info.cliStates?.[family] === 'unknown' ? t('正在检查 {agent}…', { agent: agentShortLabel(family) })
-      : t('{agent} 未安装', { agent: agentShortLabel(family) }));
-  return withInstalled(info.catalog, info.installed, unavailableReason).map(row => {
+  const missing = (family: AgentProvider) => stoppedCli(info, family) ?? t('{agent} 未安装', { agent: agentShortLabel(family) });
+  return withInstalled(info.catalog, info.installed, missing).map(row => {
     if (listReadFailed(info, row.family)) return { ...row, available: true, reason: undefined };
     const error = info.catalogErrors?.[row.family], blocked = error === 'cli_required' || error === 'cli_outdated';
-    return info.installed[row.family] && blocked ? { ...row, available: false, reason: catalogError(error, adapterOfModel(row.model).manifest.label) } : row;
+    if (info.installed[row.family] && blocked) return { ...row, available: false, reason: catalogError(error, adapterOfModel(row.model).manifest.label) };
+    return row.available ? row : { ...row, reason: stoppedCli(info, row.family) ?? row.reason };
   });
 }
 
@@ -162,7 +187,7 @@ export function useCatalog({ info: given, projectId, terminalId, listsLater }: D
   useEffect(() => { setRefreshed(null); rememberMoved(given); }, [given]);
 
   // whole: main's answer for the project. info: the same as the edited scope sees it.
-  const whole = refreshed ?? given, info = infoFor(whole, scope);
+  const whole = refreshed ?? given, info = wordedIssues(infoFor(whole, scope));
   // What the dialog shows now, for a save that ends after the render that started it.
   const latest = useRef(whole);
   latest.current = whole;

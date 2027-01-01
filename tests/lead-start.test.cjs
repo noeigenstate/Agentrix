@@ -290,6 +290,54 @@ test('with no CLI that can lead, the conversation says so in one sentence with t
   } finally { view.done(); }
 });
 
+const settle = async () => { for (let round = 0; round < 20; round++) await Promise.resolve(); };
+// Main's answer where no CLI leads: each CLI's state, and why its models could not be read or that they still are.
+const leaderless = (cliStates, more) => ({ conductor: true, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: {} }, cliStates, ...more });
+const NO_CLI = { claude: 'missing', codex: 'missing', agy: 'missing' };
+
+test('a CLI that is installed but not signed in is told as that, with its sign-in command, never as not installed; 重试 looks again and starts it', async () => {
+  for (const [id, command] of [['claude', 'claude'], ['codex', 'codex login'], ['agy', 'agy']]) {
+    const calls = [], view = leadStart(calls, { routing: leaderless({ ...NO_CLI, [id]: 'ready' }, { catalogErrors: { [id]: 'auth_required' } }) });
+    try {
+      await view.run();
+      const notice = /role="alert">([^<]*)</.exec(view.text())[1];
+      assert.ok(notice.includes('登录') && notice.includes(` ${command} `) || notice.includes(` ${command}，`), notice);
+      assert.doesNotMatch(notice, /安装 /);
+      const answer = Promise.withResolvers();
+      window.agentrix.refreshRouting = (...args) => { calls.push(['look', ...args]); return answer.promise; };
+      view.button('重试').props.onClick();
+      assert.match(view.text(), /role="status">.*正在检查/);
+      assert.deepEqual(calls, [['look', 'p', null, 'manual']]);
+      answer.resolve(routingOf('opus')); await view.started();
+      assert.deepEqual(calls.at(-1), ['refresh', 't1']);
+    } finally { view.done(); }
+  }
+});
+
+test('a look that finds it still signed out, or that fails, says so again; models still being read are not said to be missing; a server keeps its own words', async () => {
+  const signedOut = leaderless({ ...NO_CLI, agy: 'ready' }, { catalogErrors: { agy: 'auth_required' } });
+  for (const answer of [async () => signedOut, async () => { throw new Error('gone'); }]) {
+    const calls = [], view = leadStart(calls, { routing: signedOut });
+    try {
+      await view.run(); window.agentrix.refreshRouting = answer;
+      view.button('重试').props.onClick();
+      await view.waitFor(text => text.includes('role="alert"'));
+      assert.deepEqual([/还没有登录/.test(view.text()), calls], [true, []]);
+    } finally { view.done(); }
+  }
+  const reading = leadStart([], { routing: leaderless({ ...NO_CLI, agy: 'ready' }, { catalogPending: { agy: true } }) });
+  try { await settle(); assert.doesNotMatch(reading.text(), /role="alert"/); } finally { reading.done(); }
+  const server = leadStart([], { routing: signedOut, kind: 'ssh' });
+  try { await server.run(); assert.match(server.text(), /还没有可以做总指挥的编码助手/); } finally { server.done(); }
+});
+
+test('a start main refuses for the sign-in names the command too', async () => {
+  for (const startError of ['agy_auth_required', '请先登录 Google Antigravity CLI（agy）。']) {
+    const view = leadStart([], { startError, routing: routingOf('gemini-3-pro') });
+    try { await view.waitFor(text => text.includes('role="alert"')); assert.match(view.text(), /请在终端运行 agy 并按提示登录/); } finally { view.done(); }
+  }
+});
+
 test('a CLI that twice exits right after starting is not started again by itself; the pane says so and offers retry, a new terminal and settings', async () => {
   const remount = (calls, options) => leadStart(calls, { kept: true, ...options });
   const first = [], view = leadStart(first);

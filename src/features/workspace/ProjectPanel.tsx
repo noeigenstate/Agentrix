@@ -316,7 +316,10 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // Only that yes or no is read from the native sessions, so their news renders the card only when it changes the answer.
   const error = project.error;
   const nativeTold = useNativeValue(all => !!error && project.terminals.some(terminal => nativeTells(all.get(terminal.id), error)));
-  const told = nativeTold || project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === error);
+  // A pane that shows a session, also one that ended and can be read on, tells that session's own reason only.
+  const toldByPane = useNativeValue(all => !!error && project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId
+    && !terminal.ownerShell && terminal.error === error && !nativeShown(all.get(terminal.id))));
+  const told = nativeTold || toldByPane;
   const showActivity = focused && activityOpen;
   // Whether a pane shows a conversation, as ProjectTerminals draws them for the expanded project: all but a terminal and the owner's own not yet opened.
   // Not only while `focused`: an open file covers the conversation, which keeps its place under it.

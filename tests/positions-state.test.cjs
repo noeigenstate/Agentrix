@@ -23,7 +23,7 @@ const { createShellEvents } = require('../electron/features/terminal-events/shel
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 
 const LEAD = '11111111-1111-4111-8111-111111111111', TALK = '22222222-2222-4222-8222-222222222222';
-const tick = async () => { await null; };
+const tick = async () => { for (let turn = 0; turn < 30; turn++) await null; };
 
 // One start of the app on a folder; the same folder again is the next start.
 function app(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'positions-')), conductor = true, enabled = false, state = 'ready', start = true } = {}) {
@@ -137,6 +137,65 @@ test('a split is refused in words, with nothing saved: SSH, conductor off, a sec
     arrange?.(h);
     const { ok, reason } = h.host.leadPositions.split(h.project.id);
     assert.deepEqual([ok, reason.includes(words), h.project.positions, h.choice.roles['research-lead'].enabled, h.calls], [false, true, undefined, false, []], words);
+  }
+});
+
+test('with no program that can run, a split is refused before anything is split, with the reason and what to do', t => {
+  const none = { claude: 'missing', codex: 'missing', agy: 'missing' }, agy = { ...none, agy: 'ready' }, lead = { lead: 'orchestrator', effective: { orchestrator: { model: 'opus' } } };
+  const cases = [[{ cliStates: none }, /没有可以用的编码助手.*安装一个/], [{ cliStates: { ...none, codex: 'unknown' } }, /还在查找/],
+    [{ cliStates: agy, catalogPending: { agy: true } }, /正在读取 Antigravity 的模型列表/],
+    [{ cliStates: agy, catalogErrors: { agy: 'auth_required' } }, /Antigravity 还没有登录。先登录它/],
+    [{ cliStates: agy, catalogErrors: { agy: 'probe_failed' } }, /刷新模型列表/], [{ ...lead, cliStates: { claude: 'outdated' } }, /Claude Code 版本过低.*升级/],
+    [{ ...lead, cliStates: { claude: 'incomplete' } }, /Claude Code 安装不完整.*重新安装/],
+    [{ ...lead, cliStates: { claude: 'ready' }, issues: [{ slot: 'orchestrator', unreadable: { field: 'model' } }] }, /总指挥的模型读不出来/]];
+  for (const [patch, words] of cases) {
+    const h = app(t), before = h.onDisk(), { seatsInfo } = h.routing;
+    delete h.choice.roles['research-lead'].model;
+    h.routing.seatsInfo = () => ({ ...seatsInfo(), leadAgent: null, ...patch });
+    const { ok, reason } = h.host.leadPositions.split(h.project.id);
+    assert.equal(ok, false);
+    assert.match(reason, words);
+    assert.deepEqual([h.onDisk(), h.choice.roles['research-lead'].enabled, h.calls, h.reports], [before, false, [], []], reason);
+  }
+});
+
+test('a start that fails after the split leaves one lead as before, with its words and alert, and the page is told only that', async t => {
+  // The save splits before the page asks; the answer is the same whether the start has failed by then or not.
+  for (const late of [false, true]) {
+    const h = app(t), lead = h.project.id, { leadPositions } = h.host;
+    h.live(lead, LEAD); h.begin(lead, 't1');
+    h.host.typedDrafts.keep(lead, { text: 'half a thought', quote: null, revision: 1 });
+    const s = h.host.sessions.get(lead), starts = [];
+    h.host.startPosition = async (_project, id) => { starts.push(id); h.host.startupErrors.set(id, '连接失败。'); throw new Error('start_failed'); };
+    h.choice.roles['research-lead'].enabled = true;
+    leadPositions.matchSaved(lead);
+    assert.ok(h.project.positions);
+    if (late) await tick();
+    assert.deepEqual(await leadPositions.splitAndOpen(lead), { ok: false, reason: '研究员的对话没有开起来，项目还是原来的样子。原因：连接失败。' });
+    assert.deepEqual([h.project.positions, h.project.terminals, h.choice.roles['research-lead'].enabled, h.project.completionArmed], [undefined, [], false, true]);
+    assert.deepEqual([h.host.sessions.get(lead) === s, s.codexActivity, h.host.startupErrors.size, starts.length], [true, 'working', 0, 1]);
+    assert.ok(h.drafts()[lead].includes('half a thought'));
+    h.host.startPosition = async () => {};
+    assert.deepEqual(await leadPositions.splitAndOpen(lead), { ok: true }, 'asked again it splits');
+    assert.ok(h.project.positions);
+  }
+});
+
+test('a manager that cannot open takes the split back too; a start called off by a join or a quit does not', async t => {
+  const h = app(t), { leadPositions } = h.host;
+  h.host.startPosition = async (_project, id) => { if (id === h.project.id) throw new TypeError('cannot read x'); };
+  const { ok, reason } = await leadPositions.splitAndOpen(h.project.id);
+  assert.deepEqual([ok, reason, h.project.positions], [false, '工程经理的对话没有开起来，项目还是原来的样子。请再试一次。', undefined]);
+  for (const end of [() => leadPositions.join(h.project.id), () => { h.host.quitting = true; }]) {
+    const gate = Promise.withResolvers();
+    h.host.startPosition = () => gate.promise;
+    const answer = leadPositions.splitAndOpen(h.project.id);
+    await tick();
+    end();
+    const { enabled } = h.choice.roles['research-lead'], told = h.reports.length;
+    gate.reject(new Error('session_closed'));
+    await answer;
+    assert.deepEqual([h.choice.roles['research-lead'].enabled, h.reports.length], [enabled, told]);
   }
 });
 

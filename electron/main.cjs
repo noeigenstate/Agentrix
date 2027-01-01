@@ -298,7 +298,7 @@ const heldMessages = createHeldMessages({ file: path.join(app.getPath('userData'
 
 const host = {
   heldMessages, processBudget, sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
-  refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
+  refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, codexLocator, scrubProjectSkills,
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
   readRunView: (project, runId, cwd) => memory.openProjectMemory(project, 'run-view', { runId }, cwd),
@@ -444,7 +444,7 @@ function refreshMemberPresenceAt(at) {
 // One Claude Code locator for the native path (claude-runtime/BOUNDARY.md).
 const claudeLocator = createLocator({ storedPath });
 const agyInstall = adapterOf('agy')?.install;
-const agents = new AgentsManager({
+const agents = new AgentsManager({ storedPath,
   onChange: state => { send('agents:changed', state); routing?.agentsChanged(); }, translate: t,
   claude: () => claudeLocator.peek(), refreshClaude: () => checkClaude('refresh'), codex: () => codexLocator.peek(), refreshCodex: () => checkCodex('scan'),
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
@@ -587,7 +587,9 @@ app.whenReady()
     const manualInstalls = shellPathReady.then(() => checkManualInstalls()).catch(report);
     if (process.platform !== 'win32') void shellPathReady.then(() => Promise.all([checkClaude('refresh'), checkCodex('refresh')])).catch(() => {});
     app.on('browser-window-focus', () => {
-      checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
+      checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus')
+        // Nothing tells of a sign-in to a CLI whose list the lead waits for.
+        .then(() => routing?.readLeadLists()).catch(report);
     });
     store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { report });
     // A pane closed just before the last exit ends its conversation chain here, before reopening it clears the close mark.
@@ -634,7 +636,7 @@ app.whenReady()
         // A mode switch changes which sub-agents are listed as members.
         scheduleState();
         return refreshed;
-      }, report,
+      }, report, translate: t,
       routingNote: () => routingNote(app.getPath('userData')) });
     routing.syncWatchers();
     teamEdits = createTeamEdits({ dataDir: app.getPath('userData'), routing: () => routing, rooms: roomHost, translate: t, report,
@@ -643,7 +645,10 @@ app.whenReady()
       decisions: ownerDecisionsOf(sessions), sessionOf: id => sessions.get(id), wakeLead });
     Object.assign(host, { editTeam: teamEdits.edit, showTeamQuestions: teamEdits.showQuestions, tellTeam: teamEdits.tell });
     teamEdits.showQuestions();
-    Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup')).catch(report);
+    Promise.all([codexFirst, manualInstalls]).then(() => {
+      routing.readLeadLists();
+      return routing.modelCatalog.refresh('startup');
+    }).catch(report);
     projectImageAuto = autoProjectImages({ createProjectImageAuto, store, projectImageCandidates, broadcast, get quitting() { return quitting; } });
     openInitial(process.argv, process.cwd());
     voiceManager = new VoiceManager({ directory: voiceDirectory, model: store.settings.voiceModel, fetcher: (url, options) => electronNet.fetch(url, options), changed: state => send('voice:state', state) });
@@ -707,7 +712,7 @@ app.whenReady()
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       typedDrafts, heldMessages, draftsFile: typedDraftsFile, holdTurns, openRoles: ids => host.closeRoles.running(ids),
-      leadPositions: host.leadPositions, letters: host.letters, stopManager: host.stopManager,
+      leadPositions: { split: host.leadPositions.splitAndOpen, join: host.leadPositions.join }, letters: host.letters, stopManager: host.stopManager,
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },

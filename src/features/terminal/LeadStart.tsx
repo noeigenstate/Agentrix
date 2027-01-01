@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { CircleNotch, PaperPlaneRight, Terminal as TerminalIcon, Warning } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
-import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
+import type { AgentsState, ProjectTerminal, Result, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
@@ -18,9 +18,9 @@ import { useAttaching } from '../native-session/FileChips';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { PlacedWords } from '../native-session/composer-text.ts';
-import { knownCause, returnedWords, unexplained } from '../native-session/native-words.ts';
+import { asksSignIn, knownCause, returnedWords, unexplained } from '../native-session/native-words.ts';
 import { aboutUnsent, picturesLost, readsLost, unsentList, waitsFor, whyUnsent, type UnsentRow, type UnsentWords } from '../native-session/unsent-list.ts';
-import { adapterOf, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
+import { adapterOf, agentIds, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { dictateInto } from '../voice/voice-input';
 import { POSITION_NAMES, type Position } from '../../shared/position-panes.ts';
@@ -47,25 +47,52 @@ const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
 const useStore = <T,>(watch: (listener: () => void) => () => void, read: () => T) => useSyncExternalStore(watch, read, read);
 const failed = (): Notice => ({ text: t('没有启动成功。'), retry: true });
-// Main's reason in words; a code nobody put in words is never shown as it is.
-const failedWords = (reason: string) => knownCause(reason) ?? t('没有启动成功。');
+// An installed CLI that only lacks its sign-in, with the command that signs in on this computer.
+function signInWords(agent: AgentProvider) {
+  const { label, command, signedOut } = adapterOf(agent)!.manifest;
+  return signedOut ? t(signedOut) : t('{name} 已经安装，但还没有登录。请在终端运行 {command} 并按提示登录，然后点「重试」。', { name: label, command });
+}
+// Main's reason in words; a code nobody put in words is never shown as it is. agent: the CLI that was started on this computer.
+const failedWords = (reason: string, agent?: AgentProvider | null) => agent && asksSignIn(reason) ? signInWords(agent) : knownCause(reason) ?? t('没有启动成功。');
 // A start whose conversation never showed knows no cause itself: main's reason for the pane (error) says it.
-const withCause = (notice: Notice, error: string | null): Notice => error && notice.text === t('没有启动成功。') ? { ...notice, text: failedWords(error) } : notice;
+const withCause = (notice: Notice, error: string | null, agent: AgentProvider | null): Notice =>
+  error && notice.text === t('没有启动成功。') ? { ...notice, text: failedWords(error, agent) } : notice;
+
+// Where no CLI can lead: the installed one that only lacks its sign-in, or undefined while the models of an installed one are still being read.
+function signedOutOf({ cliStates, catalogErrors, catalogPending }: SeatsInfo) {
+  const ready = agentIds().filter(id => cliStates?.[id] === 'ready');
+  return ready.find(id => catalogErrors?.[id] === 'auth_required') ?? (ready.some(id => catalogPending?.[id] && !catalogErrors?.[id]) ? undefined : null);
+}
 
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
-// pane: the Researcher's, whose seat is another one.
-function useSeat(projectId: string, pane: string | null) {
-  const [seat, setSeat] = useState<{ projectId: string; agent: Seat } | null>(null);
+// pane: the Researcher's, whose seat is another one. signedOut: with no CLI to lead on this computer, the one to sign in to; `check` has main look at it
+// again, and the seat is not known meanwhile.
+type SeatNow = { projectId: string; agent: Seat | undefined; signedOut: AgentProvider | null };
+function useSeat(projectId: string, pane: string | null, remote: boolean) {
+  const [seat, setSeat] = useState<SeatNow | null>(null), checks = useRef(0);
+  // The same seat stays the same object, so a team that changed elsewhere draws nothing here.
+  const settle = (agent: Seat | undefined, signedOut: AgentProvider | null = null) => setSeat(known => known?.projectId === projectId && known.agent === agent
+    && known.signedOut === signedOut ? known : { projectId, agent, signedOut });
+  const read = (info: SeatsInfo | null) => {
+    const model = info?.effective[info.lead]?.model, agent = !info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent;
+    const signedOut = info && !agent && !remote ? signedOutOf(info) : null;
+    settle(signedOut === undefined ? undefined : agent, signedOut);
+  };
   useEffect(() => {
-    // The same seat stays the same object, so a team that changed elsewhere draws nothing here.
-    const settle = (agent: Seat) => setSeat(known => known?.projectId === projectId && known.agent === agent ? known : { projectId, agent });
+    checks.current = 0;
     if (!window.agentrix?.routingSeats) { settle('unreadable'); return; }
-    return followSeats(projectId, pane, info => {
-      const model = info?.effective[info.lead]?.model;
-      settle(!info ? 'unreadable' : model ? agentOfModel(model) : info.leadAgent);
-    });
-  }, [projectId, pane]);
-  return seat?.projectId === projectId ? seat.agent : undefined;
+    return followSeats(projectId, pane, info => { if (!checks.current) read(info); });
+  }, [projectId, pane]); // eslint-disable-line react-hooks/exhaustive-deps -- a project stays on its computer
+  const known = seat?.projectId === projectId ? seat : null;
+  const check = async () => {
+    const mine = checks.current = Date.now() + Math.random();
+    settle(undefined, known?.signedOut);
+    const info = await window.agentrix.refreshRouting(projectId, pane, 'manual').catch(() => null);
+    if (checks.current !== mine) return;
+    checks.current = 0;
+    if (info) read(info); else settle(null, known?.signedOut);
+  };
+  return { seat: known?.agent, signedOut: known?.signedOut ?? null, check };
 }
 
 // What this computer's installation says before a start; undefined while it is not known. Another computer's is its own.
@@ -145,16 +172,17 @@ async function startIn(start: LeadStartRun, agent: AgentProvider, remote: boolea
   const started = await startNative(bridge, id, agent, fresh).catch(refusal);
   if (!leadStartStands(start)) return null;
   const shows = refreshNativeSession(id);
-  if (!started.ok) return { text: failedWords(started.error), section: 'agents', retry: true };
+  if (!started.ok) return { text: failedWords(started.error, remote ? null : agent), section: 'agents', retry: true };
   const shown = await shows;
   note();
   return shown ? null : failed();
 }
 
-// Why the seat cannot start yet: routing unreadable, no CLI that can lead, or this computer's installation; undefined while it is not known.
-// lead: the position's name, null for the one lead.
-function seatBlock(seat: Seat | undefined, agents: Installed, remote: boolean, lead: string | null): Notice | null | undefined {
+// Why the seat cannot start yet: routing unreadable, no CLI that can lead (or only one that is not signed in), or this computer's installation;
+// undefined while it is not known. lead: the position's name, null for the one lead.
+function seatBlock(seat: Seat | undefined, signedOut: AgentProvider | null, agents: Installed, remote: boolean, lead: string | null): Notice | null | undefined {
   if (seat === 'unreadable') return { text: lead ? t('读不到模型路由里的{lead}，暂时无法启动。', { lead }) : t('读不到模型路由里的总指挥，暂时无法启动。'), seats: true };
+  if (seat === null && signedOut) return { text: signInWords(signedOut), seats: true, retry: true };
   if (seat === null && lead) return { text: t('还没有可以做{lead}的编码助手：请安装 {agents}，再到「团队与模型」里选{lead}。', { lead, agents: cliNames() }), section: 'agents', seats: true };
   if (seat === null) return { text: t('还没有可以做总指挥的编码助手：请安装 {agents}，再到「团队与模型」里选总指挥。', { agents: cliNames() }), section: 'agents', seats: true };
   return seat ? blocked(seat, agents, remote, lead) : undefined;
@@ -229,7 +257,7 @@ export function LeadStart({
   opening?: boolean;
 }) {
   const lead = position && t(POSITION_NAMES[position]), writable = position !== 'manager';
-  const remote = kind === 'ssh', seat = useSeat(projectId, position === 'researcher' ? terminalId : null);
+  const remote = kind === 'ssh', { seat, signedOut, check } = useSeat(projectId, position === 'researcher' ? terminalId : null, remote);
   const [wanted, setWanted] = useState(false);
   // Whether the pane's CLI kept exiting, and main's reason the owner has asked past (a message or 重试); a reason that has not been is told and
   // holds the start. Both are the pane's own: a box handed another pane (a small card's) takes that pane's, not those of the pane it left.
@@ -274,14 +302,14 @@ export function LeadStart({
   useDictation(terminalId, drawn, box, writable);
   const { paste, dropping, area, chips, button: attachButton } = useAttaching({ terminalId, projectId, box: draft, writable, input: box, hold: holdPane });
   const shown = position ? researcherHints(t) : hints(), hint = useFittingHint(box, shown), hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
-  const agent = seat === 'unreadable' ? null : seat;
-  const block = opening ? undefined : seatBlock(seat, agents, remote, lead), refused = remoteRefusal(agent, remote);
+  const agent = seat === 'unreadable' ? null : seat, local = remote ? null : agent ?? null;
+  const block = opening ? undefined : seatBlock(seat, signedOut, agents, remote, lead), refused = remoteRefusal(agent, remote);
   const begin = (current: AgentProvider, withWords: boolean) => {
     setWanted(false);
     if (withWords) startFirst(terminalId);
     const run = beginLeadStart(terminalId);
     if (run) void startLead(run, projectId, current, remote, split, onAction, withWords, !!position)
-      .catch((error): Notice => ({ text: failedWords(refusal(error).error), retry: true })).then(notice => endLeadStart(run, notice));
+      .catch((error): Notice => ({ text: failedWords(refusal(error).error, local), retry: true })).then(notice => endLeadStart(run, notice));
   };
   // Known whether the CLI can start: the queued message goes with the start, or comes back to the box, where the reason stands.
   const known = block !== undefined;
@@ -317,11 +345,14 @@ export function LeadStart({
     if (event.nativeEvent.isComposing || event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault(); send();
   };
-  const retry = () => { askPast(); setWanted(true); };
+  // After a sign-in main looks at the CLI again first; the button goes meanwhile, so the keyboard stays in the box.
+  const retry = () => { askPast(); setWanted(true); if (seat === null && signedOut) { void check(); box.current?.focus(); } };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
-  const notice = (start?.notice && withCause(start.notice, error)) ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);
-  const line = (starting || opening) && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? lead ? t('正在读取{lead}的设置…', { lead }) : t('正在读取总指挥的设置…')
+  const notice = (start?.notice && withCause(start.notice, error, local)) ?? block ?? refused ?? (told ? { text: failedWords(told, local), retry: true } : exits);
+  const line = (starting || opening) && agent ? t('正在启动 {name}…', { name: labelOf(agent) })
+    : seat === undefined && signedOut ? t('正在检查 {agent}…', { agent: labelOf(signedOut) })
+    : seat === undefined ? lead ? t('正在读取{lead}的设置…', { lead }) : t('正在读取总指挥的设置…')
     : queued && agent ? t('正在检查 {agent}…', { agent: labelOf(agent) }) : null;
   const cli = agent ? labelOf(agent) : t('总指挥'), name = lead ?? cli;
   const notes = draft && [mayHaveArrived(draft) && unsure(), picturesLost(draft, t), readsLost(draft, t)].filter(Boolean);

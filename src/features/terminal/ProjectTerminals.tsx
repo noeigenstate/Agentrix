@@ -139,7 +139,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   }, [projectId]);
   const openLink = useMemo(() => (target: string) => latest.current.onOpenLink(projectId, target), [projectId]);
   // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none. Main's word on the session it
-  // holds goes with it: a pane main holds none on (a restart that failed) is the conversation with its message box again, not the ended session.
+  // holds goes with it: a pane main holds none on (a restart that failed) is the conversation with its message box again, not the ended session,
+  // unless that one broke off and can be gone back into (native-store.ts followMain).
   useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id, terminal.nativeRuntimeSessionId ?? null); }, [terminals]);
   useEffect(() => {
     const node = area.current; if (!node) return;

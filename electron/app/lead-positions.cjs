@@ -2,7 +2,7 @@
 // workspace: every save of the settings, whoever made it, is matched to the panes here. A choice that cannot be followed is taken back.
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { POSITIONS, SEAT_OF, positionPanes } = require('../shared/positions.mjs');
+const { POSITIONS, POSITION_NAMES, SEAT_OF, positionPanes } = require('../shared/positions.mjs');
 const { adapterOf, agentOfModel, legacyRestoreAgent } = require('../features/cli-adapters/registry.cjs');
 
 const SEAT = SEAT_OF.researcher;
@@ -18,7 +18,8 @@ const nameOf = ({ kind, no, task, title }) => (kind === 'task' ? `task ${no}` : 
 // host: the app shell (main.cjs), read on every call.
 function createLeadPositions(host) {
   // asked: the projects a call of split or join is saving, each with what came of it. carrying: by pane, the letters its running turn began with.
-  const asked = new Map(), carrying = new Map();
+  // opening: by project, the answer of its latest split once its conversations are open or the split is taken back.
+  const asked = new Map(), carrying = new Map(), opening = new Map();
   let ready = false;
   const { t } = host, refused = reason => ({ ok: false, reason }), projectOf = id => host.store.projects.find(project => project.id === id);
 
@@ -31,16 +32,38 @@ function createLeadPositions(host) {
     const model = (info.config ?? info.template)?.roles?.[SEAT]?.model;
     return model ? agentOfModel(model) : info.leadAgent;
   }
+  // Why no CLI can be the lead, and so none the Researcher on the lead's model.
+  function noLead({ cliStates = {}, catalogPending, catalogErrors }) {
+    const states = Object.entries(cliStates), ready = states.find(([, state]) => state === 'ready')?.[0];
+    if (!ready) {
+      return states.some(([, state]) => state === 'unknown') ? t('还在查找这台电脑上的编码助手，请稍后再试。')
+        : t('这台电脑上没有可以用的编码助手。先在设置的「编码助手」里安装一个，再分成两个岗位。');
+    }
+    const { label: name } = adapterOf(ready).manifest;
+    if (catalogPending?.[ready]) return t('正在读取 {name} 的模型列表，请稍后再试。', { name });
+    if (catalogErrors?.[ready] === 'auth_required') return t('{name} 还没有登录。先登录它，再分成两个岗位。', { name });
+    return t('还没有读到 {name} 的模型列表。先在团队设置里刷新模型列表，再分成两个岗位。', { name });
+  }
+  // Why the Researcher cannot run on this computer. Being signed out is no reason: its conversation says so itself.
+  function unusable(info) {
+    const chosen = agentFor(info), leadModel = info.effective?.[info.lead]?.model, agent = chosen ?? (leadModel && agentOfModel(leadModel));
+    if (!agent) return noLead(info);
+    const unreadable = !chosen && info.issues?.some(issue => issue.slot === info.lead && issue.unreadable?.field === 'model');
+    if (unreadable) return t('总指挥的模型读不出来。先在团队设置里给总指挥选一个模型。');
+    const name = adapterOf(agent).manifest.label;
+    switch (info.cliStates?.[agent]) {
+      case 'missing': return t('这台电脑上没有找到 {name}，开不了研究员的对话。先安装它，或者给研究员换一个模型。', { name });
+      case 'outdated': return t('{name} 版本过低，开不了研究员的对话。先升级它，或者给研究员换一个模型。', { name });
+      case 'incomplete': return t('{name} 安装不完整，开不了研究员的对话。先重新安装它，或者给研究员换一个模型。', { name });
+      default: return null;
+    }
+  }
   function refusal(project, info) {
     if (!isLocal(project)) return t('SSH 项目只有一个总指挥，不能分成两个岗位。');
     if (!info) return t('团队设置现在读不出来，请稍后再试。');
     if (!info.conductor) return t('先打开指挥家模式，再分成两个岗位。');
     if (conversationPanes(project).length > 1) return t('这个项目开着两个对话。先关掉一个，再分成两个岗位。');
-    const agent = agentFor(info);
-    if (info.cliStates?.[agent] === 'missing') {
-      return t('这台电脑上没有找到 {name}，开不了研究员的对话。先安装它，或者给研究员换一个模型。', { name: adapterOf(agent).manifest.label });
-    }
-    return null;
+    return unusable(info);
   }
 
   // Saves the choice. Null once saved, else why not.
@@ -70,12 +93,42 @@ function createLeadPositions(host) {
     host.typedDrafts.keep(from, null);
   }
 
-  function open(id, start) {
-    Promise.resolve().then(start).catch(error => {
-      host.report(error);
-      if (!host.startupErrors.has(id)) host.startupErrors.set(id, t('没有启动成功。'));
+  const runs = id => { const s = host.sessions.get(id); return !!s && s.status !== 'exited'; };
+  // Takes a split back whose conversation did not open: the saved choice goes back, and that save joins the panes again.
+  function takeBackSplit(project, position, error) {
+    console.error('Position start:', error);
+    const id = project.positions[position], cause = host.startupErrors.get(id), name = t(POSITION_NAMES[position]);
+    let failed;
+    try { failed = choose(project, false); } catch (problem) { host.report(problem); failed = true; }
+    if (failed || positionPanes(project)) {
+      if (!cause) host.startupErrors.set(id, t('没有启动成功。'));
       host.broadcast();
-    });
+      return refused(t('{name}的对话没有开起来，设置也没能改回去。请关掉「两个岗位」再保存一次。', { name }));
+    }
+    host.startupErrors.delete(id);
+    host.broadcast();
+    return refused(cause ? t('{name}的对话没有开起来，项目还是原来的样子。原因：{reason}', { name, reason: t(cause) })
+      : t('{name}的对话没有开起来，项目还是原来的样子。请再试一次。', { name }));
+  }
+  // Opens what a split needs, one after the other.
+  async function openPanes(project, { researcher, manager }) {
+    const stands = () => !host.quitting && projectOf(project.id)?.positions?.researcher === researcher;
+    const open = async (position, start) => {
+      try { await start(); return null; } catch (error) {
+        // Called off, or opened by the page meanwhile.
+        if (!stands() || error?.message === 'session_closed' || runs(project.positions[position])) return null;
+        const answer = takeBackSplit(project, position, error);
+        host.report(new Error(answer.reason));
+        return answer;
+      }
+    };
+    await null;
+    const failed = await open('researcher', () => host.startPosition(project.id, researcher));
+    if (failed || !stands()) return failed ?? { ok: true };
+    // Work handed over needs a manager that runs.
+    if (runs(manager)) return { ok: true };
+    const { threadId, agent = legacyRestoreAgent } = host.store.findTerminal(manager).record.restore ?? {};
+    return await open('manager', () => threadId ? host.nativeSessions.start(manager, { agent, resume: true }) : host.startPosition(project.id, manager)) ?? { ok: true };
   }
   function split(project, info) {
     const manager = conversationPanes(project)[0] ?? project.id, words = wordsIn(manager);
@@ -83,13 +136,9 @@ function createLeadPositions(host) {
     // Reports an earlier join gave to the one lead, still waiting, are the Researcher's again.
     attempt(() => host.letters.handOver(project.id, true));
     attempt(() => moveWords(manager, researcher, words));
+    // At once: what a mode switched on in the same save would tell its conversation is then told with its position, in one note.
     attempt(() => host.renewPosition(manager));
-    open(researcher, () => host.startPosition(project.id, researcher));
-    // Work handed over needs a manager that runs.
-    const s = host.sessions.get(manager), { threadId, agent = legacyRestoreAgent } = host.store.findTerminal(manager).record.restore ?? {};
-    if (!s || s.status === 'exited') {
-      open(manager, () => threadId ? host.nativeSessions.start(manager, { agent, resume: true }) : host.startPosition(project.id, manager));
-    }
+    opening.set(project.id, openPanes(project, { researcher, manager }));
     host.broadcast();
   }
 
@@ -140,6 +189,7 @@ function createLeadPositions(host) {
     // Settings that are gone or cannot be read (`notice`) say nothing of the positions, and joining would stop work for them.
     if (!info || info.routing?.notice || wanted === !!positionPanes(project)) return { ok: true };
     const takeBack = () => attempt(() => { const failed = choose(project, !wanted); if (failed) throw new Error(failed); });
+    if (wanted) opening.delete(project.id);
     const reason = wanted && refusal(project, info);
     if (reason) { takeBack(); return refused(reason); }
     try {
@@ -201,6 +251,13 @@ function createLeadPositions(host) {
 
   return {
     split: projectId => ask(projectId, true),
+    // For the page, whose save may have split the lead already: answers once the conversations are open, or says why the project is as it was.
+    async splitAndOpen(projectId) {
+      const answer = opening.has(projectId) ? { ok: true } : ask(projectId, true), opened = answer.ok && opening.get(projectId);
+      const result = await opened || answer;
+      if (opening.get(projectId) === opened) opening.delete(projectId);
+      return result;
+    },
     join: projectId => ask(projectId, false),
     matchSaved,
     // The project's letters (native-session/letters.cjs), with the start of each heard here.

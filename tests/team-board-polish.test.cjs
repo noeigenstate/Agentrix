@@ -114,7 +114,7 @@ test('the English interface joins and brackets its words with English marks', ()
   const titles = html => [...html.matchAll(/class="seats-state is-warn" title="([^"]*)"/g)].map(match => match[1]);
   const [adjusted] = titles(dialog([{ slot: 'designer', code: 'effort-unsupported', substitute: 'high' }, { slot: 'designer', code: 'fast-unsupported', substitute: false }]));
   assert.match(adjusted, /\w; \w/);
-  const [unused] = titles(dialog([], [], { catalog: [{ model: team.defaults.designer.model, label: 'M', efforts: ['high'], available: false, reason: 'not installed' }] }));
+  const [unused] = titles(dialog([], [], { catalog: [{ model: team.defaults.designer.model, family: 'claude', label: 'M', efforts: ['high'], available: false, reason: 'not installed' }] }));
   assert.match(unused, /^\S.* \(not installed\)$/);
   const { TeamDirectory } = load('src/features/agents/TeamDirectory.tsx'), work = project([task('a')]);
   const labels = [...renderToStaticMarkup(React.createElement(TeamDirectory, { project: work, lead: work.terminals[0], previewOpen: false, onShowRoom() {} }))

@@ -133,6 +133,9 @@ export function shortPath(path: string, max = 32) {
 const CODE = /^[a-z][a-z0-9_.-]*$/i;
 export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(shownName(reason)));
 
+// Whether this code, or its sentence, says that a CLI is not signed in.
+export const asksSignIn = (reason: string) => Object.entries(REASON_WORDS).some(([code, words]) => /_(?:auth|login)_required$/.test(code) && (reason === code || reason === words));
+
 // The codes main gives only as what stopped a switch or a send: errors its runtimes and connections raise, for which it writes no sentence of its own.
 const CAUSE_WORDS: Record<string, string> = {
   resume_unavailable: '上一段对话已无法继续', missing_resume_identity: '没有找到要接着聊的上一段对话', missing_thread: '没有找到要接着聊的上一段对话',

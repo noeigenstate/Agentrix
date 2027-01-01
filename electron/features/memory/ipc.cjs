@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { stat } = require('node:fs/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
@@ -60,9 +61,17 @@ const controlWarning = '项目记录写入失败。插话或停止请求仍会�
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] }
   : { available: false, reason: 'memory_unavailable', ...(op === 'used-seats' && { seats: [] }) };
+// Whether no Git can run here, as opposed to one that did not answer: no such program, or the stand-in macOS has for it, which ends with an error.
+function gitMissing() {
+  try { execFileSync('git', ['--version'], { stdio: 'ignore', timeout: 2000, windowsHide: true }); return false; }
+  catch (error) { return error.code === 'ENOENT' || Number.isInteger(error.status); }
+}
 // Without its place a write has no queue to wait in either: what it carried is lost.
-const withoutPlace = (op, data) => op !== 'write' ? unavailable(op)
-  : { available: false, ...((data.entries?.length || data.facts?.length || data.change) && { reason: 'memory_location_unknown' }) };
+function withoutPlace(op, data) {
+  if (op !== 'write') return unavailable(op);
+  const lost = data.entries?.length || data.facts?.length || data.change;
+  return { available: false, ...(lost && { reason: gitMissing() ? 'memory_git_missing' : 'memory_location_unknown' }) };
+}
 const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(Object.hasOwn(runReads, op) && { view: null }) });
 
 // What a failure is called in the diagnostic log and to the owner: codes and an error's name. Its message can quote a record or a path.
@@ -90,6 +99,9 @@ function writeWarning(error) {
   const known = knownWarning(error);
   if (known) return known;
   const { code, reason, name, errcode } = error;
+  if (reason === 'memory_git_missing') {
+    return '有些项目记录未能保存。没有找到可用的 Git，而这个项目的记录位置只有 Git 能确定。对话不受影响；装好 Git 并重新打开 Kapelo 之前，这个项目的对话和任务不会记入项目记录。';
+  }
   if (reason === 'memory_location_unknown') {
     return '有些项目记录未能保存。没能从 Git 得知此项目的记录位置，Git 可能没有及时回应。对话不受影响；若仍出现，请确认 Git 能在此项目文件夹中运行。';
   }
@@ -484,7 +496,7 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
   const clearTimer = timers?.clearTimeout ?? clearTimeout;
   const requestSignal = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
   const spawnWorker = startWorker ?? (() => new Worker(__filename, { workerData: { memoryHost: true, userData, requestSignal } }));
-  let worker, id = 0, closing;
+  let worker, id = 0, closing, toldGitMissing = false;
   const fail = (thread, cause) => {
     if (worker !== thread) return;
     worker = null;
@@ -558,7 +570,12 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
   // An app that closes has no window left for the notice; the log still tells what was not saved.
   const notSaved = cause => {
     log?.({ event: 'memory_write_failed', reason: failureCause(cause) });
-    if (!closing) report?.(writeWarning(cause));
+    if (closing) return;
+    // Every record meets a missing Git until the app is opened again: it is said once.
+    const gitless = cause.reason === 'memory_git_missing';
+    if (gitless && toldGitMissing) return;
+    toldGitMissing ||= gitless;
+    report?.(writeWarning(cause));
   };
   const record = (project, cwd, data, folder) => void openProjectMemory(project, 'write', data, cwd, folder).then(result => {
     if (result.reason && !result.available && !result.spooled) notSaved(result);

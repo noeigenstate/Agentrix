@@ -261,8 +261,9 @@ function watchRoutingRoot(root, onChange, initial, pollers) {
 class RoutingStore {
   constructor({ dataDir, guideFile, getProjects = () => [], loaded = () => true, getAgents = () => ({}), routingNote = () => '', changed = () => {}, report = () => {},
     getModels = () => [], modelProbes = {}, readRemoteModels, checkRemote, now = Date.now, seatSession = () => null, getUsedSeats = () => [], getUsedSeatsAsync = null,
-    freshProbes = modelProbes, roleStarting = () => false, positionOf = () => null }) {
-    Object.assign(this, { dataDir, getProjects, loaded, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now, roleStarting, positionOf });
+    freshProbes = modelProbes, roleStarting = () => false, positionOf = () => null,
+    translate = (text, values) => text.replace(/\{(\w+)\}/g, (_all, key) => values[key]) }) {
+    Object.assign(this, { dataDir, getProjects, loaded, getAgents, routingNote, changed, report, getModels, seatSession, getUsedSeats, getUsedSeatsAsync, now, roleStarting, positionOf, translate });
     this.renderedDir = path.join(dataDir, 'routing', 'rendered');
     this.optionsFile = path.join(dataDir, 'routing-settings.json');
     const options = loadOptions(this.optionsFile, report);
@@ -346,6 +347,8 @@ class RoutingStore {
     if (!changed.length) return;
     this.agentStates = states;
     for (const id of changed) this.modelCatalog.forgetError(id);
+    // Before the publication, which then says that the list is being read.
+    this.readLeadLists();
     try { this.publish(null); } catch (error) { this.report(error); }
   }
 
@@ -389,9 +392,22 @@ class RoutingStore {
   }
 
   // The same catalog, asked for this CLI alone.
-  readList(id, refresh) {
+  readList(id, refresh, reason = 'manual') {
     const { probes } = this.modelCatalog;
-    return Object.assign(Object.create(this.modelCatalog), { probes: { [id]: () => probes[id](refresh) } }).refresh('manual');
+    return Object.assign(Object.create(this.modelCatalog), { probes: { [id]: () => probes[id](refresh) } }).refresh(reason);
+  }
+
+  // A CLI whose manifest names no model (`fallback`) can lead only once its list is read. It is read as soon as no other CLI can lead, and nobody
+  // waits for it: the window hears of it as of any list. A failed read is made up for at the next call, after a minute at the earliest.
+  readLeadLists() {
+    if (this.closed) return;
+    const agents = this.getAgents(), { probes } = this.modelCatalog;
+    // One nobody has looked for yet may lead without any list.
+    if (agentIds().some(id => agents[id]?.installed == null)) return;
+    const installed = Object.fromEntries(agentIds().map(id => [id, agents[id].installed]));
+    for (const id of modelSeats.leadsToRead(installed, this.modelCatalog.rows())) {
+      if (probes[id] && modelSeats.cliStateOf(agents, id) === 'ready') this.readList(id, false, 'dialog').catch(this.report);
+    }
   }
 
   // Refresh shares an open read only when a program of the installed version answers it. Any other read ends first, so one process runs.
@@ -689,7 +705,7 @@ class RoutingStore {
         usable[agent] = listed && !absent[agent];
         installed[agent] = !errors[agent] && listed;
         if (!installed[agent] && (errors[agent] || timestamps[agent] !== null)) {
-          remoteRefusals[agent] = checks.get(agent)?.reason || `远端 ${adapterOf(agent).manifest.label} 未返回可用模型。`;
+          remoteRefusals[agent] = checks.get(agent)?.reason || this.translate('远端 {agent} 未返回可用模型。', { agent: adapterOf(agent).manifest.label });
         }
         catalogAt[agent] = timestamps[agent];
         catalogPending[agent] = !!pending[agent];

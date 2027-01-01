@@ -5205,5 +5205,22 @@
   "不全会说明": "It says when files may be missing",
   "如果有改动可能没列出来，任务里会写明“这份清单可能不全”。": "When some changes may not be listed, the task says “This list may be incomplete”.",
   "一次两个任务": "Two tasks at once",
-  "工程经理一次处理两个任务时，改过的文件在两个任务里都能找到。": "When the Engineering Manager works on two tasks at once, both tasks list the changed files."
+  "工程经理一次处理两个任务时，改过的文件在两个任务里都能找到。": "When the Engineering Manager works on two tasks at once, both tasks list the changed files.",
+  "有些项目记录未能保存。没有找到可用的 Git，而这个项目的记录位置只有 Git 能确定。对话不受影响；装好 Git 并重新打开 Kapelo 之前，这个项目的对话和任务不会记入项目记录。": "Some project records could not be saved. No working Git was found, and only Git can tell where this project's records belong. The conversation is not affected. Until you install Git and reopen Kapelo, this project's conversations and tasks are not added to its records.",
+  "还在查找这台电脑上的编码助手，请稍后再试。": "Still looking for coding assistants on this computer. Try again in a moment.",
+  "这台电脑上没有可以用的编码助手。先在设置的「编码助手」里安装一个，再分成两个岗位。": "No coding assistant on this computer can be used. Install one under Coding assistants in Settings, then split into two positions.",
+  "正在读取 {name} 的模型列表，请稍后再试。": "Reading the {name} model list. Try again in a moment.",
+  "{name} 还没有登录。先登录它，再分成两个岗位。": "{name} is not signed in. Sign in, then split into two positions.",
+  "还没有读到 {name} 的模型列表。先在团队设置里刷新模型列表，再分成两个岗位。": "The {name} model list has not been read yet. Refresh the model lists in the team settings, then split into two positions.",
+  "总指挥的模型读不出来。先在团队设置里给总指挥选一个模型。": "The Orchestrator's model cannot be read. Choose a model for the Orchestrator in the team settings first.",
+  "{name} 版本过低，开不了研究员的对话。先升级它，或者给研究员换一个模型。": "{name} is too old, so the Researcher's conversation cannot open. Update it, or choose another model for the Researcher.",
+  "{name} 安装不完整，开不了研究员的对话。先重新安装它，或者给研究员换一个模型。": "The {name} installation is incomplete, so the Researcher's conversation cannot open. Reinstall it, or choose another model for the Researcher.",
+  "{name}的对话没有开起来，设置也没能改回去。请关掉「两个岗位」再保存一次。": "The {name}'s conversation did not open, and the setting could not be changed back. Turn off Two positions and save again.",
+  "{name}的对话没有开起来，项目还是原来的样子。原因：{reason}": "The {name}'s conversation did not open, and the project is as it was. Reason: {reason}",
+  "{name}的对话没有开起来，项目还是原来的样子。请再试一次。": "The {name}'s conversation did not open, and the project is as it was. Try again.",
+  "保存的模型「{value}」不是有效的模型名，请选择一个模型。": "The saved model “{value}” is not a valid model name. Choose a model.",
+  "保存的强度「{value}」无法识别，请选择一个强度。": "The saved effort “{value}” is not recognized. Choose an effort.",
+  "保存的速度「{value}」无法识别，请选择一个速度。": "The saved speed “{value}” is not recognized. Choose a speed.",
+  "远端 {agent} 未返回可用模型。": "{agent} on the server returned no available models.",
+  "{name} 已经安装，但还没有登录。请在终端运行 {command} 并按提示登录，然后点「重试」。": "{name} is installed but not signed in. Run {command} in a terminal, follow the sign-in prompts, then click Retry."
 }

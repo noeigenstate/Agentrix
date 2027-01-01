@@ -203,6 +203,13 @@ function defaultsFor(installed, models = [], seatIds = TEAM_ROLES) {
   }));
 }
 
+// The installed CLIs that give a default lead only once their list is read, while no other one gives any.
+function leadsToRead(installed, models) {
+  const [lead] = TEAM_ROLES;
+  if (defaultsFor(installed, models, [lead])[lead]) return [];
+  return adapters().filter(({ manifest }) => installed[manifest.id] && canLead(manifest)).map(({ manifest }) => manifest.id);
+}
+
 function effective(defaults, global = {}, project = {}) {
   return structuredClone({ ...defaults, ...global, ...project });
 }
@@ -301,20 +308,21 @@ function seatCliIssue(slot, family, row, models, state = {}) {
   return null;
 }
 
+// `reason` is English, for the agents. `unreadable` names the value that means nothing, for the window to word.
 // An issue's `substitute` is what runs instead of the choice. A refused depth has none: only the lead opens without its depth.
 function seatIssues(map, models, remote = false, state = {}) {
   const issues = [], lead = state.lead ?? TEAM_ROLES[0];
   for (const [slot, seat] of Object.entries(map)) {
     if (!validModel(seat.model)) {
       // No CLI is at fault, so none is named.
-      issues.push({ slot, code: 'cli-refused', reason: unreadableSeat(seat) });
+      issues.push({ slot, code: 'cli-refused', reason: unreadableSeat(seat), unreadable: unreadableValue(seat) });
       continue;
     }
     const row = models.find(row => row.model === seat.model);
     const { manifest } = adapterOfModel(seat.model), family = manifest.id;
     const cliIssue = seatCliIssue(slot, family, row, models, state);
     const unreadable = unreadableSeat(seat), badEffort = !EFFORT.test(seat.effort);
-    if (unreadable && !badEffort) issues.push({ slot, code: 'cli-refused', family, reason: unreadable });
+    if (unreadable && !badEffort) issues.push({ slot, code: 'cli-refused', family, reason: unreadable, unreadable: unreadableValue(seat) });
     if (cliIssue) issues.push(cliIssue);
     else if (!row || row.listed === false) issues.push({ slot, code: 'model-unlisted', family, model: seat.model, substitute: seat.model });
     if (badEffort || effortRuledOut(seat.effort, row)) {
@@ -346,5 +354,5 @@ const seatStop = (seat, row) => unreadableValue(seat)
   ?? (effortRuledOut(seat.effort, row) ? { field: 'effort', value: seat.effort, model: seat.model, efforts: [...row.efforts] } : null);
 
 module.exports = { cleanSeat, unreadableSeat, startSeat, writtenSeat, lowerSeat, seatStop, cleanStoredSeats, defaultEffortFor, depthsOf, modelsOf,
-  cliStateOf, absentClis, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
+  cliStateOf, absentClis, modelIdentity, catalog, defaultsFor, leadsToRead, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, seatUnavailableMessage, rankOf };

@@ -83,6 +83,14 @@ export function AgentsSettings({ agents, onChange, visible = true }: { agents: A
     void nativeBridge()?.keyStatus().then(status => { if (active && status.ok) setKeySaved(status.value.saved); }).catch(() => {});
     return () => { active = false; };
   }, [visible]);
+  // Main looks again for a missing program when it is asked and tells the window what it found, so coming back from an installer is enough.
+  const missing = !!agents && !(agents.npm && settingsAdapters.every(({ manifest }) => agents[manifest.id]?.installed));
+  useEffect(() => {
+    if (!visible || !missing || !api?.getAgents) return;
+    const ask = () => void api.getAgents().catch(() => {});
+    ask(); window.addEventListener('focus', ask);
+    return () => window.removeEventListener('focus', ask);
+  }, [visible, missing]);
   const [error, setError] = useState('');
   const install = async (agent: AgentProvider) => {
     setPending(true); setError('');

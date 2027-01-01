@@ -45,7 +45,8 @@ import { BoxWords, onlyWords } from './composer-text.ts';
 import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
 import { NativeCutOff } from './NativeCutOff';
-import { dismissNative, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry } from './native-store.ts';
+import { goesOn } from '../reading/result-round.ts';
+import { dismissNative, failureResent, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry, type TakenModel } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard } from './NativeRequestCard';
 import { TaskLine } from './TaskLine';
@@ -219,6 +220,20 @@ function useNewRequests(ids: readonly string[], quiet: boolean) {
   return next.fresh;
 }
 
+// The earlier rounds that failed before any reply, each at the message it left unanswered, so a newer round takes neither the reason nor the retry with it.
+// The newest turn's own failure is told at the conversation's end, and one main went on from by itself (继续) is the round's that went on.
+type Result = NonNullable<ReturnType<typeof latestResult>>;
+type FailedRound = { turnId: string; at: number | null; result: Result; resent: boolean };
+function failedRounds({ failures = [], items, turn }: TakenModel, entries: readonly ConversationEntry[], agent: string): FailedRound[] {
+  return (turn.status === 'failed' ? failures.slice(0, -1) : failures).flatMap(({ turnId, said, resent = false }) => {
+    const end = entries.reduce((last, { id }, index) => items[id]?.turnId === turnId ? index : last, -1), next = entries.slice(end + 1).find(({ role }) => role === 'user');
+    if (end < 0 || next?.internal && goesOn(next.text)) return [];
+    const round = entries.slice(0, end + 1).filter(entry => !isNotice(entry));
+    const result = latestResult(round, { idle: true, interrupted: false, failure: endedWords(said, agent) ?? turnFailed(agent) });
+    return result?.unanswered ? [{ turnId, at: entries[end].at, result, resent }] : [];
+  });
+}
+
 // Everything the conversation and the lines at its end are drawn from; the handlers are steady (useSteady).
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
@@ -229,7 +244,7 @@ type ConversationView = {
   // open: a message can go; writable: the draft can be changed, also while a switch takes no message; locked: a switch is under way, so the old session's
   // requests wait unanswered (main settles them as it stops that session).
   open: boolean; writable: boolean; locked: boolean; working: boolean; stopping: boolean; waiting: boolean;
-  settled: boolean; result: ReturnType<typeof latestResult>; unanswered: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
+  settled: boolean; result: Result | null; unanswered: Result | null; failedBefore: readonly FailedRound[]; stopped: boolean; unknown: boolean;
   startLine: string | null; errorLine: string | null; denial: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
   // The members' receipts of the lead's messages that went to them as well (withMembers), and whether the card is hidden (its clocks wait).
   receipts: LeadReceipts; paused: boolean;
@@ -245,7 +260,7 @@ type ConversationView = {
   // Whether the owner follows the end, and how the view stops following it, under one identity.
   reader: { atEnd: () => boolean; hold: () => void };
   onError: (message: string) => void; onOpenLink: (target: string) => void; setError: (message: string | null) => void;
-  quoteMessage: (who: string, words: string) => void; continueWith: (prefill?: string) => void; retry: (request: string) => void;
+  quoteMessage: (who: string, words: string) => void; continueWith: (prefill?: string) => void; retry: (of: Result, turnId?: string) => void;
   whyCard: (messageId: string) => string; resendPrompt: (prompt: PendingPrompt) => void; discardPrompt: (prompt: PendingPrompt) => void; sendNow: () => void; showEarlier: () => void;
 };
 
@@ -271,8 +286,8 @@ function conversationOf(view: ConversationView) {
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
   // An answer has its round's checks behind its tags; a round that closed on none lists them here.
   // A round a "!" line drove has no message to send again, so it offers no retry (nor any other action under it).
-  const actionsOf = (of: NonNullable<typeof result>) =>
-    <ResultActions result={of} projectId={projectId} canSend={open} writes={!view.toManager} onContinue={view.continueWith} onRetry={() => view.retry(of.request)} onError={view.setError} />;
+  const actionsOf = (of: Result, turnId?: string) =>
+    <ResultActions result={of} projectId={projectId} canSend={open} writes={!view.toManager} onContinue={view.continueWith} onRetry={() => view.retry(of, turnId)} onError={view.setError} />;
   // A Researcher whose CLI cannot run fails at its first message: one that has never answered offers the way back to one lead there.
   const join = view.toResearcher && unanswered && !entries.some(({ role, notice }) => role === 'assistant' && !notice) && joinButton(t, projectId, view.onError);
   const resultActions = result && !shellRound(entries) && <>{result.kind === 'code' && !result.answered && <ResultChecks result={result} />}{actionsOf(result)}</>;
@@ -282,7 +297,9 @@ function conversationOf(view: ConversationView) {
   // While the message that opened the round is not in the conversation yet, no turn there is the round's: the line stands under that message from the start.
   const statusInTurn = !wakes && turnOpen(entries) && !last?.notice && pending.prompts.every(({ id }) => pending.queued.has(id) && id !== model.opener);
   // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
-  const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
+  const failures = view.failedBefore.map(({ turnId, at, result: of, resent }) => ({ key: `failed:${turnId}`, at,
+    node: <div className="native-tail"><p className="form-error">{of.failure}</p>{!resent && actionsOf(of, turnId)}</div> }));
+  const inserts = [...view.roomInserts, ...failures, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
     node: <PendingPromptEntries prompts={[message]} receipts={prompt => view.receipts.get(prompt.id)}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} missing={prompt => pending.missing.get(prompt.id)} resendBlocked={!open || !hasContent(message)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
     projectId={projectId} onError={view.onError}
@@ -925,9 +942,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Only the owner's click on a message's 引用 gets to quoteMessage.
   const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(ownWords(words)); if (excerpt) { revise({ quote: { who, excerpt } }); input.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !textNow()) edit(prefill); input.current?.focus(); });
-  const retry = useSteady((request: string) => {
-    const asks = latest?.asks ?? [];
+  // turnId: the earlier round sent again; left out, it is the newest. Its words stay where it stands, and its retry goes with what is sent.
+  const failedBefore = useMemo(() => failedRounds(model, entries, agent),
+    [model.failures, model.items, turnStatus, entries, agent]); // eslint-disable-line react-hooks/exhaustive-deps -- what it reads of the model
+  const retry = useSteady(({ request, asks }: Result, turnId: string | undefined = failed ? model.failures?.at(-1)?.turnId : undefined) => {
     if (asks.some(ask => ask.imagesOmitted)) return;
+    if (turnId) failureResent(terminalId, turnId);
     // Messages with a video or files go again one by one, as each names its own; one that lacks some pictures waits for the owner.
     if (asks.some(ask => { const { video, files: named } = splitNotes(ask.text); return !!video || named.length > 0; })) for (const { text: words, images = [] } of asks) {
       const again: Draft = { ...blankDraft(), ...apart({ text: words, images: [...images] }) };
@@ -979,8 +999,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, firstModel, entries, grouped, pending, change, decision, roleAwaiting, speaker,
-    open, writable, locked, working, stopping, waiting, settled, result, unanswered, stopped, unknown, startLine, errorLine, denial, retrying, noticeLine, checkNotice, roomInserts, receipts,
-    paused, waitingFor, restoring, newRequests, start: tail.earlier, toManager, toResearcher: position === 'researcher', earlier, morePages: tail.hasEarlier, ready, content, reader,
+    open, writable, locked, working, stopping, waiting, settled, result, unanswered, failedBefore, stopped, unknown, startLine, errorLine, denial, retrying, noticeLine, checkNotice,
+    roomInserts, receipts, paused, waitingFor, restoring, newRequests, start: tail.earlier, toManager, toResearcher: position === 'researcher', earlier, morePages: tail.hasEarlier, ready, content, reader,
     onError, onOpenLink, setError, quoteMessage, continueWith, retry, whyCard, resendPrompt, discardPrompt, sendNow, showEarlier, leadsTo };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
   // its working line's clock waits, and then not until it shows.
