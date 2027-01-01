@@ -5152,5 +5152,17 @@
   "有些项目记录未能保存。没能从 Git 得知此项目的记录位置，Git 可能没有及时回应。对话不受影响；若仍出现，请确认 Git 能在此项目文件夹中运行。": "Some project records could not be saved. Git did not say where this project's records belong; it may not have answered in time. The conversation is not affected. If this continues, check that Git runs in this project folder.",
   "有些项目记录可能未能保存。保存记录的后台程序意外停止，下一条记录会重新启动它。对话不受影响。": "Some project records may not have been saved. The background process that saves them stopped unexpectedly; the next record starts it again. The conversation is not affected.",
   "有些项目记录未能保存。其中有内容不符合记录的格式要求，已被拒绝。对话不受影响；若仍出现请联系支持。": "Some project records could not be saved. Part of their content does not fit the record format and was refused. The conversation is not affected; contact support if this continues.",
-  "有些项目记录未能保存（原因：{cause}）。请重新打开项目，若仍出现请联系支持。": "Some project records could not be saved (reason: {cause}). Reopen the project and contact support if this continues."
+  "有些项目记录未能保存（原因：{cause}）。请重新打开项目，若仍出现请联系支持。": "Some project records could not be saved (reason: {cause}). Reopen the project and contact support if this continues.",
+  "失败都说原因": "Failures say why",
+  "消息没发成功时，对话里总会写明原因，并给出重试。程序被卸载、没有权限或已损坏，也会直说该怎么办。": "A message that fails now always shows its reason in the conversation, with a retry. A program that was removed, refused or damaged is named as such, with what to do next.",
+  "更新后有交代": "Nobody lost in an update",
+  "更新或重启打断了成员时，总指挥只收到一条通知，写明每个成员的名字、任务和最后说的话。": "When an update or restart cuts members off, the Orchestrator gets one notice with each member's name, task and last words.",
+  "引用跳得准": "Quotes jump to the right place",
+  "点成员回答上方的引用，再远的消息也能跳到，到了才亮起。重新载入或重启以后同样有效。": "A click on the quote above a member's answer reaches its message however far back it is, and lights it up on arrival. It also works after a reload or restart.",
+  "闲时更省电": "Lighter at rest",
+  "流程图动几秒就停下，鼠标移上去再动。成员工作时，界面占用也降到原来的三分之一以下。": "Flowcharts rest after a few seconds and move again under the pointer. While members work, the window needs less than a third of the effort it did.",
+  "点名就参加": "Named researchers take part",
+  "你在消息里点名或指定人数，就按你说的来，不再被已保存的讨论设置拒绝。": "Researchers you name in a message, or the number you ask for, now always win over the saved discussion setting.",
+  "快捷键更稳妥": "Safer shortcuts",
+  "终端要用的按键（比如 Ctrl+C）不能再设成快捷键。保存团队设置后，键盘焦点会回到原处。": "Keys a terminal needs, such as Ctrl+C, can no longer become app shortcuts. After saving the team, the keyboard focus returns to where it was."
 }

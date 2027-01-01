@@ -31,7 +31,7 @@ function page(t, { place, top = 9000, height = 10_000, motion = 'smooth', press,
   const draw = () => h.render('ReplyQuote', { asks: [{ id: 'u', text: 'which colour?', at: 0 }], projectId: 'p' }).result.props;
   const tell = (set, value) => { for (const each of [...set]) each.run(value); };
   return Object.assign(p, { view, inside, field, quote,
-    click: () => draw().onClick({ target: { closest: none }, currentTarget: quote }), looking: () => draw()['aria-busy'] === true,
+    click: detail => draw().onClick({ target: { closest: none }, currentTarget: quote, detail }), looking: () => draw()['aria-busy'] === true,
     // The reader: an event of theirs at a node, and whether it was kept from everybody else.
     does(name, target, more = {}) { const event = Object.assign(new Event(name, { cancelable: true }), more); Object.defineProperty(event, 'target', { value: target }); doc.dispatchEvent(event); return event.defaultPrevented; },
     async frame() { for (const run of frames.splice(0)) run(); await settle(); },
@@ -120,6 +120,12 @@ function tailOf(t, list, remote) {
   const render = () => { const { result } = h.render('useVisibleTail', state.list, 's', { current: node }, state.stuck, () => { state.stuck = false; }, remote); drawings.push(result.visible.length); return result; };
   return { state, drawings, render };
 }
+
+test('a double click is one: its second press does not end the search', async t => {
+  const p = page(t, { place: 3000, press: () => new Promise(() => {}) }); p.click(1); p.click(2);
+  assert.equal(p.looking(), true);
+  p.click(1); assert.equal(p.looking(), false);
+});
 
 test('what is loaded is drawn up to the message in one step, with a page before it, and stays drawn until the reader is back at the end', async t => {
   const h = tailOf(t, entries(1200)), way = new AbortController();

@@ -163,7 +163,7 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
   const jump = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as Element;
     if (target.closest('button:not(.reply-quote-text), .reply-quote-item:not([data-ask])')) return;
-    if (search.current) { search.current.abort(); return; }
+    if (search.current) { if (!(event.detail > 1)) search.current.abort(); return; }
     // A line that led nowhere names no message any more: what it named then is still the one asked for.
     const line = quoteLine(target), asked = line?.dataset.ask ?? asks[0].id;
     jumpTo(event.currentTarget, () => line?.dataset.ask ?? asked, way => { search.current = way; setLooking(!!way); });
