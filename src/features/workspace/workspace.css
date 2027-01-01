@@ -178,7 +178,7 @@
   .focus-mode .project-panel.has-activity .activity-pane { top: var(--panel-pad); padding-top: 6px; --activity-head-end: 36px; }
   .focus-mode .project-panel.has-activity::before { height: var(--panel-pad); }
 }
-/* Between the explorer and the pane a 1024px window leaves the conversation 460px: its side margins (37px each) give way there, so its words and code get 50px more. */
+/* Between the explorer and the pane a 1024px window leaves the conversation 424px: its side margins (37px each) give way there, so its words and code get 50px more. */
 @media (min-width: 1001px) {
   @container project-slot (max-width: 820px) { .focus-mode .project-panel.has-activity .reading-view { --reading-left: 12px; --reading-right: 12px; } }
 }

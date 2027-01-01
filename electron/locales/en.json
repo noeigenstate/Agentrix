@@ -5046,7 +5046,7 @@
   "有不同意见": "Objection",
   "没有完成": "Not done",
   "原来的工作": "Earlier work",
-  "{done} / {all} 部分已交回": "{done} / {all} parts back",
+  "{done} / {all} 部分已交回": "{done} of {all} parts back",
   "{count} 个没有完成": "{count} not done",
   "最近汇报": "Last report",
   "各部分": "Parts",
@@ -5168,5 +5168,15 @@
   "看这个任务": "Show this task",
   "正在商量": "Being settled",
   "已暂停": "Paused",
-  "需要你": "Needs you"
+  "需要你": "Needs you",
+  "需要你回答": "Needs your answer",
+  "项目列表": "Projects",
+  "还有 {count} 个项目": "and {count} more",
+  "对话": "Conversation",
+  "{count} 个任务需要你": "Needs you: {count}",
+  "接下来": "Next",
+  "新结果": "New results",
+  "有新结果": "New result",
+  "更早": "Earlier",
+  "在 Git 中打开": "Open in Git"
 }

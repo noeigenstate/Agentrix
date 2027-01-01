@@ -9,7 +9,7 @@ import { followTeamMode, subscribeTeamMode, teamMode } from './team-mode.ts';
 import { memberSeat, roomMention } from './team-directory.ts';
 import { MEMBER_WINDOW, runIdOf, type MemberWindowRequest } from './member-window.ts';
 import { currentLanguage, t } from '../../shared/i18n';
-import { openTasks } from '../manager-work/work-list.ts';
+import { useNeeds } from '../manager-work/needs.ts';
 import { positionPanes } from '../../../electron/shared/positions.mjs';
 
 // With two positions the members are the Engineering Manager's, so its pane is their window's lead, and the owner addresses none of them by an @.
@@ -30,11 +30,12 @@ function ahead<P extends object>(read: () => Promise<ComponentType<P>>) {
 const teamDirectory = ahead(() => import('./TeamDirectory').then(module => module.TeamDirectory));
 // The manager and its tasks stand in the directory's place where the lead is two positions.
 const managerWork = ahead(() => import('../manager-work/ManagerWork').then(module => module.ManagerWorkPanel));
+const managerFoot = ahead(() => import('../manager-work/ManagerWork').then(module => module.ManagerFoot));
 const memberWindow = ahead(() => import('./MemberWindow').then(module => module.MemberWindow));
 function useCodeAhead() {
   useEffect(() => {
     if (typeof requestIdleCallback !== 'function') return;
-    const idle = requestIdleCallback(() => { for (const { load } of [teamDirectory, managerWork, memberWindow]) load().catch(() => {}); });
+    const idle = requestIdleCallback(() => { for (const { load } of [teamDirectory, managerWork, managerFoot, memberWindow]) load().catch(() => {}); });
     return () => cancelIdleCallback(idle);
   }, []);
 }
@@ -74,13 +75,14 @@ function useMemberWindow(projectIds: string, calls: { projectId: string; termina
   return { request, close };
 }
 
-// Conductor mode: the team's member directory (every member, the folded lists and 团队与模型); with two positions the manager and its tasks, counted by those still open. A single model keeps the detailed
+// Conductor mode: the team's member directory (every member, the folded lists and 团队与模型); with two positions the manager's tasks, counted by those that need
+// the owner, and the manager itself under every tab (foot). A single model keeps the detailed
 // Orchestrator block and its sub-agents by model. The lead follows the selected lead pane (the owner's split shell, focused, is not one: the
 // lead card, 主模型 and the member window keep the lead pane picked before it); worker rows span the whole project.
 // previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
 export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRoomAlways, children }: {
   project: Project; previewOpen?: boolean; onShowRoom?: () => Promise<boolean>;
-  children: (agent: { panel: ReactNode; running: number }) => ReactNode;
+  children: (agent: { panel: ReactNode; running: number; foot: ReactNode }) => ReactNode;
 }) {
   const terminals = project.terminals;
   const lastLead = useRef<string | null>(null);
@@ -93,9 +95,9 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
   const mention = (seat: string) => void (async () => { close(false); if (previewOpen && !await onShowRoom()) return; roomMention({ projectId: project.id, action: 'add', seat }); })();
   const directory = useRef<ReturnType<typeof teamDirectory.now> | null>(null);
   if (conductor && !members.split) directory.current ??= teamDirectory.now();
-  const work = useRef<ReturnType<typeof managerWork.now> | null>(null);
-  if (members.split) work.current ??= managerWork.now();
-  const Directory = directory.current, Work = work.current;
+  const work = useRef<ReturnType<typeof managerWork.now> | null>(null), under = useRef<ReturnType<typeof managerFoot.now> | null>(null), needs = useNeeds(project);
+  if (members.split) { work.current ??= managerWork.now(); under.current ??= managerFoot.now(); }
+  const Directory = directory.current, Work = work.current, Foot = under.current;
   const panel = members.split && Work ? <Suspense fallback={null}><Work project={project} language={currentLanguage()} onShowRoom={onShowRoom} /></Suspense>
     : conductor && Directory
     ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} onShowRoom={onShowRoom} /></Suspense>
@@ -103,8 +105,9 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
       <MainModelGroup terminal={selected} />
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />
     </>;
+  const foot = members.split && Foot ? <Suspense fallback={null}><Foot project={project} language={currentLanguage()} onShowRoom={onShowRoom} /></Suspense> : null;
   return <>
-    {children({ panel, running: members.split ? openTasks(project.work).length : countRunning(callSources(terminals)) })}
+    {children({ panel, foot, running: members.split ? needs : countRunning(callSources(terminals)) })}
     {request && <Suspense fallback={null}>
       <request.Window key={request.serial} project={project} lead={members.lead} request={request} onClose={close} onMention={members.split ? undefined : mention} />
     </Suspense>}

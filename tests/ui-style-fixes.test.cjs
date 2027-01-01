@@ -25,9 +25,10 @@ async function drawnPage(t, body, sheets, scale = 1) {
   return page;
 }
 
-// 10 or more Git changes, or a narrow window: the tabs leave the actions no room beside them.
-const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400px"><div class="explorer-content"><header class="explorer-title"><h2>项目</h2></header>
-  <div class="explorer-bar"><div class="explorer-tabs"><button>Agent${agent}</button><button>文件</button><button>Git${git}</button></div>
+// The tabs fill their row, so at every width the actions lie under them, over the tree's first row.
+const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400px"><div class="explorer-content">
+  <header class="explorer-title"><div class="column-switch"><h2><button class="column-name"><span>项目</span></button></h2></div></header>
+  <div class="explorer-bar"><div class="explorer-tabs"><button><span>Agent</span>${agent}</button><button><span>文件</span></button><button><span>Git</span>${git}</button></div>
   <div class="explorer-tools">${'<button class="icon-button"></button>'.repeat(3)}</div></div>
   <div class="file-tree"><button class="tree-row">.git</button><button class="tree-row">src</button></div></div></aside>`;
 const count = value => `<span class="explorer-tab-count">${value}</span>`;
@@ -36,7 +37,7 @@ const reaches = (page, [x, y], name) => page.evaluate(([x, y, name]) => !!docume
 
 // The explorer drawn with the tree's own pointer handler, and what its tests read off it.
 async function explorerPage(t) {
-  const page = await drawnPage(t, '<main></main>', ['features/files/files.css']);
+  const page = await drawnPage(t, '<main></main>', ['features/files/files.css', 'features/files/column-head.css']);
   // The markup is static, so the tree's own pointer handler is put on it by hand.
   const { keepTools } = rendererLoader({ '@phosphor-icons/react': {}, './file-icons': {}, './ExplorerFileActions': {}, './GitPanel': {} }, /^\.{1,2}\//)('src/features/files/ProjectExplorer.tsx');
   await page.evaluate(`document.querySelector('main').addEventListener('pointermove', event => {
@@ -45,43 +46,35 @@ async function explorerPage(t) {
   const look = () => page.evaluate(() => {
     const box = name => document.querySelector(name).getBoundingClientRect(), tabs = box('.explorer-tabs'), tools = box('.explorer-tools'), row = box('.tree-row');
     const hit = document.elementFromPoint(tools.right - 14, row.top + 1), middle = at => (at.top + at.bottom) / 2;
-    return { level: middle(box('.explorer-tools button')) - middle(tools.top >= tabs.bottom ? row : tabs),
+    return { level: middle(box('.explorer-tools button')) - middle(row),
       gap: box('.file-tree').top - tabs.bottom, wrapped: tools.top >= tabs.bottom, right: tools.right === box('.explorer-bar').right, hit: hit.closest('.explorer-tools') ? 'tools' : 'tree' };
   });
-  // Draws the bar at a window width and measures the width its tabs and actions need side by side; with `spare`, the sidebar is set from
-  // that measure to leave them exactly so many px more (or, below 0, less), whatever the platform's font.
-  const show = async (width, agent, git, spare) => {
+  // Draws the bar at a window width; with `side`, in a sidebar that wide.
+  const show = async (width, agent, git, side) => {
     await page.setViewportSize({ width, height: 800 });
     await page.locator('main').evaluate((main, html) => { main.innerHTML = html; }, explorer(agent, git));
-    const fit = await page.evaluate(spare => {
-      const box = node => node.getBoundingClientRect(), bar = document.querySelector('.explorer-bar'), sidebar = document.querySelector('.focus-sidebar');
-      const tabs = [...bar.querySelectorAll('.explorer-tabs button')], gap = node => parseFloat(getComputedStyle(node).columnGap);
-      const need = tabs.reduce((sum, tab) => sum + box(tab).width, gap(tabs[0].parentNode) * (tabs.length - 1)) + gap(bar) + box(document.querySelector('.explorer-tools')).width;
-      if (spare) sidebar.style.width = `${need + spare + box(sidebar).width - box(bar).width}px`;
-      return { need, room: box(bar).width };
-    }, spare);
+    if (side) await page.locator('.focus-sidebar').evaluate((node, side) => { node.style.width = `${side}px`; }, side);
     await page.mouse.move(700, 700); await gone();
-    return { ...fit, name: `${width}px ${agent}${git}${spare ? ` ${spare}px spare` : ''}: the tabs and the actions need ${fit.need}px of ${fit.room}px` };
+    return `${width}px ${agent}${git}${side ? ` in ${side}px` : ''}`;
   };
   return { page, gone, look, show };
 }
 
-// The fit and no-fit cases are built from the measured controls: the counts alone wrap or not by the platform's font.
-const sides = [[1400, '', '', 1], [1400, '', '', -1]];
+// Both widths of the sidebar, and one with room for the actions beside the tabs: they stay under them there too.
+const sides = [[1500, '', ''], [1080, '', ''], [1500, '', '', 600]];
 
-test('drawn: the file tree stands 8px under the tabs; the actions stand level with the tabs or, where they do not fit, the first row, and hidden take no click', browserTest, async t => {
+test('drawn: the file tree stands 8px under the tabs; the actions stand level with the first row at every width, and hidden take no click', browserTest, async t => {
   const { page, gone, look, show } = await explorerPage(t);
   const counts = [['', ''], ['', count(12)], [count(5), count(4)], [count('999+'), count('999+')]];
-  for (const [width, agent, git, spare] of [...[1400, 1080].flatMap(width => counts.map(tabs => [width, ...tabs])), ...sides]) {
-    const { need, room, name } = await show(width, agent, git, spare), idle = await look();
-    assert.deepEqual([idle.gap, idle.level, idle.right, idle.hit, idle.wrapped], [8, 0, true, 'tree', need > room], name);
+  for (const [width, agent, git, side] of [...[1500, 1080].flatMap(width => counts.map(tabs => [width, ...tabs])), ...sides.slice(2)]) {
+    const name = await show(width, agent, git, side), idle = await look();
+    assert.deepEqual([idle.gap, idle.level, idle.right, idle.hit, idle.wrapped], [8, 0, true, 'tree', true], name);
     await page.locator('.explorer-tabs button').first().hover();
     const used = await look();
-    assert.deepEqual([used.gap, used.hit], [8, idle.wrapped ? 'tools' : 'tree'], `${name}: shown, they lie over the tree and move nothing`);
+    assert.deepEqual([used.gap, used.hit], [8, 'tools'], `${name}: shown, they lie over the tree and move nothing`);
     assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1', name);
     await page.locator('.explorer-tools button').last().hover();
-    assert.equal((await look()).hit, used.hit, `${name}: the pointer reaches them`);
-    if (!idle.wrapped) continue;
+    assert.equal((await look()).hit, 'tools', `${name}: the pointer reaches them`);
     const [row] = await centres(page, '.tree-row');
     for (const tab of await centres(page, '.explorer-tabs button')) {
       await page.mouse.move(...tab); await page.mouse.move(...row);
@@ -91,11 +84,11 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
   }
 });
 
-test('drawn: a slow pointer keeps the file actions on its way to them, level with the tabs or over the first row, and the keyboard brings them out too', browserTest, async t => {
+test('drawn: a slow pointer keeps the file actions on its way to them over the first row, and the keyboard brings them out too', browserTest, async t => {
   const { page, gone, look, show } = await explorerPage(t);
-  for (const [width, agent, git, spare] of sides) {
-    const { name } = await show(width, agent, git, spare);
-    assert.equal((await look()).wrapped, spare < 0, name);
+  for (const [width, agent, git, side] of sides) {
+    const name = await show(width, agent, git, side);
+    assert.equal((await look()).wrapped, true, name);
     const tabs = await centres(page, '.explorer-tabs button'), tools = await centres(page, '.explorer-tools button');
     // 1px at a time: straight down on each action, and on the longest slant over the first row, from the first tab to the first action.
     for (const [[fromX, fromY], [x, y]] of [...tools.map(to => [[to[0], tabs[0][1]], to]), [tabs[0], tools[0]]]) {
@@ -111,9 +104,9 @@ test('drawn: a slow pointer keeps the file actions on its way to them, level wit
 test('the sidebar’s bar ends where the file tree starts, and nothing unseen lies over the tree’s first row', () => {
   const sheet = readCss('src/features/files/files.css');
   assertRule(sheet, '.explorer-bar', { margin: '6px var(--space-2) 0' }, 'no negative margin: the tree would cover the bar and end its hover');
-  assertRule(sheet, '.explorer-tabs', { margin: '2px 0 var(--space-2)' }, 'level with the actions on a shared row');
+  assertRule(sheet, '.explorer-tabs', { margin: '2px 0 var(--space-2)', flex: '1 1 100%' }, 'the tabs fill their row');
   assertRule(sheet, '.explorer-tools', { margin: '0 0 calc(-1 * var(--h-control) - 2px) auto', 'padding-top': '2px', 'pointer-events': 'none' },
-    'level with the tabs, no height of their own, and no gap between the bar and them');
+    'level with the first row, no height of their own, and no gap between the bar and them');
   assert.deepEqual(sheet.blocks.filter(block => block.selectors.some(selector => selector.includes('.explorer-tools::'))), [], 'a clear bridge over the first row took the click meant for its file');
 });
 

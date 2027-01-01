@@ -152,22 +152,21 @@ async function reportType(item) {
 }
 
 // The workbench's frame (layout B): the composer ends where your message and the report card end, the conversation is the raised panel's colour (not the
-// canvas), and the sidebar's first line is a grey regular "Project:" before the project's name in the strong weight and the main ink.
+// canvas), and the sidebar's first line is the project's name alone, in the strong weight and the main ink.
 async function workbenchFrame(page) {
   const frame = await page.evaluate(() => {
     const box = selector => document.querySelector(selector)?.getBoundingClientRect(), style = selector => getComputedStyle(document.querySelector(selector));
     const token = name => getComputedStyle(document.querySelector('.focus-sidebar')).getPropertyValue(name).trim();
     const paint = value => { const canvas = document.createElement('canvas').getContext('2d'); canvas.fillStyle = value; return canvas.fillStyle; };
-    const label = style('.explorer-title-label'), name = style('.explorer-title-name');
+    const name = style('.explorer-title .column-name');
     return { composer: box('.reading-composer')?.right, card: box('.reading-step.is-report > .reading-step-body')?.right, bubble: box('.reading-user')?.right,
       view: paint(style('.reading-view').backgroundColor), panel: paint(style('.main-workspace').backgroundColor), canvas: paint(style('.app-shell').backgroundColor),
-      label: [paint(label.color), +label.fontWeight], name: [paint(name.color), +name.fontWeight], ink: [paint(token('--text-3')), paint(token('--text-1'))] };
+      title: document.querySelector('.explorer-title h2').innerText, name: [paint(name.color), +name.fontWeight], ink: paint(token('--text-1')) };
   });
   const { composer, card, bubble } = frame;
   return [check('输入框右边缘与汇报卡片、你的消息对齐', Math.abs(composer - card) < 1 && Math.abs(composer - bubble) < 1, [composer, card, bubble].map(Math.round).join(' / ')),
     check('对话区是浮起面板的颜色', frame.view === frame.panel && frame.view !== frame.canvas, `${frame.view} / ${frame.panel} / ${frame.canvas}`),
-    check('“Project:” 灰色常规，项目名深色半粗', frame.label[0] === frame.ink[0] && frame.label[1] === 400 && frame.name[0] === frame.ink[1] && frame.name[1] === 600,
-      JSON.stringify([frame.label, frame.name]))];
+    check('侧边栏第一行只有项目名，深色半粗', !/^(项目：|Project:)/.test(frame.title) && frame.name[0] === frame.ink && frame.name[1] === 600, JSON.stringify([frame.title, frame.name]))];
 }
 
 // A role's report as the lead's reply is drawn: its opening, the tags of its checks, the rest of its words unfolded, the decision it leaves, and its picture as a thumbnail. None of

@@ -10,7 +10,8 @@ description: Publish a new Kapelo (formerly Agentrix) version — a beta prerele
 Every release goes out as a beta first. The owner's rule: at most one branch, a test version, and only after the owner
 agrees does it become the stable release. On 2026-12-29 the owner handed both decisions to the lead: publish a beta when
 it is ready, and the stable release when no known serious fault is left, the full matrix is green and the measured
-quality and speed below hold. Say in the report what was decided and why.
+quality and speed below hold. Say in the report what was decided and why. Since 2026-12-31: if possible an official
+version at least once a day; a day without one is reported with its reason, and no condition is dropped for the rhythm.
 
 - **One branch: `beta`.** Create it from `main` when it does not exist (`git switch -c beta main`). Release work lives
   there. Never create a `ci/preflight-*` branch or run `ci-preflight remote` for a beta.

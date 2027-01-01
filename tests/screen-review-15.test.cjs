@@ -10,10 +10,10 @@ test('a narrow table has less space beside its words, so four columns fit a 1024
   assert.deepEqual(reading.rule(cells, '@container (max-width: 640px)'), { 'min-width': 'calc(8em + 16px)', 'padding-inline': 'var(--space-2)' });
 });
 
-test('the side column grows with the window from 300 to 420 px and stays 264 px in a narrow one', () => {
-  const files = readCss('src/features/files/files.css');
-  assertRule(files, '.focus-sidebar', { flex: 'none', width: 'clamp(300px, 17vw, 420px)' });
-  assert.deepEqual(files.rule('.focus-sidebar', '@media (max-width: 1100px)'), { width: '264px' });
+test('the side column is 344 px wide from 1440 px of window up and 300 px in every narrower one', () => {
+  const files = readCss('src/features/files/files.css'), widths = files.blocks.filter(({ selector, properties }) => selector === '.focus-sidebar' && properties.width);
+  assertRule(files, '.focus-sidebar', { flex: 'none' });
+  assert.deepEqual(widths.map(({ context, properties }) => [context, properties.width]), [[[], '344px'], [['@media (width < 1440px)'], '300px']]);
 });
 
 test('a note under a call wraps, and one line of it is as high as before', () => {

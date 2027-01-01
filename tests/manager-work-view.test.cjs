@@ -15,36 +15,43 @@ const pane = (id, more) => ({ id, sessionId: null, cliActive: true, agent: 'clau
 const directory = rendererLoader({ './i18n': words }, REAL)('src/features/agents/team-directory.ts');
 const busy = { mainTurn: { state: 'working', updatedAt: 5 }, codexActivity: 'working' };
 
-// The panel as it is drawn, with the props of its buttons. session: the state of the manager's own session.
-function panel(t, tasks, manager = busy, session = 'running') {
-  const buttons = [], rows = [], opened = [], sent = [], shown = [], interrupts = [], went = [], runtime = require('react/jsx-runtime');
-  const noted = make => (type, props, key) => { if (type === 'button') buttons.push(props); if (props.task) rows.push({ type, props }); return make(type, props, key); };
-  stubGlobals(t, { window: Object.assign(new EventTarget(), { dispatchEvent: event => sent.push(event.detail),
+// The panel as it is drawn and the foot under it, with the props of their buttons. session: the state of the manager's own session; looked: the ended tasks looked at, by their time.
+function panel(t, tasks, manager = busy, session = 'running', looked = {}) {
+  const buttons = [], rows = [], opened = [], sent = [], shown = [], interrupts = [], went = [], files = [], runtime = require('react/jsx-runtime');
+  const noted = make => (type, props, key) => { if (type === 'button') buttons.push(props); if (type.compare) rows.push({ type, props }); return make(type, props, key); };
+  stubGlobals(t, { window: Object.assign(new EventTarget(), { localStorage: { getItem: () => JSON.stringify(looked) }, dispatchEvent: event => sent.push(event.detail),
     agentrix: { getState: async () => ({ ok: true, value: { ownerQuestions: [{ id: 'q', messageId: 'native:s-r:m1' }] } }), stopManager: async (...ids) => { interrupts.push(ids); return { ok: true }; } } }) });
   const model = { identity: { runtimeSessionId: 's-m' }, turn: { running: session === 'running' }, session: { state: session }, round: { id: 'one' } };
   const load = rendererLoader({ 'react/jsx-runtime': { ...runtime, jsx: noted(runtime.jsx), jsxs: noted(runtime.jsxs) }, '@phosphor-icons/react': icons, './i18n': words,
     './AgentBrandIcon': { brandIconOf: () => none },
     './MainModel': { useMainTurn: terminal => ({ cli: {}, working: terminal.mainTurn?.state === 'working' ? { at: Date.now() - 65_000 } : null }), useLeadSwitch: none },
-    './native-store.ts': { useNativeEntry: () => ({ model }) }, './message-jump.ts': { revealMessage: async (...asked) => went.push(asked), offerTasks: none },
-    './active-terminal': { showPosition: (...asked) => shown.push(asked) },
+    './native-store.ts': { useNativeEntry: () => ({ model }), useNativeValue: () => 0 }, './message-jump.ts': { revealMessage: async (...asked) => went.push(asked), offerTasks: none },
+    './active-terminal': { showPosition: (...asked) => shown.push(asked) }, './column-ways.ts': { showChange: (...asked) => files.push(asked), showGit: (...asked) => files.push(asked) },
     './StuckDialog': { useStuckDialog: () => ({ open: (...asked) => opened.push(asked), dialog: null }) },
     './team-directory.ts': { ...directory, leadPresence: none, useDirectorySeats: none },
     './useSeatNames.ts': { useSeatNames: () => new Map([['developer', { name: '开发', custom: false }]]) } }, REAL);
-  const { ManagerWorkPanel } = load('src/features/manager-work/ManagerWork.tsx');
+  const { ManagerWorkPanel, ManagerFoot } = load('src/features/manager-work/ManagerWork.tsx');
   const project = { id: 'p', kind: 'local', unread: 0, positions: { researcher: 'r', manager: 'm' }, terminals: [pane('r'), pane('m', manager)], work: { tasks } };
-  const html = renderToStaticMarkup(React.createElement(ManagerWorkPanel, { project, language: 'zh', onShowRoom: async () => true }));
-  return { html, said: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), buttons, rows, opened, sent, shown, interrupts, went,
+  const draw = (type, props) => renderToStaticMarkup(React.createElement(type, props)), text = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), given = { project, language: 'zh', onShowRoom: async () => true };
+  const html = draw(ManagerWorkPanel, given), foot = text(draw(ManagerFoot, given));
+  return { html, said: text(html), foot, buttons, rows, opened, sent, shown, interrupts, went, files, text, draw,
     button: name => buttons.find(props => String(props.className).includes(name)) };
 }
 
 test('the tasks stand by where they are, count only what was handed back, and a part opens its member on that run', t => {
-  const { said, html, button, sent } = panel(t, [task(1, 'done'), task(2, 'failed'), task(3, 'working', { parts, last: report }),
-    task(4, 'question', { asks: 'q' }), task(5, 'waiting'), task(null, 'working', { title: '' })]);
-  assert.match(said, /需要你 \(1\) task 4 .*等你回答.*进行中 \(2\) task 3 .*1 \/ 3 部分已交回.*原来的工作 已暂停.*等待开始 \(1\) task 5 .*已结束 \(2\) 1 个没有完成 $/);
-  assert.doesNotMatch(html, /task 1|task 2/, 'finished ones are folded beside open ones');
-  assert.match(html, /<button[^>]*class="work-caret"[^>]*aria-expanded="false"/); assert.doesNotMatch(html, /Two of three|团队与模型/);
-  const at = {}; button('work-part').onClick({ currentTarget: at });
-  assert.deepEqual(sent, [{ projectId: 'p', seat: 'developer', runId: 'a', trigger: at }]);
+  // The clock in the group line is read while it is drawn: a busy computer must not move it on.
+  const now = Date.now(); t.mock.method(Date, 'now', () => now);
+  const looked = { 1: 2000 }, stuck = { ...busy, agentUsage: { calls: [{ agent: 'claude', model: 'm', items: [{ id: 'dispatch:c', seat: 'developer', title: 'c', state: 'running', startedAt: 1, endedAt: null, awaiting: true }] }] } };
+  const tasks = [task(1, 'done'), task(2, 'failed', { last: { ...report, text: '**No account** yet.\nMore' } }), task(3, 'working', { parts, last: report, since: now - 65_000 }), task(4, 'question', { asks: 'q' }),
+    ...[5, 6, 7, 8].map(no => task(no, 'waiting')), task(9, 'done', { files: ['a.ts'] }), task(null, 'working', { title: '' })];
+  const { said, html, buttons } = panel(t, tasks, busy, 'running', looked);
+  assert.match(said, /^ 需要你 task 4 需要你回答 正在处理 1:05 task 3 1 \/ 3 部分已交回 3 原来的工作 已暂停 接下来 task 5 task 6 task 7 还有 1 条 新结果 2 task 9 有新结果 改动 task 2 没有完成 No account yet\. 更早 1 $/);
+  assert.equal(html.match(/class="work-bars".*?<\/span>/)[0].match(/<i/g).length, 3); assert.equal(html.match(/is-back/g).length, 1);
+  assert.match(buttons.find(({ className }) => className === 'work-caret')['aria-label'], /^成员 3 · task 3$/);
+  assert.doesNotMatch(html, /Two of three|class="work-part"/, 'the report and the members are folded');
+  const open = panel(t, tasks, stuck), at = {}, member = open.button('work-part');
+  member.onClick({ currentTarget: at });
+  assert.deepEqual(open.sent, [{ projectId: 'p', seat: 'developer', runId: 'a', trigger: at }]);
 });
 
 test('a click on a task leads to its question and its letter in the Researcher’s conversation, its arrow alone unfolds it; one with neither is plain text', async t => {
@@ -65,13 +72,13 @@ test('a stuck part and one that waits for the owner say so, and a stuck one mark
   { ...busy, agentUsage: { calls: [{ agent: 'claude', model: 'm', items: [run('one', { stuck: stuck('one') }), run('two', held), run('asks', { awaiting: true }), run('fine', { step })] }] } });
   const { said, html, buttons, rows, opened, sent } = draw(1), [first, asked, other] = rows, at = {};
   assert.deepEqual(rows.map(({ props }) => props.mark), ['stuck', 'asks', 'working']);
-  assert.match(said, /task 1 卡住了 任务 1 0 \/ 3 部分已交回 开发 卡住了 part one 开发 卡住了 part two 开发 等你确认 part asks task 3 .*等你回答.*进行中 \(1\) task 2 [\d:]+ 进行中/, 'and no clock runs for them');
+  assert.match(said, /task 1 卡住了 0 \/ 3 部分已交回 3 开发 卡住了 开发 卡住了 开发 等你确认 task 3 需要你回答 .*正在处理 [\d:]+ task 2 0 \/ 1/, 'its members stand unfolded, and no clock runs for them');
   assert.match(html, /work-mark is-stuck/); assert.match(html, /work-mark is-awaiting/);
-  for (const name of ['two', 'asks', 'fine']) buttons.find(({ title }) => title?.endsWith(`part ${name}`)).onClick({ currentTarget: at });
-  assert.deepEqual(opened.map(([member, trigger, runId]) => [member.active.length, trigger === at, runId]), [[4, true, 'two']]);
-  assert.deepEqual(sent.map(({ runId }) => runId), ['asks', 'fine']);
+  for (const name of ['two', 'asks', 'one']) buttons.find(({ title }) => title?.endsWith(`part ${name}`)).onClick({ currentTarget: at });
+  assert.deepEqual(opened.map(([member, trigger, runId]) => [member.active.length, trigger === at, runId]), [[4, true, 'two'], [4, true, 'one']]);
+  assert.deepEqual(sent.map(({ runId }) => runId), ['asks']);
   // The rows drawn next, as React compares them: the ref of what a click does is the same one there.
-  const same = (row, next) => row.type.compare(row.props, { ...next.props, showTask: row.props.showTask, openPart: row.props.openPart, names: row.props.names });
+  const same = (row, next) => row.type.compare(row.props, { ...next.props, acts: row.props.acts, names: row.props.names });
   assert.deepEqual([first, asked, other].map((row, index) => same(row, draw(2).rows[index])), [true, true, true], 'a step draws no row anew');
   assert.deepEqual([first, asked, other].map((row, index) => same(row, draw(1, {}).rows[index])), [false, true, true]);
   // The dialog itself stays with the run it was opened for.
@@ -83,44 +90,59 @@ test('a stuck part and one that waits for the owner say so, and a stuck one mark
   assert.equal(shows([{ ...member, active: member.active.filter(row => row.item.title !== 'two') }]).dialog, undefined, 'and gives its place to no other');
 });
 
-test('with nothing else there the finished ones are unfolded, the newest first; with no task at all a line says how one comes', t => {
-  assert.match(panel(t, [task(1, 'done'), task(2, 'failed')]).said, /已结束 \(2\).*task 2.*task 1/);
-  assert.match(panel(t, []).said, /还没有任务。把想改的告诉研究员/);
+test('the finished ones looked at stay folded, and with no task at all a line says how one comes', t => {
+  assert.match(panel(t, [task(1, 'done'), task(2, 'failed')], busy, 'running', { 1: 2000, 2: 2000 }).said, /^ 更早 2 $/);
+  assert.match(panel(t, []).said, /^ 还没有任务。把想改的告诉研究员/);
+  assert.match(panel(t, [task(1, 'done', { last: report })]).said, /新结果 1 task 1 Two of three 有新结果 $/, 'a lone new result says what came of it');
 });
 
-test('the manager’s card shows its conversation and has its stop only while its session works', async t => {
+test('an opened result has its words, six changed files and the rest behind a button, the way to Git, and its members folded', t => {
+  const { rows, buttons, files, draw, text } = panel(t, [task(1, 'done', { letter: 'l', last: report, parts, files: ['x/a.ts', ...'bcdefgh'].map(name => name) })]), [{ type, props }] = rows;
+  buttons.length = 0;
+  const html = draw(type, { ...props, opened: true }), named = name => buttons.filter(({ className }) => className === name);
+  assert.match(text(html), /^ 已完成 .*task 1 Two of three 改动 在 Git 中打开 a\.ts x b c d e f 还有 2 个文件 成员 3 8 个文件有更改 $/);
+  assert.equal(named('work-go')[0]['aria-expanded'], true); assert.ok(html.includes(`id="${named('work-go')[0]['aria-controls']}"`));
+  named('result-file')[0].onClick(); named('text-button').find(({ children }) => [children].flat().includes('在 Git 中打开')).onClick();
+  assert.deepEqual(files, [['p', 'x/a.ts'], ['p']]);
+  assert.match(text(draw(type, { ...props, opened: true, task: { ...props.task, last: null, files: [], parts: [] } })), /^ 已完成 [^改成]*task 1 $/, 'what is not known is not there');
+});
+
+test('the manager’s foot shows its conversation and has its stop only while its session works', async t => {
   const working = panel(t, [task(3, 'working')]);
-  assert.match(working.said, /工程经理 正在处理 · 1:05 · 任务 3/);
-  working.button('icon-button').onClick(); working.button('team-member-main').onClick();
+  assert.match(working.foot, /^ 工程经理 正在处理 1:05 停止 $/);
+  working.button('work-stop').onClick(); working.button('work-manager-main').onClick();
   for (let turn = 0; turn < 5; turn++) await null;
   assert.deepEqual([working.interrupts, working.shown], [[['p']], [['p', 'manager']]]);
   const idle = panel(t, [task(3, 'working', { parts: [part('a', 'done'), part('b', 'stopped')] })], { mainTurn: { state: 'interrupted' }, codexActivity: 'interrupted' }, 'idle');
-  assert.equal(idle.button('icon-button'), undefined);
-  assert.match(idle.said, /工程经理 已停止 已暂停 \(1\) task 3 已暂停 任务 3/, 'nobody is on it, and no clock runs');
+  assert.equal(idle.button('work-stop'), undefined); assert.match(idle.foot, /^ 工程经理 已停止 $/);
+  assert.match(idle.said, /^ 已暂停 task 3 已暂停 1 \/ 2/, 'nobody is on it, and no clock runs');
 });
 
 test('Stop stands while a member works or waits to start, and once they are stopped the card and the members read 已停止, the task 已暂停', t => {
   const rests = { mainTurn: { state: 'complete', updatedAt: 5000 } }, draw = (...states) => panel(t, [task(3, 'working', { parts: states.map((state, index) => part(`${index}`, state)) })], rests, 'idle');
-  for (const state of ['working', 'waiting']) assert.equal(draw('done', state).button('icon-button')['aria-label'], '停止工程经理');
-  const { said, button } = draw('done', 'stopped');
-  assert.equal(button('icon-button'), undefined);
-  assert.match(said, /工程经理 已停止 .*task 3 .*已暂停 任务 3 1 \/ 2 部分已交回 .*开发 已停止/);
-  assert.match(panel(t, [task(3, 'working', { parts: [part('a', 'stopped')] })], { mainTurn: { state: 'complete', updatedAt: 70_000 } }, 'idle').said, /工程经理 本轮已完成/, 'it has worked since');
+  for (const state of ['working', 'waiting']) assert.equal(draw('done', state).button('work-stop')['aria-label'], '停止工程经理');
+  const { said, foot, button } = draw('done', 'stopped');
+  assert.equal(button('work-stop'), undefined);
+  assert.match(foot, /工程经理 已停止/); assert.match(said, /task 3 已暂停 .*1 \/ 2 部分已交回/);
+  assert.match(panel(t, [task(3, 'working', { parts: [part('a', 'stopped')] })], { mainTurn: { state: 'complete', updatedAt: 70_000 } }, 'idle').foot, /工程经理 本轮已完成/, 'it has worked since');
 });
 
-test('the card names the task the manager is on, the others under way are paused, and a group all paused says so', t => {
+test('only the task the manager is on is under way, the others are paused, and a group all paused or settled says so', t => {
   const cut = task(1, 'working', { parts: [part('a', 'done'), part('b', 'stopped')] });
   const { said, rows } = panel(t, [cut, task(2, 'working'), task(5, 'working', { parts: [part('c', 'working')] }), task(6, 'working')]);
-  assert.match(said, /正在处理 · 1:05 · 任务 5 .*进行中 \(4\)/);
+  assert.match(said, /^ 正在处理 [\d:]+ task 1 已暂停/);
   assert.deepEqual(rows.map(({ props }) => props.mark), ['paused', 'paused', 'working', 'paused']);
   assert.equal(panel(t, [cut]).rows[0].props.mark, 'working', 'taken up again');
   const rests = { mainTurn: { state: 'interrupted' }, codexActivity: 'interrupted' };
-  assert.match(panel(t, [cut, task(2, 'working')], rests, 'idle').said, /工程经理 已停止 已暂停 \(2\) task 1/);
+  assert.match(panel(t, [cut, task(2, 'working')], rests, 'idle').said, /^ 已暂停 task 1/);
+  const settles = manager => panel(t, [cut, task(2, 'question')], manager, 'idle').said;
+  assert.match(settles({ mainTurn: { state: 'complete', updatedAt: 70_000 } }), /^ 正在商量 task 1 已暂停 .*task 2 正在商量 /);
+  assert.match(settles(rests), /^ 已暂停 task 1 已暂停 .*task 2 已暂停 /, 'under a stopped manager nobody settles anything');
 });
 
 test('a manager that failed says main’s sentence, and never a bare code', t => {
-  const said = error => panel(t, [], { error }, 'idle').said;
-  assert.match(said('sdk_startup_failed'), /工程经理 需要检查/); assert.match(said('没有启动成功。'), /工程经理 没有启动成功。/);
+  const foot = error => panel(t, [], { error }, 'idle').foot;
+  assert.match(foot('sdk_startup_failed'), /^ 工程经理 需要检查 $/); assert.match(foot('没有启动成功。'), /^ 没有启动成功。 工程经理 需要检查 $/);
 });
 
 test('the Researcher’s conversation has of the members only what the owner must see', () => {

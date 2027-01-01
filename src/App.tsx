@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { ChatCircleDots, SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
-import { ProjectExplorer } from './features/files/ProjectExplorer';
+import { ProjectExplorer, type ProjectLine } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
 import { SeatsHost } from './features/agents/ActivityPane';
 import { guardDrafts, placeColumn, TEAM_COLUMN } from './features/agents/team-column.ts';
@@ -13,9 +13,11 @@ import { AddProjectDialog } from './features/workspace/AddProjectDialog';
 import { SSHAuthDialog } from './features/ssh/SSHAuthDialog';
 import { useProjectReorder } from './features/workspace/useProjectReorder';
 import { pruneSplits } from './features/agents/subagent-splits';
+import { positionPanes } from './shared/position-panes.ts';
 import { answerSeen } from './shared/position-state.ts';
+import { projectState } from './shared/project-state.ts';
 import { workspaceShown } from './shared/workspace-gone.ts';
-import { positionShown, watchPicks } from './features/terminal/position-shown.ts';
+import { pick, positionShown, watchPicks } from './features/terminal/position-shown.ts';
 import { useProjectFocusMotion } from './features/workspace/useProjectFocusMotion';
 import { useWorkspaceAppearance } from './features/workspace/useWorkspaceAppearance';
 import { VoiceOverlay } from './features/voice/VoiceButton';
@@ -471,8 +473,15 @@ export function App() {
   </div>,
   [bareTitlebar, fullScreen, expanded, updateReady, nativeTitlebar, searchShown, query, questions, paneToggle, activityPane, team, focusedId, previewFile, columnOpen, toggleColumn,
     openSearch, returnToGrid, openWorkbench, installUpdate, setPreference, language, shortcuts]);
+  // Every project's name and state for the head of the sidebar: the same object while they read the same, however often main sends the projects.
+  const told = useMemo(() => JSON.stringify((workspace?.projects ?? []).map((project): ProjectLine => ({ id: project.id, name: project.name, state: projectState(project).kind }))),
+    [workspace?.projects]);
+  const projectLines = useMemo<ProjectLine[]>(() => JSON.parse(told), [told]);
   const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
-    {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running}
+    {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} foot={agent.foot}
+    projects={projectLines} onOpenProject={(id, talk) => void focusProjectRef.current(id, talk ? null : undefined)}
+    talk={position && { shown: position === 'researcher' && previewFile?.projectId !== focus.id,
+      open: () => void showRoom().then(shown => { if (shown) pick(focus.id, positionPanes(focus)!.researcher); }) }}
     hideNoise={!!hideTreeNoise} onHideNoiseChange={hideTreeNoise => setPreference({ hideTreeNoise })}
     onFilesRemoved={paths => setPreviewFile(current => current?.projectId === focus.id && paths.some(path => current.path === path || current.path.startsWith(path + '/')) ? null : current)}
     onPathRenamed={(oldPath, newPath) => setPreviewFile(current => current?.projectId === focus.id && (current.path === oldPath || current.path.startsWith(oldPath + '/')) ? { projectId: focus.id, path: newPath + current.path.slice(oldPath.length) } : current)}
@@ -480,7 +489,7 @@ export function App() {
     onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
     onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
     onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>,
-  [focus, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
+  [focus, projectLines, position, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
   // The sidebars shown before stay behind this one: hidden, each keeps its state, runs nothing and is not drawn again.
   const sidebars = useMemo(() => {
     places.current = keepSidebars(places.current, focus && sidebar ? { id: focus.id, view: sidebar } : null, new Set(projectIds?.split('\n')));

@@ -77,12 +77,12 @@ function tasksSaid(t, tasks, manager) {
   const real = /^\.{1,2}\/(?!.*\.(?:json|css|mjs|cjs)$)/, words = { t: fill, currentLanguage: () => 'zh', subscribeLanguage: () => none };
   stubGlobals(t, { window: Object.assign(new EventTarget(), { agentrix: {} }) });
   const { ManagerWorkPanel } = rendererLoader({ '@phosphor-icons/react': icons, './i18n': words, './AgentBrandIcon': { brandIconOf: () => none },
-    './MainModel': { useMainTurn: () => ({ cli: {} }), useLeadSwitch: none }, './native-store.ts': { useNativeEntry: none }, './active-terminal': { showPosition: none },
+    './MainModel': { useMainTurn: () => ({ cli: {} }), useLeadSwitch: none }, './native-store.ts': { useNativeEntry: none, useNativeValue: () => 0 }, './active-terminal': { showPosition: none },
     './StuckDialog': { useStuckDialog: () => ({ dialog: null }) }, './useSeatNames.ts': { useSeatNames: () => new Map() },
     './team-directory.ts': { directoryMembers: () => [], leadPresence: none, teamRoles: () => [], useDirectorySeats: none } }, real)('src/features/manager-work/ManagerWork.tsx');
   const item = project({ terminals: [pane('r'), pane('m', manager)], work: { tasks } });
   const html = renderToStaticMarkup(React.createElement(ManagerWorkPanel, { project: item, language: 'zh', onShowRoom: async () => true }));
-  return [...html.matchAll(/class="work-head">.*?class="work-meta"/g)].map(([head]) => head.match(/<time>(.*?)<\/time>/)?.[1] ?? null);
+  return [...html.matchAll(/class="work-head">.*?<\/div>/g)].map(([head]) => head.match(/<time>(.*?)<\/time>/)?.[1] ?? null);
 }
 
 test('a stopped task says when it was stopped, and no age where the page is not told', t => {

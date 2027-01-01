@@ -37,7 +37,7 @@ function app(t) {
   const { confirmTerminalClose } = createCloseGuards({ sessions: f.sessions, findProject, getWindow() {}, t: words,
     dialog: { showMessageBox: async (_window, { detail }) => { f.asked.push(detail.split('\n').filter(line => !line.startsWith('项目文件会保留，'))); return { response: f.answer }; } } });
   const host = { registerWorkspaceIpc, registerTerminalIpc, confirmTerminalClose, findProject, t: words, sessions: f.sessions, typedDrafts: f.drafts, heldMessages: f.held, report: error => f.reports.push(error.message), fs,
-    window: { webContents: { executeJavaScript: code => f.answerPage(code) } }, getEditorFile: () => null,
+    window: { webContents: { executeJavaScript: code => f.answerPage(code) } }, getEditorFile: () => f.editor ?? null, allowEditorClose: async () => f.leaveEditor(),
     nativeSessions: { draftPanes: () => f.justTyped, snapshot: id => f.router?.snapshot(id) }, get roomHost() { return f.roomHost; },
     disposeProjectTerminals() {}, previewResources: { closeProject() {} }, forgetBranch() {}, broadcast() {}, projectAccounts: { close() {} }, codexAccounts: { closeProject() {} },
     clearDispatchAccount() {}, store: { remove: id => f.removed.push(id), removeTerminal: id => f.closed.push(id), findTerminal: () => ({ project, record: {} }) }, nativeSpecs: new Map(), restorePlans: new Map(), startupErrors: new Map(),
@@ -67,6 +67,21 @@ test('an idle project goes without a question; words typed in any of its boxes, 
   f.answer = 1;
   assert.equal(await f.remove(), true);
   assert.deepEqual(f.removed, ['p']);
+});
+
+test('unsaved text in the editor is asked about last, so a removal taken back keeps it', async t => {
+  const f = app(t), order = [];
+  f.drafts.keep('p', box('half a thought'));
+  f.editor = { id: 'p', path: 'a.txt' };
+  f.leaveEditor = () => { order.push(f.asked.length); return f.keeps !== true; };
+  assert.equal(await f.remove(), false);
+  assert.deepEqual([order, f.removed], [[], []]);
+  Object.assign(f, { answer: 1, keeps: true });
+  assert.equal(await f.remove(), false);
+  assert.deepEqual([order, f.removed], [[2], []]);
+  f.keeps = false;
+  assert.equal(await f.remove(), true);
+  assert.deepEqual([order, f.removed], [[2, 3], ['p']]);
 });
 
 test('words typed this moment, pictures alone, messages waiting for a member count too, and long lists are cut', async t => {

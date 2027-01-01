@@ -284,17 +284,17 @@ test('workspace settings delegate updates before broadcast, restore and live voi
   calls.length = 0; update({}); assert.deepEqual(calls, ['settings', 'broadcast', ['voice', 'second']]);
 });
 
-test('workspace removal asks the editor first and preserves cleanup order', async () => {
+test('workspace removal asks the editor last and preserves cleanup order', async () => {
   const h = handlers(), calls = []; let allow = false;
   require('../electron/features/workspace/ipc.cjs').registerWorkspaceIpc({ ...h, getEditorFile: () => ({ id: 'p' }),
     allowEditorClose: async () => { calls.push('editor'); return allow; }, confirmTerminalClose: async (...args) => { calls.push(args.slice(0, 3)); return true; },
     findProject: id => ({ id }), disposeProjectTerminals: project => calls.push(['terminals', project.id]), closeProjectPreviews: id => calls.push(['previews', id]),
     removeProject: id => calls.push(['remove', id]), forgetBranch: id => calls.push(['branch', id]), broadcast: () => calls.push('broadcast'),
   });
-  const remove = h.handles.get('workspace:remove'); assert.equal(await remove('p'), false); assert.deepEqual(calls, ['editor']);
+  const remove = h.handles.get('workspace:remove'); assert.equal(await remove('p'), false); assert.deepEqual(calls, [['p', '移除', true], 'editor']);
   allow = true; calls.length = 0; assert.equal(await remove('p'), true);
-  // Asked again after the confirmation: words may have been typed while it stood open.
-  assert.deepEqual(calls, ['editor', ['p', '移除', true], 'editor', ['terminals', 'p'], ['previews', 'p'], ['remove', 'p'], ['branch', 'p'], 'broadcast']);
+  // Once, after the confirmation: words may have been typed while it stood open, and a removal taken back must not have let them go.
+  assert.deepEqual(calls, [['p', '移除', true], 'editor', ['terminals', 'p'], ['previews', 'p'], ['remove', 'p'], ['branch', 'p'], 'broadcast']);
 });
 
 function terminalAddition({ running = true, terminals = [], fail = false } = {}) {

@@ -13,7 +13,7 @@ const task = (no, state, more) => ({ no, title: `${no}`, state, at: 1, since: 2,
 const works = { cliActive: true, mainTurn: { state: 'working', updatedAt: 5 } }, rests = { cliActive: true, mainTurn: { state: 'complete', updatedAt: 5 } };
 const marks = (tasks, terminal, state = 'idle', held = new Map()) => rowsOf({ tasks }, held, state, terminal).map(({ mark }) => mark);
 
-test('only a manager that works itself or a member at work makes a task 进行中; an idle, stopped, failed or reopened one leaves it paused', () => {
+test('only a manager that works itself or a member at work makes a task 正在处理; an idle, stopped, failed or reopened one leaves it paused', () => {
   const tasks = [task(1, 'working'), task(2, 'working')];
   assert.deepEqual(marks(tasks, works, 'working'), ['paused', 'working'], 'the one it is on');
   for (const [terminal, state] of [[rests, 'done'], [{ cliActive: true, mainTurn: { state: 'interrupted' } }, 'stopped'], [{ cliActive: false, error: 'x' }, 'error'], [{ cliActive: false }, 'idle'], [undefined, 'idle']])
@@ -28,6 +28,11 @@ test('the first that fits: stuck, awaiting, the owner’s question, at work, set
   assert.deepEqual(marks([task(1, 'working', { asks: 'q', ...on }), task(2, 'question', on), task(3, 'question'), task(4, 'objection'), task(5, 'waiting'), task(6, 'done', { asks: 'q' })], rests),
     ['asks', 'working', 'settling', 'settling', 'waiting', 'asks'], 'a finished task may still ask');
   assert.deepEqual(marks([task(1, 'working', { parts: [part('a', 'waiting')] })], rests), ['waiting'], 'its member has not begun');
+});
+
+test('under a stopped manager a task the leads were settling is paused, with the owner\'s own question still first', () => {
+  const tasks = [task(1, 'question'), task(2, 'objection', { asks: 'q' })], stopped = { cliActive: true, mainTurn: { state: 'interrupted', updatedAt: 5 } };
+  assert.deepEqual([marks(tasks, stopped, 'stopped'), marks(tasks, rests, 'done')], [['paused', 'asks'], ['settling', 'asks']]);
 });
 
 test('what needs the owner stands first and is all that is counted', () => {

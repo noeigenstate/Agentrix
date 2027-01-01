@@ -1,7 +1,7 @@
 # Boundary: Agent sidebar
 
 Composes the Agent tab. In conductor mode it is the team's member directory: the Orchestrator and every enabled member on top, and 团队与模型 at the bottom.
-Where the lead is two positions the tab is 任务, the manager and its tasks (`src/features/manager-work`), counted by the tasks still open; the member window stays this module's.
+Where the lead is two positions the tab is 任务, the manager and its tasks (`src/features/manager-work`), counted by those that need the owner; the member window stays this module's.
 A run held until the computer has room for it (`waitingFor`) says so in words where its start was said, in a neutral grey with no clock and with 停止: it is neither at work nor the owner's to settle.
 A single model keeps the detailed Orchestrator block and its sub-agents by model. The composer's @ is asked for through the `agentrix:room-mention` window event `{ projectId, action: 'toggle' | 'add' | 'clear', seat? }`; the reading view listens.
 A member's window (what it is doing now, step by step) is asked for through the `agentrix:member-window` window event `{ projectId, seat, runId?, last?, lead?, trigger? }` (`last`: the member's last task, by its call; `lead`: `researcher` for a run the Researcher sent, whose pane then says whether its lead runs), sent by the directory and the conversation; AgentSidebar listens and mounts it beside the tab, so it opens while the bar is folded or shows the files.
@@ -33,7 +33,7 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/action-text.ts`
 - `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)
 - `src/features/reading/feed-parts.ts` (Markdown: a finished run's report is laid out as a reply is)
-- `src/features/terminal/active-terminal.ts` (which conversation shows), `src/features/manager-work/ManagerWork.tsx` and `src/features/manager-work/work-list.ts` (the tab of a lead that is two positions)
+- `src/features/terminal/active-terminal.ts` (which conversation shows), `src/features/manager-work/ManagerWork.tsx`, `src/features/manager-work/needs.ts` and `src/features/manager-work/work-list.ts` (the tab of a lead that is two positions)
 - `electron/shared/positions.mjs` (the two positions and their panes)
 - `src/features/terminal/terminal-visibility.ts`
 - `src/shared/**`

@@ -1,43 +1,39 @@
 /* The explorer beside a focused project, and the file views (editor, Markdown, code, pictures). The explorer is the left half of the workbench's one raised
    panel: it lies on the sidebar's layer, one step darker than the project beside it, with the panel radius, the soft lift and, in dark only, an edge; workbench.css
    joins it to the project, rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right.
-   It is 300px wide and grows with a window wider than about 1760px, up to 420px, for the folders beside the file names.
+   It is 344px wide, and 300px in a window narrower than 1440px.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
-   colour. Selection is a fill; the active tab's bar is the secondary text colour. */
-.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: none; width: clamp(300px, 17vw, 420px); min-height: 0;
+   colour. Selection is a fill, the open tab's too. Its top, over the tabs, is in column-head.css. */
+.focus-sidebar { position: relative; display: flex; flex-direction: column; flex: none; width: 344px; min-height: 0;
   border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
-@media (max-width: 1100px) { .focus-sidebar { width: 264px; } }
+@media (width < 1440px) { .focus-sidebar { width: 300px; } }
 /* Words, round marks and what stands at a row's right end keep 24px from both edges of the sidebar, in all three tabs: 8px here, 8px of a row's own margin and
    8px inside its fill. What scrolls or draws a line reaches back over these 8px, and a scroller always has
    its 6px scroll bar inside the gap (overflow-y: scroll; its track is not drawn), so the bar moves nothing. A reserved gutter would do the same but take no colour of its own. */
 .explorer-content { display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 0 var(--space-2); }
-/* The sidebar's first line, "Project: name" and the folder button: no well of its own, one 32px control line 12px under the panel's top, its words on the member
-   list's group line. The label is grey and regular, the name strong in the main ink; the line is cut with an ellipsis, the full name and place
-   are the tooltip. */
-.explorer-title { display: flex; align-items: center; gap: var(--space-1); min-width: 0; height: var(--h-control); margin: var(--space-3) var(--space-2) 0; padding: 0 0 0 var(--space-2); }
-.explorer-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-ui); font-weight: var(--fw-regular);
-  line-height: var(--lh-ui); color: var(--text-1); }
-.explorer-title-label { color: var(--text-3); }
-.explorer-title-name { font-weight: var(--fw-strong); }
+/* The sidebar's first line, the project's name (column-head.css) and the folder button: one 32px control line 12px under the panel's top, level with the first line of the
+   pane at the right, its words on the 24px line. The full name and place are the tooltip. The list of projects hangs from it. */
+.explorer-title { position: relative; display: flex; align-items: center; min-width: 0; height: var(--h-control); margin: var(--space-3) var(--space-2) 0; padding: 0 0 0 var(--space-2); }
 .explorer-folder { flex-shrink: 0; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
-/* Three tabs and the file actions share a row. Where they do not fit (a narrow bar with counts) the actions wrap under the tabs, yet take no height there (their negative
-   margin): hidden, they leave no blank line and take no click from the tree; shown, they lie over the right end of the tree's first row, centred on it. The bar ends
-   where the tree starts, 8px under the tabs; the actions' own 2px upper padding centres them there and, being theirs, leaves no gap under the bar for a pointer to fall out of (the tree's 4px padding, less the 2px a 32px action stands over a 28px row),
-   and the tabs have a 2px upper margin, so both are level where they share a row.
-   Agent / 文件 / Git: 32px controls in the regular UI size. The open one is in the main ink with a 2px bar inside its foot, under its words, drawn over the box
-   so nothing moves; the hover grey is the pointer's alone. The first word starts on the 24px line of the title above and the content below. The counts are plain meta-grey numbers. */
+/* The three tabs fill the row, so the file actions wrap under them, yet take no height there (their negative margin): hidden, they leave no blank line and take no click
+   from the tree; shown, they lie over the right end of the tree's first row, centred on it. The bar ends where the tree starts, 8px under the tabs; the actions' own 2px
+   upper padding centres them there and, being theirs, leaves no gap under the bar for a pointer to fall out of (the tree's 4px padding, less the 2px a 32px action stands over a 28px row).
+   Agent (任务) / 文件 / Git: one segmented bar, a soft well with three equal 32px controls 4px inside it; a longer word takes what it needs, and no word is cut. The open
+   one has the selected fill and is strong in the main ink; the hover grey is the pointer's alone. The counts are plain meta-grey numbers. */
 .explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: 6px var(--space-2) 0; }
-.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; margin: 2px 0 var(--space-2); }
-.explorer-tabs button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
-  padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
+.explorer-tabs { display: flex; flex: 1 1 100%; flex-wrap: wrap; min-width: 0; margin: 2px 0 var(--space-2); padding: var(--space-1);
+  border-radius: calc(var(--radius-control) + var(--space-1)); background: var(--soft); }
+.explorer-tabs button { display: inline-flex; flex: 1 1 0; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
+  padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
+  font-size: var(--fs-ui); font-weight: var(--fw-regular); white-space: nowrap; }
+.explorer-tabs button > span:first-child { display: inline-flex; align-items: center; gap: var(--space-2); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
 .explorer-tabs button:hover { background: var(--bg-hover); }
-.explorer-tabs button[aria-pressed="true"]::after { content: ''; position: absolute; left: var(--space-2); right: var(--space-2); bottom: 3px; height: 2px; border-radius: 1px;
-  background: var(--select-bar); }
+.explorer-tabs button[aria-pressed="true"] { --text-3: var(--text-2); background: var(--bg-selected); font-weight: var(--fw-strong); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
-/* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them.
+/* The actions need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them.
    A touch screen has no hover, so they stay shown. Once the pointer has left they stay --stay longer, seen and clickable, then fade and leave the click to the row under them:
-   wrapped, the straight way to them from a tab crosses that row, and nothing unseen may lie over it to hold the hover. The stay is the delay of these transitions;
+   the straight way to them from a tab crosses that row, and nothing unseen may lie over it to hold the hover. The stay is the delay of these transitions;
    keepTools (ProjectExplorer.tsx) starts it again while the pointer still comes nearer. */
 .explorer-tools { position: relative; z-index: 1; display: flex; align-self: flex-start; flex-shrink: 0; gap: 2px;
   margin: 0 0 calc(-1 * var(--h-control) - 2px) auto; padding-top: 2px; border-radius: var(--radius-control); background: var(--bg-sidebar);
@@ -99,11 +95,10 @@
 .tree-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tree-placeholder { font-size: var(--fs-meta); line-height: 28px; color: var(--text-3); }
 /* What stands for the whole tree (empty, being read, not read) starts on the sidebar's text line in the ink of the Git panel's such words, and its first line ends before
-   the file actions where the sidebar is narrow and they lie over that row's right end. */
+   the file actions, which lie over that row's right end. */
 .file-tree > .tree-node > .tree-children > :is(.tree-placeholder, .tree-error) { margin: 0; padding: 0 var(--space-2); }
 .file-tree > .tree-node > .tree-children > .tree-placeholder { color: var(--text-2); }
-@media (max-width: 1100px) {
-  .file-tree > .tree-node > .tree-children > :is(.tree-placeholder, .tree-error)::before { content: ''; float: right; width: 92px; height: 28px; } }
+.file-tree > .tree-node > .tree-children > :is(.tree-placeholder, .tree-error)::before { content: ''; float: right; width: 92px; height: 28px; }
 /* The project's first read: one row's height, a small turning mark and the words. */
 .tree-loading .loading-spinner { margin: 0 var(--space-2) 0 0; vertical-align: -1px; color: var(--text-3); }
 .tree-error { margin: 4px 8px; font-size: var(--fs-meta); line-height: 1.6; color: var(--danger); overflow-wrap: anywhere; }

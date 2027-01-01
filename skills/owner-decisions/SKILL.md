@@ -19,6 +19,9 @@ Apply these as they stand; do not weigh them again. For anything not listed, dec
 - **After an unexpected exit** the app opens again by itself, and the cause is still looked for.
 - **Plan usage** is coloured by how full it is: green below half, yellow to 80 %, red above.
 - **Spacing:** larger gaps at the sides and between parts, rather than more on one screen.
-- **Releases:** the lead decides when a tested version goes out, publishes it and reports.
+- **Releases:** the lead decides when a tested version goes out, publishes it and reports. If possible an official version goes out at least once a day; on a day when nothing is fit for it the owner hears why.
+- **Interface design** starts with several concept drawings and layouts by the concept artist; the owner chooses.
+- **The left column** is one calm work list: what needs the owner first, then working, next, new results, earlier; a click on a finished task shows its changed files there. Other projects stand in it only when they need the owner.
+- **The animated small hammer** in the right column stays and keeps moving.
 - **The "/" list** offers only the few commands with a use here, and the project's own; the others still work when written in full.
 - **Two leads (Researcher and engineering manager):** the owner talks with the Researcher alone, without @; the Researcher passes work and direct words on to the manager and says so. Talking never interrupts the manager; the stop button does, at once. The two may advise and object; after one exchange without agreement the owner decides.

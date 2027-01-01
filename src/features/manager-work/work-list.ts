@@ -16,10 +16,10 @@ export type ShownTask = Omit<WorkTask, 'parts'> & { parts: ShownPart[] };
 /** stopped: when a paused task was stopped, null where nobody knows. */
 export type WorkRow = { task: ShownTask; mark: WorkMark; stopped: number | null };
 /** The words of each state, in Chinese for t(). */
-export const WORK_WORDS: Readonly<Record<WorkMark, string>> = { asks: '等你回答', working: '进行中', settling: '正在商量', waiting: '等待开始',
+export const WORK_WORDS: Readonly<Record<WorkMark, string>> = { asks: '需要你回答', working: '正在处理', settling: '正在商量', waiting: '等待开始',
   paused: '已暂停', done: '已完成', failed: '没有完成',
   awaiting: MARK_WORDS.awaiting, stuck: MARK_WORDS.stuck };
-export const PART_WORDS: Readonly<Record<PartMark, string>> = { waiting: '等待开始', working: '进行中', done: '已交回', failed: '没有完成', stopped: '已停止',
+export const PART_WORDS: Readonly<Record<PartMark, string>> = { waiting: '等待开始', working: '正在处理', done: '已交回', failed: '没有完成', stopped: '已停止',
   awaiting: MARK_WORDS.awaiting, stuck: MARK_WORDS.stuck };
 
 export const isEnded = ({ state }: Pick<WorkTask, 'state'>) => state === 'done' || state === 'failed';
@@ -56,7 +56,9 @@ export function stoppedAt({ parts }: ShownTask, manager: PositionState, terminal
 export function rowsOf(work: ManagerWork | null | undefined, held: ReadonlyMap<string, HeldMark>, state: PositionState, terminal: ProjectTerminal | undefined): WorkRow[] {
   const current = terminal && leadWorking(terminal) ? taskAtWork(work) : null;
   return (work?.tasks ?? []).map(given => {
-    const task = withHeld(given, held), mark = markOf(task, given === current);
+    const task = withHeld(given, held), now = markOf(task, given === current);
+    // Under a stopped manager nobody settles anything.
+    const mark = now === 'settling' && state === 'stopped' ? 'paused' : now;
     return { task, mark, stopped: mark === 'paused' ? stoppedAt(task, state, terminal) : null };
   });
 }
@@ -81,3 +83,8 @@ export const partsBack = ({ parts }: ShownTask) => parts.filter(({ state }) => s
 /** The work begun before the lead was split, and runs that name no task, have neither a number nor a title. */
 export const titleOf = ({ no, title }: Pick<WorkTask, 'no' | 'title'>, t: Translate) => title.trim() || (no === null ? t('原来的工作') : t('任务 {no}', { no }));
 export const keyOf = ({ no }: Pick<WorkTask, 'no'>) => no ?? 'earlier';
+/** The name over the tasks under way, true of at least one of them. */
+export const underWord = (rows: readonly WorkRow[]) => WORK_WORDS[(['working', 'settling'] as const).find(mark => rows.some(row => row.mark === mark)) ?? 'paused'];
+/** A report or a question without the marks of Markdown, its lines kept; and the first of its lines, no item or quote of a list any more. */
+export const plainWords = (text: string) => text.trim().replace(/^#{1,6}\s+/gm, '').replace(/(`+|\*\*|==|!!|\+\+)(?=\S)(.+?)(?<=\S)\1/g, '$2');
+export const firstLine = (text: string) => plainWords(text).replace(/\n[^]*/, '').replace(/^(?:[-*+>]|\d+[.)])\s+/, '').trim();

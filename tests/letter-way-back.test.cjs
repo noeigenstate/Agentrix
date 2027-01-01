@@ -38,9 +38,9 @@ test('the column unfolds the finished tasks for the one asked for, goes to it an
   stubGlobals(t, { document: { documentElement: { dataset: { motion: 'off' } } }, window: {} });
   const went = [], row = { dispatchEvent() {}, scrollIntoView: () => went.push('there'), classList: { add: name => went.push(name), remove() {} } };
   const view = hookHarness('src/features/manager-work/ManagerWork.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => none }), './i18n': { t: text => text }, './message-jump.ts': jumps,
-    './active-terminal': {}, './position-shown.ts': {}, './native-store.ts': {}, './native-words.ts': {}, './AgentBrandIcon': {}, './MainModel': {}, './member-window.ts': {},
-    './StuckDialog': { useStuckDialog: () => ({ dialog: null }) }, './subagent-splits.ts': { projectCalls: () => ({ groups: [] }), getSplits: none, callSources: none },
-    './team-directory.ts': { directoryMembers: () => [], teamRoles: () => [], useDirectorySeats: none }, './useSeatNames.ts': { useSeatNames: () => new Map() }, './position-bar.ts': {}, './time.ts': {} });
+    './member-window.ts': {}, './StuckDialog': { useStuckDialog: () => ({ dialog: null }) }, './needs.ts': { activeCalls: () => [], heldOf: () => new Map() },
+    './team-directory.ts': { directoryMembers: () => [], teamRoles: () => [], useDirectorySeats: none }, './useSeatNames.ts': { useSeatNames: () => new Map() },
+    './ManagerFoot': {}, './TaskRows': { TaskRow: none }, './seen-results.ts': { useSeenResults: () => ({ isNew: () => false, look: none }) } });
   t.after(() => view.dispose());
   const draw = () => elements(view.render('ManagerWorkPanel', { project: project([task(1), task(2, 'done')]), language: 'zh', onShowRoom: async () => true }).result);
   const fold = nodes => nodes.find(({ props }) => props.className === 'work-fold').props['aria-expanded'], nodes = draw();

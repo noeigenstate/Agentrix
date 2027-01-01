@@ -99,10 +99,9 @@ function registerWorkspaceIpc({
   handle('workspace:clear-recent-ssh', () => { clearSSHHistory(); return getRecentSSH(); });
   handle('workspace:remove', async id => {
     const project = findProject(id);
-    const confirmEditor = () => getEditorFile()?.id !== project.id || allowEditorClose();
-    if (!await confirmEditor()) return false;
     if (!await confirmTerminalClose(project.id, '移除', true, () => projectData?.exists(project) === true)) return false;
-    if (!await confirmEditor()) return false;
+    // Last: an answer here lets go of unsaved text, which a removal taken back afterwards would have lost.
+    if (getEditorFile()?.id === project.id && !await allowEditorClose()) return false;
     const target = findProject(project.id);
     // Looked at only now, so a folder made while a question stood open goes too.
     const data = projectData?.exists(target) ? projectData.leave(target) : null;

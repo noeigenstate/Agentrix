@@ -22,7 +22,8 @@ after(() => {
   if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow); else delete globalThis.window;
 });
 
-const hooks = { ...React, useSyncExternalStore: (subscribe, snapshot) => snapshot(), useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} };
+const hooks = { ...React, useSyncExternalStore: (subscribe, snapshot) => snapshot(), useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {},
+  useMemo: make => make() };
 const cache = new Map();
 const resolve = (from, name) => [name, `${name}.ts`, `${name}.tsx`].map(candidate => path.resolve(path.dirname(from), candidate)).find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
 function load(filename) {

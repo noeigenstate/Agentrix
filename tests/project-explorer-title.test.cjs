@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { explorerView } = require('./helpers/explorer-view.cjs');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 
 const state = rendererLoader()('src/features/files/remote-files-state.ts');
 
@@ -14,16 +15,25 @@ const text = node => [].concat(node.props.children ?? []).flat(Infinity)
 const click = (extra = {}) => { const event = { stopped: 0, stopPropagation: () => { event.stopped++; }, ...extra }; return event; };
 const ssh = { id: 'r', name: 'Remote', path: '/srv/app', kind: 'ssh', ssh: { host: '<host>', configFile: null } };
 
-test('the title is one "Project: name" line with a folder button, and a local project opens in the file manager', async t => {
+// The title's name is a component with hooks of its own, so it is drawn apart, with the props the title gives it.
+function titleName(t, header, words) {
+  const switcher = elements(header.props.children).find(node => node.type.name === 'ProjectSwitcher');
+  const view = hookHarness('src/features/files/ProjectExplorer.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './file-icons': {}, './entry-noise': {},
+    './ExplorerFileActions': {}, './tree-reveal.ts': {}, './GitPanel': {}, './git-status': {}, './useGitStatus': {}, './i18n': { t: words } });
+  stubGlobals(t, { document: { addEventListener: noop, removeEventListener: noop, activeElement: null } }, () => view.dispose());
+  return props => elements(view.render('ProjectSwitcher', { ...switcher.props, ...props }).result);
+}
+
+test('the title is the project’s name alone, a button of the project list, with a folder button, and a local project opens in the file manager', async t => {
   const { render } = explorerView(t);
   const revealed = [];
   window.agentrix.revealProject = async id => { revealed.push(id); return { ok: true, value: { kind: 'external' } }; };
   const header = render({}).find(node => node.props.className === 'explorer-title');
-  const title = elements(header.props.children).find(node => node.type === 'h2');
-  assert.equal(text(title), '项目：Fixture', 'the full-width colon is the gap: no space after it');
-  const parts = elements(title.props.children);
-  assert.deepEqual(parts.map(node => [node.props.className, text(node)]), [['explorer-title-label', '项目：'], ['explorer-title-name', 'Fixture']],
-    'the label and the name are two pieces: the label grey and regular, the name strong');
+  const title = titleName(t, header, value => value)({}).find(node => node.type === 'h2');
+  assert.equal(text(title), 'Fixture');
+  assert.deepEqual(elements(title.props.children).filter(node => node.type === 'button').map(node => [node.props.className, node.props['aria-haspopup']]), [['column-name', 'menu']],
+    'the whole name is the one button');
+  assertRule(readCss('src/features/files/column-head.css'), '.column-name', { color: 'var(--text-1)', font: 'var(--fw-strong) var(--fs-verdict)/var(--lh-verdict) var(--font-ui)' });
   assert.equal(header.props.title, 'Fixture\n/project');
   const inside = elements(header.props.children);
   assert.equal(inside.some(node => node.props.className === 'explorer-path'), false);
@@ -33,20 +43,22 @@ test('the title is one "Project: name" line with a folder button, and a local pr
   assert.deepEqual(revealed, ['p']);
 });
 
-test('in English the title reads "Project: name"', t => {
-  const english = require('../electron/locales/en.json');
+test('in English the title is the bare name too, and its list has an English name', t => {
+  const english = require('../electron/locales/en.json'), words = (value, values = {}) => (english[value] ?? value).replace(/\{(\w+)\}/g, (_, key) => values[key]);
   const view = hookHarness('src/features/files/ProjectExplorer.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
     './file-icons': {}, './entry-noise': {}, './ExplorerFileActions': { useExplorerFileActions: () => ({}) },
     './tree-reveal.ts': { useTreeReveal: noop }, './GitPanel': { GitBadge: noop, GitPanel: noop },
     './git-status': { gitDecorations: () => new Map() }, './useGitStatus': { useGitStatus: () => ({}) },
-    './shortcuts': { shortcut: noop }, './i18n': { t: (value, values = {}) => (english[value] ?? value).replace(/\{(\w+)\}/g, (_, key) => values[key]) },
+    './shortcuts': { shortcut: noop }, './i18n': { t: words },
   });
   stubGlobals(t, { window: { addEventListener: noop, removeEventListener: noop, agentrix: { fileTreeFocus: noop } } }, () => view.dispose());
   const project = { id: 'p', name: 'Fixture', path: '/project', kind: 'local' };
   const header = elements(view.render('ProjectExplorer', { project, expandedPaths: [], onCollapse: noop }).result)
     .find(node => node.props.className === 'explorer-title');
-  assert.equal(text(elements(header.props.children).find(node => node.type === 'h2')), 'Project: Fixture');
+  const open = titleName(t, header, words)({ open: true });
+  assert.equal(text(open.find(node => node.type === 'h2')), 'Fixture');
+  assert.equal(open.find(node => node.props.role === 'menu').props['aria-label'], 'Projects');
 });
 
 test('an SSH project\'s folder button opens the remote files dialog instead of the file manager', async t => {

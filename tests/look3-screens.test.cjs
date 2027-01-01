@@ -86,8 +86,8 @@ test('what stands for the whole file tree starts on the sidebar’s text line, c
   assertRule(files, both, { margin: '0', padding: '0 var(--space-2)' });
   assertRule(files, `${root}.tree-placeholder`, { color: git.rule('.git-empty').color });
   // Where the actions lie over the first row: three of 28px with 2px between them, and 4px of air.
-  assert.partialDeepStrictEqual(files.rule(`${both}::before`, '@media (max-width: 1100px)'), { float: 'right', width: `${3 * 28 + 2 * 2 + 4}px` });
-  assert.equal(files.rule(`${both}::before`), undefined, 'a wide sidebar keeps the actions beside the tabs');
+  assertRule(files, `${both}::before`, { float: 'right', width: `${3 * 28 + 2 * 2 + 4}px` });
+  assertRule(files, '.explorer-tabs', { flex: '1 1 100%' }, 'the tabs fill their row, so the actions lie there at every width');
 });
 
 test('beside a long file name the way back to the conversation stays on one line', () => {
