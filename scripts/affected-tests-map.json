@@ -82,6 +82,7 @@
     "tests/git-history-refresh.test.cjs",
     "tests/git-revert-faults.test.cjs",
     "tests/git-submodule-actions.test.cjs",
+    "tests/git-linked-submodule.test.cjs",
     "tests/git-submodule-link.test.cjs",
     "tests/git-under-way.test.cjs",
     "tests/grid-navigation.test.cjs",

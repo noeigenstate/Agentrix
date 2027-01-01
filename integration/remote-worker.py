@@ -435,6 +435,10 @@ def git_failure(args, code, said):
     if args[0] == "apply" and code == 1 or args[0] == "checkout-index" and said.endswith(" already exists, no checkout"): return GitRefused(said)
     return ValueError(said)
 
+def is_linked_submodule(error):
+    """As isLinkedSubmodule in electron/project-git.cjs: newer Git ends a read that looks inside a submodule where a link stands in its place."""
+    return "expected submodule path '" in str(error)
+
 def text_at(filename):
     """The kind of what stands at filename and its text; None where nothing does. Git may change line ends as it writes, so CR does not count."""
     info = Worker.lstat_or_none(filename)
@@ -1548,6 +1552,29 @@ class Worker:
                 return source[len(prefix):] if source.startswith(prefix) else ""
         return ""
 
+    def change_list(self, run):
+        """The change list, by the rules of readChangeList in electron/project-git.cjs."""
+        def listed(submodules, untracked, without=()):
+            return run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=" + untracked, "--ignore-submodules=" + submodules,
+                        "--", "."] + list(without), shorten=True)
+        try: return listed("none", "all")
+        except ValueError as error:
+            if not is_linked_submodule(error): raise
+        data = listed("dirty", "all")
+        if run.truncated: return data
+        # Without a look inside, submodules of which only the files differ are missing: Git is asked for them apart from those listed already.
+        known = re.compile(r"(?:1 .. S\S* (?:\S+ ){5}|2 .. S\S* (?:\S+ ){6}|u .. S\S* (?:\S+ ){7})(.*)", re.DOTALL)
+        names = [found.group(1) for found in map(known.match, data.split("\0")) if found]
+        # Bytes, as for the refs in git().
+        try: others = listed("none", "no", [(":(top,exclude,literal)" + name).encode("utf-8") for name in names])
+        except ValueError as error:
+            if not is_linked_submodule(error): raise
+            # A link inside another submodule stops Git too: what is listed is right, but not all there is.
+            run.truncated = True
+            return data
+        # A list that was cut can end inside a name; only whole fields count.
+        return data + "".join(field + "\0" for field in others.split("\0")[:-1] if re.match(r"1 \.M S", field))
+
     def git_diff(self, run, prefix, path, staged=False, untracked=False, shorten=False):
         options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
                    "-U3", "--raw", "-z", "-p"] + self.no_relative()
@@ -1560,7 +1587,12 @@ class Worker:
             output = run(["diff", "--no-index"] + options + ["--", "/dev/null", prefix + path], ok=(0, 1), cwd=top, shorten=shorten)
         else:
             args = ["--literal-pathspecs", "diff"] + (["--cached"] if staged else [])
-            output = run(args + options + ["--", path], shorten=shorten)
+            def compare(asked):
+                try: return run(args + asked, shorten=shorten)
+                except ValueError as error:
+                    if not is_linked_submodule(error): raise
+                    return run(args + ["--ignore-submodules=dirty"] + asked, shorten=shorten)
+            output = compare(options + ["--", path])
             # A renamed file reads as new on its own. It is compared under both names, so a patch of it moves both together.
             truncated, run.truncated = run.truncated, False
             source = self.rename_source(run, prefix, path, staged) if output.startswith(":000000 ") else ""
@@ -1569,7 +1601,7 @@ class Worker:
             run.truncated = truncated and not source
             if source:
                 names = [source, path]
-                output = run(args + ["-M" if option == "--no-renames" else option for option in options] + ["--"] + names, shorten=shorten)
+                output = compare(["-M" if option == "--no-renames" else option for option in options] + ["--"] + names)
         if not output: return ""
         # A literal directory still selects its children. Require one raw record for this exact path, or for both names of a rename.
         body = output.partition("\0")[2]
@@ -1940,7 +1972,7 @@ class Worker:
         try:
             # The prefix is empty or ends in a slash, so a line break in a folder's name does not end it.
             prefix, git_dir = re.fullmatch(r"(|.*?/)\r?\n(.*?)\r?\n", run(["rev-parse", "--show-prefix", "--git-dir"]), re.DOTALL).groups()
-            if action == "status": data = run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=none", "--", "."], shorten=True)
+            if action == "status": data = self.change_list(run)
             elif action == "history":
                 try: data = run(["log", "--topo-order", "-z", "--format=%H%x00%P%x00%an%x00%aI%x00%D%x00%s", "--max-count=41", "--skip=" + str(value)] + (["--full-history", "--", "."] if prefix else ["--"]))
                 except ValueError as error:

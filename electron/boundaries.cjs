@@ -49,6 +49,12 @@ function snapshotHash(filename, file, budget, digests, safeOnly) {
   return createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
 }
 
+// Newer Git ends the status (128) where a link stands in place of a submodule, unless it is told not to look inside submodules.
+function changeList(root) {
+  const list = (...options) => git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all', ...options]);
+  try { return list(); } catch (error) { if (error.status === 128) return list('--ignore-submodules=dirty'); throw error; }
+}
+
 // Change markers of dirty files for change checks, plus their status for the worker's repository brief.
 // Agentrix's own project folder (.agentrix/) is not the worker's work and is left out.
 function snapshot(cwd, repo, opts = {}) {
@@ -56,7 +62,7 @@ function snapshot(cwd, repo, opts = {}) {
   try { root ||= git(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trim(); } catch { return null; }
   const head = opts?.head !== undefined ? opts.head
     : (() => { try { return git(root, ['rev-parse', 'HEAD']).toString('utf8').trim(); } catch { return null; } })();
-  const dirty = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).toString('utf8').split('\0').filter(Boolean);
+  const dirty = changeList(root).toString('utf8').split('\0').filter(Boolean);
   const files = new Map(), statuses = [], unreadable = new Set(), budget = { bytes: 0 }, { digests, safeOnly } = opts || {};
   for (let i = 0; i < dirty.length; i++) {
     const entry = dirty[i], status = entry.slice(0, 2), file = entry.slice(3);

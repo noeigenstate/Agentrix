@@ -107,6 +107,20 @@ test('Git status lists an untracked directory without walking every untracked fi
   assert.equal(repo.uncommitted, 1);
 });
 
+test('a link in place of a submodule, where newer Git ends the status, keeps the repository state', async () => {
+  const asked = [];
+  const git = stopped => async args => {
+    if (args[0] !== 'status') return '0\n';
+    asked.push(args.includes('--ignore-submodules=dirty'));
+    if (!args.includes('--ignore-submodules=dirty')) throw new Error(`Command failed: git status\n${stopped}\n`);
+    return '# branch.oid abc123\0# branch.head beta\0' + '1 .T S... 160000 160000 120000 abc abc sub\0';
+  };
+  const repo = await repositoryState('.', git("error: expected submodule path 'sub' not to be a symbolic link"));
+  assert.deepEqual(repo, { branch: 'beta', head: 'abc123', uncommitted: 1, files: ['T sub'], unpushed: '0' });
+  assert.equal(await repositoryState('.', git('fatal: not a git repository')), null);
+  assert.deepEqual(asked, [false, true, false], 'any other failure is not asked about again');
+});
+
 test('the program handoff names the switch, repository and inherited roles', () => {
   const text = header();
   assert.match(text, /from Claude Code \(claude-opus-5-5\) to Codex \(gpt-6\) at 2026-11-29T08:30:00\.000Z/);

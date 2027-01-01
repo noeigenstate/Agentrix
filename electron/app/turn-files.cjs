@@ -37,10 +37,15 @@ async function gitNames(place, command, ...args) {
   const names = (await git(place, command, '--name-only', '-z', '--no-renames', '--relative', ...args, '--', '.')).split('\0').map(name => name.trimStart());
   return new Set(names.filter(name => name && ours(name)));
 }
+// Newer Git ends the status (128) where a link stands in place of a submodule, unless it is told not to look inside submodules.
+async function changeList(place) {
+  const list = (...options) => git(place, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', ...options, '--', '.');
+  return list().catch(error => { if (error.code === 128) return list('--ignore-submodules=dirty'); throw error; });
+}
 // The commit the project stands at, and its files that differ from it, by name: whether Git follows the file.
 async function look(place) {
   const at = Date.now(), [status, prefix, head] = await Promise.all([
-    git(place, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--', '.'), git(place, 'rev-parse', '--show-prefix'),
+    changeList(place), git(place, 'rev-parse', '--show-prefix'),
     git(place, 'rev-parse', '-q', '--verify', 'HEAD').catch(error => { if (error.code === 1) return ''; throw error; })]);
   const inside = prefix.trim(), entries = status.split('\0').filter(entry => entry && !entry.endsWith('/'));
   if (entries.length > MOST_FILES) throw new Error('Too many changed files to compare.');

@@ -4,15 +4,21 @@ const { promisify } = require('node:util');
 const exec = promisify(execFile);
 async function execGit(args, cwd) {
   const { stdout } = await exec('git', args, { cwd, timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' } });
   return stdout;
 }
 
 async function repositoryState(cwd, runGit = execGit, read = run => run()) {
-  const git = args => Promise.resolve().then(() => runGit(args, cwd)).catch(() => null);
+  const git = async args => runGit(args, cwd);
+  const list = (...options) => git(['status', '--porcelain=v2', '-z', '--branch', '--ahead-behind', '--untracked-files=normal', ...options]);
+  // Newer Git ends the status where a link stands in place of a submodule, unless it is told not to look inside submodules.
+  const listChanges = () => list().catch(error => {
+    if (!error.message.includes("expected submodule path '")) throw error;
+    return list('--ignore-submodules=dirty');
+  });
   const [status, withoutRemote] = await Promise.all([
-    read(() => git(['status', '--porcelain=v2', '-z', '--branch', '--ahead-behind', '--untracked-files=normal'])),
-    read(() => git(['rev-list', '--count', 'HEAD', '--not', '--remotes'])),
+    read(() => listChanges().catch(() => null)),
+    read(() => git(['rev-list', '--count', 'HEAD', '--not', '--remotes']).catch(() => null)),
   ]);
   if (typeof status !== 'string') return null;
   const entries = status.split('\0'), files = [], headers = {};
