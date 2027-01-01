@@ -729,7 +729,7 @@ app.whenReady()
       ipcMain, devUrl, dashboard, windowBackgroundColor, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
       resetRenderer: page => { detachTerminalViews(sessions, page); setActiveTerminal(null); activeFileTree = null; resetEditor(); stateBroadcaster.reset(); },
-      showRendererFailure: () => dialog.showErrorBox(t('Kapelo 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Kapelo。')),
+      log: line => host.diagnosticLog?.record(line), showRendererFailure: () => dialog.showErrorBox(t('Kapelo 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Kapelo。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get updateManager() { return updateManager; }, get window() { return window; }, set window(value) { window = value; },
       set macTitlebar(value) { macTitlebar = value; },

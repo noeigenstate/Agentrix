@@ -90,7 +90,7 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
   contents.session.setPermissionCheckHandler((source, permission, _origin, details) => allowPlayerFullscreen(source, permission, details) || permission === 'media' && isAppFrame(source, details) && details.mediaType === 'audio');
 }
 
-function registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset = () => {} }) {
+function registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset = () => {}, log }) {
   let attempts = 0, lastCrash = 0, timer, stopped = false;
   // A new page starts without the old one's editor, terminal focus or file tree; main forgets what the old one told it.
   const contents = window.webContents;
@@ -117,6 +117,8 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
   contents.on('render-process-gone', (_event, details) => {
     onRendererReset(contents);
     console.error(`Window renderer gone: ${JSON.stringify({ reason: details.reason, exitCode: details.exitCode, terminalRenderer: getSettings().terminalRenderer })}`);
+    // An installed app has no console: what the page died of stays in the diagnostic log.
+    if (details.reason !== 'clean-exit') log?.({ event: 'page_gone', reason: details.reason, exitCode: details.exitCode });
     if (window.isDestroyed() || details.reason === 'clean-exit' || stopped || timer) return;
     const now = Date.now();
     if (now - lastCrash >= 60_000) attempts = 0;
@@ -141,7 +143,7 @@ function windowPlace(window) {
 
 // openAs: how the window stood (windowPlace) before a restart nobody asked for. It comes back that way and never takes the focus.
 function registerWindowLifecycle({ window, openAs = null, putBehind, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
-  showRendererFailure, onRendererReset, onPreventUnload, platform = process.platform }) {
+  showRendererFailure, onRendererReset, log, onPreventUnload, platform = process.platform }) {
   // Throttled, a page that nobody sees draws nothing. On macOS and Linux that is only one hidden or minimized: native fullscreen can temporarily mark a
   // visible window as occluded, and its live terminals and zoom must keep painting. On Windows Chromium also finds a window that others cover completely, so
   // there every window without the focus is throttled. One with the focus never is: whatever Chromium takes for a cover by mistake (a second screen, a remote
@@ -183,7 +185,7 @@ function registerWindowLifecycle({ window, openAs = null, putBehind, getSettings
     updateIndicators();
     send('window:fullscreen-changed', fullscreen);
   });
-  registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset });
+  registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset, log });
   window.webContents.on('will-prevent-unload', () => onPreventUnload?.());
   window.on('close', event => {
     if (isQuitting()) return;

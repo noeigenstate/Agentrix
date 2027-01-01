@@ -20,6 +20,15 @@ test('a page that already recovered cancels its scheduled reload without spendin
   assert.equal(reloads, 1);
 });
 
+test('what a page died of stays in the diagnostic log, a page closed on purpose does not', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  const lines = [], window = Object.assign(new EventEmitter(), { webContents: new EventEmitter(), isDestroyed: () => false, reload() {} });
+  registerWindowLifecycle({ window, getSettings: () => ({}), isQuitting: () => false, log: line => lines.push(line) });
+  for (const details of [{ reason: 'oom', exitCode: -536870904 }, { reason: 'clean-exit', exitCode: 0 }]) window.webContents.emit('render-process-gone', null, details);
+  assert.deepEqual(lines, [{ event: 'page_gone', reason: 'oom', exitCode: -536870904 }]);
+});
+
 test('a hung native session leaves time to flush the conversation journal before quit', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const saved = Promise.withResolvers(), quit = Promise.withResolvers(), steps = [];

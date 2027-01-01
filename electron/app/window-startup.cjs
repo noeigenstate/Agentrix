@@ -48,7 +48,7 @@ function openMainWindow(host, shellIcon) {
     getActiveTerminal: () => host.activeTerminal, getActiveFileTree: () => host.activeFileTree, getShortcuts: () => store.settings.shortcuts,
     isRestarting: () => host.updateManager.getState().restarting });
   registerWindowLifecycle({ window, openAs: host.openAs, putBehind: shown => putBehind(host.desktopCapturer, shown), getSettings: () => store.settings, isQuitting: () => host.quitting, hasTray: () => !!host.tray,
-    requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer,
+    requestQuit, report, send, updateIndicators, showRendererFailure: host.showRendererFailure, onRendererReset: host.resetRenderer, log: host.log,
     onPreventUnload: () => { host.quitting = false; host.updatesIpc?.cancelInstall?.(); }, clearAttention: () => clearTimeout(host.attentionTimer) });
 }
 
