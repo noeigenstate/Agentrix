@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const guard = require('../src/features/reading/diagram-guard.ts');
 const { loadMermaid, renderDiagram } = require('../src/features/reading/markdown-diagram.ts');
+const { latencyLimit } = require('./helpers/latency-budget.cjs');
 const { LIMITS, prepareDiagram, drawingSize, cleanSheet, cleanStyle } = guard;
 
 const front = '---\ntitle: Sample\n---\n', layout = '---\nconfig:\n  layout: swimlane\n---\n', init = '%%{init: {"layout": "swimlane"}}%%\n';
@@ -279,7 +280,7 @@ test('whatever the guard lets through, the real Mermaid draws within its limits 
   };
   const fastest = async (prepared, runs) => { let ms = Infinity; while (runs--) ms = Math.min(ms, (await draw(prepared)).ms); return ms; };
   assert.equal(refused(heaviest), false);
-  const yardstick = await fastest(prepareDiagram(heaviest), 5), budget = Math.max(100, yardstick * 4);
+  const yardstick = await fastest(prepareDiagram(heaviest), 5), budget = Math.max(latencyLimit(100), yardstick * 4);
   let seed = 20261217, slowest = [0, ''];
   const pick = count => (seed = seed * 48271 % 2147483647) % count, of = list => list[pick(list.length)];
   const counts = { refused: 0, harmful: 0, nested: 0, walks: 0, let: 0, drawn: 0 }, drawnKinds = new Set(), kinds = Object.keys(LINES_OF);

@@ -6,6 +6,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const childProcess = require('node:child_process');
+const { Worker } = require('node:worker_threads');
 const spawned = childProcess.execFileSync;
 let blocking = 0;
 childProcess.execFileSync = (...args) => { blocking++; return spawned(...args); };
@@ -26,14 +27,18 @@ function project(t, { git = true } = {}) {
   if (git) execFileSync('git', ['init', '--quiet'], { cwd: root, windowsHide: true, stdio: 'ignore' });
   return root;
 }
-// The clock stands still for it, so a slow machine does not cut what it reads.
-const sync = (root, options) => { const before = blocking, text = projectFacts(root, { ...options, now: () => 0 }); blocking = before; return text; };
+// The clock runs backward for both, so a slow machine cuts neither what they read nor their Git, which gets the time that is left:
+// on the thread, before the module's own start there.
+const backward = () => { let at = 0; return () => at -= 60_000; };
+const untimed = { wait: 60_000, startWorker: workerData => new Worker(`Object.defineProperty(performance, 'now', { value: (${backward})() });
+  require(${JSON.stringify(require.resolve('../integration/project-facts.cjs'))});`, { eval: true, workerData }) };
+const sync = (root, options) => { const before = blocking, text = projectFacts(root, { ...options, now: backward() }); blocking = before; return text; };
 
 test('main reads a project\'s facts off its own thread, byte for byte as the role helper reads them', async t => {
   const roots = [project(t), project(t, { git: false }), path.join(os.tmpdir(), 'agentrix-facts-missing')];
   blocking = 0;
   for (const root of roots) for (const options of [OVERVIEW, undefined]) {
-    const text = await projectFactsAsync(root, options);
+    const text = await projectFactsAsync(root, options, untimed);
     assert.equal(blocking, 0, 'this thread starts no Git');
     assert.equal(text, sync(root, options));
   }
@@ -46,7 +51,7 @@ test('without Git, and when the thread cannot start, the facts are what they wer
   const withGit = sync(root, OVERVIEW);
   process.env[key] = '';
   t.after(() => { process.env[key] = saved; });
-  const walked = await projectFactsAsync(root, OVERVIEW);
+  const walked = await projectFactsAsync(root, OVERVIEW, untimed);
   assert.equal(walked, sync(root, OVERVIEW));
   assert.match(walked, /- made\/x\.js/, 'the folder was walked');
   process.env[key] = saved;
