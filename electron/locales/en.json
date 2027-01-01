@@ -5178,5 +5178,6 @@
   "新结果": "New results",
   "有新结果": "New result",
   "更早": "Earlier",
-  "在 Git 中打开": "Open in Git"
+  "在 Git 中打开": "Open in Git",
+  "这个文件已经不在了，可能被删除或改名。": "This file is gone. It may have been deleted or renamed."
 }

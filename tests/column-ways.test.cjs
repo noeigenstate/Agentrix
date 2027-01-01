@@ -25,4 +25,7 @@ test('the open sidebar shows its Git tab and opens the file by the newest way gi
   draw('first'); draw('second');
   showGit('p'); assert.equal(draw('second').find(node => node.props['aria-label'] === 'Git 历史').props['aria-pressed'], true);
   showChange('p', 'src/a.ts'); assert.deepEqual(opened, [['second', 'src/a.ts']]);
+  const focused = [], tab = draw('second').find(node => node.props['aria-label'] === 'Git 历史');
+  (tab.props.ref ?? tab.ref).current = { focus: () => focused.push('git') };
+  showGit('p'); assert.deepEqual(focused, ['git'], 'the button that asked is hidden with its tab');
 });

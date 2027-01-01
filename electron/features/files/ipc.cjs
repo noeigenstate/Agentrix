@@ -137,10 +137,14 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
   }
   const withResource = (project, relative, preview) => ['image', 'html', 'markdown', 'video'].includes(preview.kind)
     ? { ...preview, ...previewResources.open(project, relative, preview.kind, preview.mimeType) } : preview;
+  const isGone = (error, remote) => ['ENOENT', 'ENOTDIR', 'MISSING'].includes(error.code) || remote && /^\[Errno (2|20)\]/.test(error.message);
   async function readFile(id, relativePath, page = 0) {
-    const project = findProject(id), location = await locate(id, relativePath);
-    const { mode, ...preview } = project.kind === 'ssh' ? await inWords(remoteFor(id).request('preview', { path: location.relative, page }))
-      : await readProjectFile(location.project, location.relative, page);
+    const project = findProject(id), remote = project.kind === 'ssh';
+    // A file named in a result or a reply may have been deleted since.
+    const told = error => { throw isGone(error, remote) ? new Error('这个文件已经不在了，可能被删除或改名。') : error; };
+    const location = await locate(id, relativePath).catch(told);
+    const { mode, ...preview } = await (remote ? inWords(remoteFor(id).request('preview', { path: location.relative, page }))
+      : readProjectFile(location.project, location.relative, page)).catch(told);
     if (mode !== undefined) known.set(placeOf(project, relativePath), { mode });
     else if ('content' in preview) await identify(project, relativePath).catch(() => {});
     return withResource(location.project, location.relative, preview);
@@ -155,8 +159,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, fileOperations, 
       const found = await remoteFor(id).request('stat', { path: relative });
       return { remote, state: !found.file ? 'missing' : found.revision === revision.split('#')[0] ? 'same' : 'changed' };
     } catch (error) {
-      const missing = ['ENOENT', 'ENOTDIR', 'MISSING'].includes(error.code) || remote && /^\[Errno (2|20)\]/.test(error.message);
-      return { remote, state: missing ? 'missing' : 'unknown' };
+      return { remote, state: isGone(error, remote) ? 'missing' : 'unknown' };
     }
   });
   handle('project:preview-close', id => previewResources.close(id));

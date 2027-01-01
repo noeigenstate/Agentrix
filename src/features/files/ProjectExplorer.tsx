@@ -481,8 +481,10 @@ export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject
   useEffect(() => tasks ? offerTasks(project.id, tasks.split(',').map(Number), no => { openTab('agent'); askForTask(project.id, no); }) : undefined, [project.id, tasks]);
   const changes = git.status?.total || 0;
   const openChange = (path: string, mode: GitOpenMode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode);
+  // The button that asked goes with its tab: the focus goes on at the tab shown.
+  const gitTab = useRef<HTMLButtonElement>(null);
   const ways = useRef({ change: nowhere as (path: string) => void, git: nowhere });
-  ways.current = { change: path => openChange(path, changeMode(git.status, path)), git: () => openTab('git') };
+  ways.current = { change: path => openChange(path, changeMode(git.status, path)), git: () => { openTab('git'); gitTab.current?.focus(); } };
   useEffect(() => offerWays(project.id, { change: path => ways.current.change(path), git: () => ways.current.git() }), [project.id]);
   // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
   return <aside className="focus-sidebar" aria-label={t('项目侧边栏')} onScrollCapture={noteScroll}>
@@ -501,7 +503,7 @@ export function ProjectExplorer({ project, projects = NO_PROJECTS, onOpenProject
             <span>{work ? <ListChecks size={16} /> : <UsersThree size={16} />}{work ?? 'Agent'}</span>{agentRunning > 0 && <span className="explorer-tab-count"
             title={work ? t('{count} 个任务需要你', { count: agentRunning }) : t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
           <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}><span><Folder size={16} />{t('文件')}</span></button>
-          <button aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>
+          <button ref={gitTab} aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>
             <span><GitBranch size={16} />Git</span>{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>
         {filesOpen && <div ref={tools} className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>

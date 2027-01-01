@@ -65,6 +65,8 @@ function useResult(project: Project, box: { current: HTMLElement | null }, showT
   };
   // The button pressed may be gone: the focus goes to the task's title. One that was new stands with the earlier ones once closed: while they are folded, to their button.
   useEffect(() => {
+    // Grown to a card low in the column it would be cut by the foot.
+    if (opened) box.current?.querySelector<HTMLElement>(`[data-task="${opened.key}"]`)?.scrollIntoView({ block: 'nearest' });
     if (focus.current === null) return;
     const row = box.current?.querySelector<HTMLElement>(`[data-task="${focus.current}"] .work-go`) ?? box.current?.querySelector<HTMLElement>('.work-fold');
     focus.current = null;

@@ -111,3 +111,8 @@ test('SSH cards and popup reads explain that external pages and videos are not s
   await assert.rejects(card(project, 'linked/page.html'), /该链接指向远程项目目录之外/);
   assert.equal(previews.sessions.size, 0);
 });
+
+test('a file deleted since is said to be gone in words, without its path on the disk', async t => {
+  const { handles } = await fixture(t);
+  for (const gone of ['gone.ts', 'no/such/gone.ts']) await assert.rejects(handles.get('project:file')('p', gone), { message: '这个文件已经不在了，可能被删除或改名。' });
+});

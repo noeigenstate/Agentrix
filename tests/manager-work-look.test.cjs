@@ -40,12 +40,13 @@ function column(t, tasks, fresh = new Set()) {
 }
 
 test('an ended task opens its result and leads to its letter; one is open at a time, and the same click or Escape closes it', async t => {
-  const { went, looked, focused, shows, section, act } = column(t, [task(1, 'done'), task(2, 'failed'), task(3)], new Set([1, 2]));
+  const { went, looked, focused, shows, section, act } = column(t, [task(1, 'done'), task(2, 'failed'), task(3)], new Set([1, 2])), asked = () => went.filter(([to]) => to !== 'row');
   assert.deepEqual(shows(), ['3', '2 new', '1 new']);
   act(2); await turns();
-  assert.deepEqual([shows(), looked, went], [['3', '2 new open', '1 new'], [2], [['r', ['notice:letter:l2']]]], 'looked at, it stays where it is while open');
+  assert.deepEqual([shows(), looked, asked()], [['3', '2 new open', '1 new'], [2], [['r', ['notice:letter:l2']]]], 'looked at, it stays where it is while open');
+  assert.deepEqual(went.filter(([to]) => to === 'row'), [['row', 2]], 'the card is brought into view');
   act(1, true); await turns();
-  assert.deepEqual([shows(), went.length], [['3', '1 new open'], 1], 'its changes alone leave the conversation as it is');
+  assert.deepEqual([shows(), asked().length], [['3', '1 new open'], 1], 'its changes alone leave the conversation as it is');
   assert.deepEqual(focused, [1], 'the button pressed is gone');
   act(1); assert.deepEqual([shows(), focused.at(-1)], [['3'], 'fold'], 'closed, it is among the earlier ones, and the focus at their button');
   const log = [], key = more => section().onKeyDown({ key: 'Escape', preventDefault: () => log.push('taken'), stopPropagation: () => log.push('kept'), ...more });
@@ -76,4 +77,10 @@ test('below 1440px the rows are a step closer, and the whole of a question or a 
   const css = readCss('src/features/manager-work/manager-work.css');
   assert.deepEqual([css.rule('.work-column')['--work-row'], css.rule('.work-column', '@media (width < 1440px)')['--work-row']], ['36px', '32px']);
   assert.equal(css.rule('.work-manager-words')['flex-wrap'], 'wrap');
+});
+
+test('a press anywhere on a row is the row’s: its second line lies under the way, the row’s other buttons above it', () => {
+  const css = readCss('src/features/manager-work/manager-work.css'), layer = selector => Number(css.rule(selector)['z-index']);
+  assert.ok(css.rule('.work-meta')['clip-path'], 'cut, the line is a layer of its own');
+  assert.ok(layer('.work-go::after') > 0 && layer(':is(.work-caret, .work-changes)') > layer('.work-go::after') && layer('.is-result .work-there') > layer('.work-go::after'));
 });
