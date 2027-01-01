@@ -30,24 +30,20 @@ const validLetter = letter => typeof letter?.id === 'string' && count(letter.no)
 const validState = state => state?.format === FORMAT && state.version === 1 && [state.tasks, state.others, state.order].every(count)
   && Array.isArray(state.letters) && state.letters.every(validLetter);
 
-// Each task with where it stands. A letter to the manager counts from the moment it was delivered, one of the manager's from its writing:
-// a change that waits while the manager reports the task done opens the task again. `at`: when it was handed over, `since`: when its state began.
+// Each task with where it stands. A letter to the manager counts from the moment it was delivered, one of the manager's from its writing: one on its
+// way leaves the task where it was, and a change that waits while the manager reports the task done opens it again once it is there. `waiting`: never
+// begun. `question`, `objection`: the two leads are settling it. `at`: when it was handed over, `since`: when its state began.
 function tasksOf(letters) {
   const tasks = new Map(letters.filter(letter => letter.kind === 'task')
     .map(({ no, title, at }) => [no, { no, title, state: 'waiting', last: null, at, since: at }]));
   const enter = (task, state, since) => { if (task.state !== state) Object.assign(task, { state, since }); };
-  const moves = ({ kind }, task) => kind !== 'word' || ASKS.includes(task.state);
   for (const letter of letters.filter(({ order }) => order !== undefined).sort((a, b) => a.order - b.order)) {
     const task = tasks.get(letter.task);
     if (!task) continue;
     if (letter.from === 'manager') {
       enter(task, letter.result ?? letter.kind, letter.at);
       task.last = { status: task.state, text: letter.text, at: letter.at };
-    } else if (moves(letter, task)) enter(task, 'working', letter.deliveredAt ?? letter.at);
-  }
-  for (const letter of letters) {
-    const task = letter.from === 'researcher' && letter.order === undefined && tasks.get(letter.task);
-    if (task && task.state !== 'working' && moves(letter, task)) enter(task, 'waiting', letter.at);
+    } else if (letter.kind !== 'word' || ASKS.includes(task.state)) enter(task, 'working', letter.deliveredAt ?? letter.at);
   }
   return [...tasks.values()];
 }
@@ -239,9 +235,8 @@ function createLetters({ folder, now = Date.now, report = () => {} }) {
   };
 }
 
-// The task a start of the manager is for: the one it names, else the only one it has under way, else none. An answer that waits for the
-// manager leaves the task it asked about under way.
-const underWay = ({ state, last }) => state === 'waiting' ? ASKS.includes(last?.status) : !ENDS.includes(state);
+// The task a start of the manager is for: the one it names, else the only one it has under way, else none.
+const underWay = ({ state }) => state !== 'waiting' && !ENDS.includes(state);
 function taskFor(tasks, named) {
   if (named !== undefined) return tasks.some(({ no }) => no === named) ? named : refuse(`There is no task ${named}.`);
   const open = tasks.filter(underWay).map(({ no }) => no);
@@ -285,7 +280,12 @@ function createLetterDesk({ letters, deliverLetters, stopPosition, report = () =
       const idle = !stopped && !members && !note && 'Neither the Engineering Manager nor a member of its was working. Letters that wait do not wake it now.';
       return { stopped: stopped || members > 0, membersStopped: members, ...(idle && { reason: idle }), ...(note && { note }) };
     }, 'researcher', 'Only the Researcher stops the Engineering Manager.'),
-    status: answer(async ({ members }, _payload, projectId) => ({ tasks: letters.tasks(projectId), members: await members(), ...kept(projectId) }),
+    // A finished task whose change the manager has not read yet reads done: the Researcher hears that it goes on.
+    status: answer(async ({ members }, _payload, projectId) => {
+      const waits = new Set(letters.waiting(projectId, 'manager').map(({ task }) => task));
+      const tasks = letters.tasks(projectId).map(task => ENDS.includes(task.state) && waits.has(task.no) ? { ...task, unread: 'The Engineering Manager has not read your last letter on it yet.' } : task);
+      return { tasks, members: await members(), ...kept(projectId) };
+    },
       'researcher', 'Only the Researcher reads the status of the Engineering Manager.'),
     words: answer((_lead, { task }, projectId) => {
       const no = taskFor(letters.tasks(projectId), task) ?? refuse('No task is open. Name one with ownerTask, or write the task in brief.');

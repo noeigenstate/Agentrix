@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject, type SetStateAction } from 'react';
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
+  type RefObject, type SetStateAction, type UIEvent } from 'react';
 import { flushSync } from 'react-dom';
 import {
   ArrowsInLineVertical, ArrowClockwise,
@@ -16,6 +17,7 @@ import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
 import { readyView } from '../../shared/ready-view';
 import { t } from '../../shared/i18n';
+import { askForTask, offerTasks } from '../../shared/message-jump.ts';
 import { positionPanes } from '../../shared/position-panes.ts';
 
 // Git titles come from git-status.ts in Chinese, joined with " · " (status · staged · rename); each part is translated.
@@ -284,8 +286,21 @@ export function TreeNode(props: NodeProps) {
   </div>;
 }
 
-// The three contents of the bar; a project opens on Agent and keeps the last one chosen while it stays open.
+// The three contents of the bar; a project opens on Agent and keeps the last one chosen (kept-place.ts).
 type Tab = 'agent' | 'files' | 'git';
+
+// Where each list of the sidebar was left, noted as it scrolls and put back once as it shows again, by its tab or with its project. A list not shown has
+// no height and tells no place. Answers the sidebar's scroll listener.
+function useScrollPlaces(tab: Tab) {
+  const places = useRef(new Map<HTMLElement, number>());
+  useLayoutEffect(() => {
+    for (const [list, top] of places.current) {
+      if (!list.isConnected) places.current.delete(list);
+      else if (list.clientHeight && list.scrollTop !== top) list.scrollTop = top;
+    }
+  }, [tab]);
+  return ({ target }: UIEvent) => { const list = target as HTMLElement; if (list.clientHeight) places.current.set(list, list.scrollTop); };
+}
 
 export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
   project: Project;
@@ -301,6 +316,9 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   const [revision, setRevision] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('agent'), [gitOpened, setGitOpened] = useState(false), [gitRevision, setGitRevision] = useState(0);
+  const noteScroll = useScrollPlaces(tab), agentShown = useRef(agentPanel);
+  // Behind another tab the first one keeps its folds, and what it last showed: main's news draws nothing there.
+  if (tab === 'agent') agentShown.current = agentPanel;
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [tabStop, setTabStop] = useState<string | null>(null), [filled, setFilled] = useState(false);
   const git = useGitStatus(project.id, true, revision);
@@ -389,9 +407,12 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     if (gitOpened) setGitRevision(value => value + 1); else setGitOpened(true);
   };
   const filesOpen = tab === 'files', gitOpen = tab === 'git', work = positionPanes(project) ? t('任务') : null;
+  // A letter's line in the conversation leads back to its task from any tab: the first one is shown, and its column lights the task.
+  const tasks = work ? (project.work?.tasks ?? []).flatMap(({ no }) => no ?? []).join() : '';
+  useEffect(() => tasks ? offerTasks(project.id, tasks.split(',').map(Number), no => { openTab('agent'); askForTask(project.id, no); }) : undefined, [project.id, tasks]);
   const changes = git.status?.total || 0;
   // The title is the sidebar's first line: there is no way back from here (the title bar's 总览 is) and no collapsed state.
-  return <aside className="focus-sidebar" aria-label={t('项目侧边栏')}>
+  return <aside className="focus-sidebar" aria-label={t('项目侧边栏')} onScrollCapture={noteScroll}>
     <div className="explorer-content">
       <header className="explorer-title" title={`${project.name}\n${location}`}>
         <h2><span className="explorer-title-label">{t('项目：')}</span><span className="explorer-title-name">{project.name}</span></h2>
@@ -429,7 +450,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise}
           selected={files.selected} decorations={decorations} tabStop={tabStop} setTabStop={setTabStop} setFilled={setFilled} reveal={reveal} onListingChanged={active} {...rowActions} />
       </div>
-      {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
+      <Activity mode={tab === 'agent' ? 'visible' : 'hidden'}><div className="explorer-agent">{agentShown.current}</div></Activity>
       {gitOpened && <GitPanel projectId={project.id} hidden={!gitOpen} status={git.status} error={git.error} loading={git.loading} revision={gitRevision}
         onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }}
         onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}

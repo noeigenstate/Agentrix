@@ -5164,5 +5164,9 @@
   "点名就参加": "Named researchers take part",
   "你在消息里点名或指定人数，就按你说的来，不再被已保存的讨论设置拒绝。": "Researchers you name in a message, or the number you ask for, now always win over the saved discussion setting.",
   "快捷键更稳妥": "Safer shortcuts",
-  "终端要用的按键（比如 Ctrl+C）不能再设成快捷键。保存团队设置后，键盘焦点会回到原处。": "Keys a terminal needs, such as Ctrl+C, can no longer become app shortcuts. After saving the team, the keyboard focus returns to where it was."
+  "终端要用的按键（比如 Ctrl+C）不能再设成快捷键。保存团队设置后，键盘焦点会回到原处。": "Keys a terminal needs, such as Ctrl+C, can no longer become app shortcuts. After saving the team, the keyboard focus returns to where it was.",
+  "看这个任务": "Show this task",
+  "正在商量": "Being settled",
+  "已暂停": "Paused",
+  "需要你": "Needs you"
 }

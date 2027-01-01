@@ -1,8 +1,9 @@
 // The first tab of a project whose lead is two positions: the manager on top, whose click shows its conversation in the middle, with Stop while any of its work runs; under it the tasks handed
-// to it, under way, waiting and finished, each with its counted parts and its last report. A part opens its member's window, a stuck one the stuck dialog.
+// to it, what needs the owner first, each with its counted parts and its last report. A task leads to its letter or its question in the
+// Researcher's conversation, its arrow unfolds it; a part opens its member's window, a stuck one the stuck dialog.
 // Nothing here writes to a conversation or raises a notice.
 import { memo, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { CaretDown, CaretRight, ChatCircleText, Check, Clock, Question, Stop, Warning, WarningCircle, X } from '@phosphor-icons/react';
+import { CaretDown, CaretRight, ChatCircleText, Check, Clock, Pause, Question, Stop, Warning, WarningCircle, X } from '@phosphor-icons/react';
 import { showPosition } from '../terminal/active-terminal';
 import { positionShown, watchPicks } from '../terminal/position-shown.ts';
 import { useNativeEntry } from '../native-session/native-store.ts';
@@ -15,6 +16,7 @@ import { callSources, closeSplit, getSplits, projectCalls, splitsOf } from '../a
 import { directoryMembers, leadPresence, teamRoles, useDirectorySeats } from '../agents/team-directory.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { t } from '../../shared/i18n';
+import { jumpToMessage, lightMessage, onTaskAsked, revealMessage } from '../../shared/message-jump.ts';
 import { memberMark, offlineWords } from '../../shared/member-state.ts';
 import { useManagerStop } from '../../shared/position-bar.ts';
 import { positionPanes, POSITION_NAMES } from '../../shared/position-panes.ts';
@@ -22,10 +24,11 @@ import { managerState, POSITION_WORDS, type PositionState } from '../../shared/p
 import { resourceWords } from '../../shared/project-state.ts';
 import { roleName, type SeatNames } from '../../shared/role-steps.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
-import type { Project, ProjectTerminal, SeatsInfo, WorkTask } from '../../shared/types';
+import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { useNow, wakeAt } from '../../shared/useNow.ts';
 import { useSeatNames } from '../../shared/useSeatNames.ts';
-import { groupsOf, keyOf, markOf, PART_WORDS, partsBack, stoppedAt, taskAtWork, titleOf, withHeld, WORK_WORDS, type HeldMark, type ShownPart, type ShownTask, type WorkMark } from './work-list.ts';
+import { groupsOf, keyOf, PART_WORDS, partsBack, placesOf, rowsOf, taskAtWork, titleOf, WORK_WORDS, type HeldMark, type PartMark, type ShownPart, type ShownTask, type WorkMark,
+  type WorkRow } from './work-list.ts';
 import '../agents/team-directory.css';
 import './manager-work.css';
 
@@ -40,12 +43,14 @@ function Ago({ at }: { at: number }) {
 }
 
 // Each state has a shape of its own.
-const MARKS: Record<WorkMark, ReactNode> = { working: <i />, waiting: <i />, question: <WarningCircle size={14} weight="fill" />, objection: <ChatCircleText size={14} />, done: <Check size={14} />,
-  failed: <X size={14} />, stopped: <Stop size={12} weight="fill" />, awaiting: <Question size={14} weight="fill" />, stuck: <Warning size={14} weight="fill" /> };
-const Mark = ({ state }: { state: WorkMark }) => <span className={`work-mark is-${state}`} aria-hidden="true">{MARKS[state]}</span>;
+const MARKS: Record<WorkMark | PartMark, ReactNode> = { working: <i />, waiting: <i />, asks: <WarningCircle size={14} weight="fill" />, settling: <ChatCircleText size={14} />,
+  done: <Check size={14} />, failed: <X size={14} />, paused: <Pause size={12} weight="fill" />, stopped: <Stop size={12} weight="fill" />,
+  awaiting: <Question size={14} weight="fill" />, stuck: <Warning size={14} weight="fill" /> };
+const Mark = ({ state }: { state: WorkMark | PartMark }) => <span className={`work-mark is-${state}`} aria-hidden="true">{MARKS[state]}</span>;
 
 // What a click on a part does, always by what is known now: a row that is not drawn again keeps the ref.
 type OpenPart = RefObject<(part: ShownPart, button: HTMLElement) => void>;
+type ShowTask = RefObject<(task: ShownTask) => void>;
 function PartRow({ part, openPart, names }: { part: ShownPart; openPart: OpenPart; names: SeatNames }) {
   const { seat, title, state, startedAt, endedAt } = part, name = roleName(names, seat, t) ?? seat, start = knownTime(startedAt);
   return <li><button type="button" className="work-part" aria-haspopup="dialog" title={`${name} · ${title}`}
@@ -56,27 +61,37 @@ function PartRow({ part, openPart, names }: { part: ShownPart; openPart: OpenPar
     <span className="work-part-title">{title}</span></button></li>;
 }
 
-// stopped: when a task marked so was stopped, null where nobody knows.
-type RowProps = { task: ShownTask; mark: WorkMark; stopped: number | null; openPart: OpenPart; names: SeatNames; language: string };
-function DrawnTask({ task, mark, stopped, openPart, names }: RowProps) {
-  const [open, setOpen] = useState(false), id = useId(), { no, last, parts } = task, word = t(WORK_WORDS[mark]);
-  const at = mark === 'stopped' ? stopped : knownTime(task.since) ?? knownTime(task.at);
-  const inner = <><Mark state={mark} /><span className="work-title">{titleOf(task, t)}</span>
-    {at === null || mark === 'stuck' ? <span /> : mark === 'working' ? <Elapsed since={at} /> : <Ago at={at} />}
-    <span className="work-meta">{mark === 'question' ? <span className="soft-tag">{word}</span> : <span>{word}</span>}
-      {no !== null && <span>{t('任务 {no}', { no })}</span>}
-      {parts.length > 0 && <span>{t('{done} / {all} 部分已交回', { done: partsBack(task), all: parts.length })}</span>}</span>
-    {last && <span className="work-caret"><CaretDown size={12} /></span>}</>;
-  return <li className={`work-task is-${mark}`}>
-    {last ? <button type="button" className="work-head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{inner}</button> : <div className="work-head">{inner}</div>}
-    {last && <div id={id} className="work-report" hidden={!open}>{open && <><small>{t('最近汇报')} · <Ago at={last.at} /></small><p>{last.text}</p></>}</div>}
+type RowProps = WorkRow & { showTask: ShowTask; openPart: OpenPart; names: SeatNames; language: string };
+function DrawnTask({ task, mark, stopped, showTask, openPart, names }: RowProps) {
+  const [open, setOpen] = useState(false), [long, setLong] = useState(false), words = useRef<HTMLSpanElement>(null), id = useId();
+  const { no, last, parts } = task, word = t(WORK_WORDS[mark]), name = titleOf(task, t);
+  const at = mark === 'paused' ? stopped : knownTime(task.since) ?? knownTime(task.at);
+  // Whether its two lines cut the title, read as the browser has laid it out; unfolded it is whole.
+  useEffect(() => {
+    const title = words.current;
+    if (!title || open) return;
+    const sized = new ResizeObserver(() => setLong(title.scrollHeight > title.clientHeight + 1));
+    sized.observe(title);
+    return () => sized.disconnect();
+  }, [open, name]);
+  const title = <span ref={words} className="work-title">{name}</span>, unfolds = !!last || long;
+  return <li className={`work-task is-${mark}${open ? ' is-open' : ''}`} data-task={no ?? undefined}>
+    <div className="work-head"><Mark state={mark} />
+      {task.asks || task.letter ? <button type="button" className="work-go" title={t('在对话中查看')} onClick={() => showTask.current(task)}>{title}</button> : title}
+      {at === null || mark === 'stuck' || mark === 'awaiting' ? <span /> : mark === 'working' ? <Elapsed since={at} /> : <Ago at={at} />}
+      <span className="work-meta">{mark === 'asks' ? <span className="soft-tag">{word}</span> : <span>{word}</span>}
+        {no !== null && <span>{t('任务 {no}', { no })}</span>}
+        {parts.length > 0 && <span>{t('{done} / {all} 部分已交回', { done: partsBack(task), all: parts.length })}</span>}</span>
+      {unfolds && <button type="button" className="work-caret" title={t(open ? '收起' : '展开')} aria-label={`${t('展开')} ${name}`} aria-expanded={open} aria-controls={id}
+        onClick={() => setOpen(!open)}><CaretDown size={12} /></button>}</div>
+    {unfolds && <div id={id} className="work-report" hidden={!open || !last}>{open && last && <><small>{t('最近汇报')} · <Ago at={last.at} /></small><p>{last.text}</p></>}</div>}
     {parts.length > 0 && mark !== 'done' && mark !== 'failed' && <ul className="work-parts" aria-label={t('各部分')}>
       {/* By place: a part keeps its button, and with it the focus, when another run goes on with it. */}
       {parts.map((part, index) => <PartRow key={index} part={part} openPart={openPart} names={names} />)}</ul>}
   </li>;
 }
 // Main sends the whole project anew with every step of a working member: a task that says the same is not drawn for it.
-const TaskRow = memo(DrawnTask, (before, after) => before.mark === after.mark && before.stopped === after.stopped
+const TaskRow = memo(DrawnTask, (before, after) => before.mark === after.mark && before.stopped === after.stopped && before.showTask === after.showTask
   && before.openPart === after.openPart && before.names === after.names && before.language === after.language
   && JSON.stringify(before.task) === JSON.stringify(after.task));
 
@@ -139,32 +154,53 @@ function useParts(project: Project, info: SeatsInfo | null) {
   return { held, openPart, dialog: stuck.dialog };
 }
 
+// Shows the conversation of a position, whatever covers it. false: the owner keeps the file that does.
+async function showTalk(project: Project, position: 'researcher' | 'manager', onShowRoom: () => Promise<boolean>) {
+  if (!await onShowRoom()) return false;
+  for (const { id } of project.terminals) for (const split of splitsOf(getSplits(), id)) closeSplit(split.terminalId, split.callId);
+  showPosition(project.id, position);
+  return true;
+}
+
+// The ways between a task and the Researcher's conversation: a click on the task leads to its question or letter, a letter's line back to the task (sought; the
+// sidebar offers that way and shows this tab first, ProjectExplorer.tsx), which is unfolded with the finished ones, brought into view and lit.
+function useWays(project: Project, onShowRoom: () => Promise<boolean>, unfolded: boolean, unfold: () => void) {
+  const box = useRef<HTMLElement>(null), [sought, setSought] = useState<{ no: number } | null>(null);
+  const showTask: ShowTask = useRef(() => {});
+  showTask.current = async task => {
+    if (!await showTalk(project, 'researcher', onShowRoom)) return;
+    const state = task.asks ? await window.agentrix.getState().catch(() => null) : null;
+    const question = state?.ok ? state.value.ownerQuestions.find(({ id }) => id === task.asks) : null;
+    await revealMessage(positionPanes(project)!.researcher, placesOf(task, question));
+  };
+  useEffect(() => onTaskAsked(project.id, no => setSought({ no })), [project.id]);
+  useEffect(() => {
+    if (!sought) return;
+    const row = box.current?.querySelector<HTMLElement>(`[data-task="${sought.no}"]`);
+    if (!row && !unfolded) { unfold(); return; }
+    setSought(null);
+    if (row) { jumpToMessage(row); lightMessage(row); }
+  }, [sought, unfolded]); // eslint-disable-line react-hooks/exhaustive-deps -- once for each task sought, and again once the finished ones are there
+  return { box, showTask };
+}
+
 // previewOpen's way back is onShowRoom's: a file over the conversation closes first, asking about unsaved edits.
 export function ManagerWorkPanel({ project, language, onShowRoom }: { project: Project; language: string; onShowRoom: () => Promise<boolean> }) {
   const [picked, setPicked] = useState<boolean | null>(null), names = useSeatNames(project.id), state = managerState(project) ?? 'idle';
   const manager = project.terminals.find(({ id }) => id === positionPanes(project)?.manager), info = useDirectorySeats(project.id, manager?.id);
   const { held, openPart, dialog } = useParts(project, info);
-  const { under, waiting, ended } = groupsOf(project.work), unfolded = picked ?? !(under.length || waiting.length), failed = ended.filter(task => task.state === 'failed').length;
-  const open = async () => {
-    if (!await onShowRoom()) return;
-    for (const { id } of project.terminals) for (const split of splitsOf(getSplits(), id)) closeSplit(split.terminalId, split.callId);
-    showPosition(project.id, 'manager');
-  };
-  const current = taskAtWork(project.work)?.no, shown = (given: WorkTask) => {
-    const task = withHeld(given, held), mark = markOf(task, state, current);
-    return { task, mark, stopped: mark === 'stopped' ? stoppedAt(task, state, manager) : null };
-  };
-  const halted = under.every(task => shown(task).mark === 'stopped');
-  const rows = (tasks: WorkTask[]) => <ul className="work-list">{tasks.map(given => {
-    const row = shown(given);
-    return <TaskRow key={keyOf(row.task)} {...row} openPart={openPart} names={names} language={language} />;
-  })}</ul>;
-  return <div className="team-directory"><section className="team-directory-members" aria-label={t('任务')}>
-    <ManagerCard project={project} terminal={manager} info={info} state={state} onOpen={() => void open()} />
-    {!under.length && !waiting.length && !ended.length && <p className="work-empty">{t('还没有任务。把想改的告诉研究员，它交给工程经理的任务和进度会显示在这里。')}</p>}
-    {under.length > 0 && <><h3>{t(halted ? '已停止' : '进行中')} ({under.length})</h3>{rows(under)}</>}
-    {waiting.length > 0 && <><h3>{t('等待开始')} ({waiting.length})</h3>{rows(waiting)}</>}
+  const { needs, under, waiting, ended } = groupsOf(rowsOf(project.work, held, state, manager)), failed = ended.filter(({ mark }) => mark === 'failed').length;
+  const unfolded = picked ?? !(needs.length || under.length || waiting.length), { box, showTask } = useWays(project, onShowRoom, unfolded, () => setPicked(true));
+  const list = (rows: readonly WorkRow[]) => <ul className="work-list">{rows.map(row =>
+    <TaskRow key={keyOf(row.task)} {...row} showTask={showTask} openPart={openPart} names={names} language={language} />)}</ul>;
+  const group = (name: string, rows: readonly WorkRow[]) => rows.length > 0 && <><h3>{t(name)} ({rows.length})</h3>{list(rows)}</>;
+  return <div className="team-directory"><section ref={box} className="team-directory-members" aria-label={t('任务')}>
+    <ManagerCard project={project} terminal={manager} info={info} state={state} onOpen={() => void showTalk(project, 'manager', onShowRoom)} />
+    {!project.work?.tasks.length && <p className="work-empty">{t('还没有任务。把想改的告诉研究员，它交给工程经理的任务和进度会显示在这里。')}</p>}
+    {group('需要你', needs)}
+    {group(under.every(({ mark }) => mark === 'paused') ? '已暂停' : '进行中', under)}
+    {group('等待开始', waiting)}
     {ended.length > 0 && <><button type="button" className="work-fold" aria-expanded={unfolded} onClick={() => setPicked(!unfolded)}><CaretRight size={12} />{t('已结束')} ({ended.length})
-      {failed > 0 && <span>{t('{count} 个没有完成', { count: failed })}</span>}</button>{unfolded && rows(ended)}</>}
+      {failed > 0 && <span>{t('{count} 个没有完成', { count: failed })}</span>}</button>{unfolded && list(ended)}</>}
   </section>{dialog}</div>;
 }

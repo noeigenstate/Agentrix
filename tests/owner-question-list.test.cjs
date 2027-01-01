@@ -64,10 +64,11 @@ test('the state lists the questions of all projects, newest first, with their op
   const sessions = new Map(), host = { sessions, store: { projects: app.projects, settings: {} }, app: { getVersion: () => '1' }, localShell: () => ({ kind: 'bash' }),
     getBranch: () => '', t: text => text, startupErrors: new Map(), dispatchedOnly: () => null };
   ownerDecisionsOf(sessions).questions.hear('q', { key: 'k', at: 2, text: '@主人 Q?\n- a\n- b', speaker: null });
-  assert.deepEqual(createPublicState(host).publicState().ownerQuestions, [{ id: 'k#0', projectId: 'q', terminalId: 'q', at: 2, text: 'Q?', options: ['a', 'b'], messageId: 'k', written: false }]);
+  assert.deepEqual(createPublicState(host).publicState().ownerQuestions,
+    [{ id: 'k#0', projectId: 'q', terminalId: 'q', at: 2, text: 'Q?', options: ['a', 'b'], messageId: 'k', written: false, task: null }]);
   assert.deepEqual(app.shown(), ['One?', 'Two?', 'Three?']);
   const [{ id, ...first }] = app.list();
-  assert.deepEqual(first, { projectId: 'p', terminalId: 'p2', at: 9, text: 'One?', options: [], messageId: 'm2', speaker: MEMBER, written: false });
+  assert.deepEqual(first, { projectId: 'p', terminalId: 'p2', at: 9, text: 'One?', options: [], messageId: 'm2', speaker: MEMBER, written: false, task: null });
 });
 
 test('what the owner writes by hand marks the questions of that conversation for a day; members alone leave the lead\'s', () => {

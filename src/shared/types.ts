@@ -40,13 +40,17 @@ export type OwnerDecision = { id: string; at: number; excerpt: string;
   speaker?: { kind: 'agent'; role: string; seatId?: string | null; seatName?: string | null; agent?: string | null; model?: string | null; runId?: string | null } };
 // One question that waits for the owner, for the list of all projects (electron/app/owner-question-list.cjs): a paragraph of an agent's message that calls the
 // owner, as Markdown without the @ word. options: the list under it, as plain texts, the recommended first; empty where it offers none. messageId: as OwnerDecision.id. written: the owner has written in that
-// conversation since; it stays a day and does not count.
-export type OwnerQuestion = { id: string; projectId: string; terminalId: string; at: number; text: string; options: string[]; messageId: string; speaker?: OwnerDecision['speaker']; written: boolean };
+// conversation since; it stays a day and does not count. task: the number of the manager's task it is about, null where main does not know it.
+export type OwnerQuestion = { id: string; projectId: string; terminalId: string; at: number; text: string; options: string[]; messageId: string; speaker?: OwnerDecision['speaker']; written: boolean;
+  task: number | null };
 // The tasks handed to the manager, the oldest first, each with the member runs started for it; a run continued or tried again is one part. no: null for the
-// work begun before the lead was split and runs that name no task. since: when its state last changed.
+// work begun before the lead was split and runs that name no task. since: when its state last changed. waiting: never begun. question, objection: the two leads
+// are settling it; the owner is asked only where `asks` names a question, the oldest OwnerQuestion on it that is open and not written. letter: the newest letter on
+// it. files: what its members changed, relative to the project, sorted, 200 at most.
 export type WorkPart = { runId: string; seat: string; title: string; state: 'waiting' | 'working' | 'done' | 'failed' | 'stopped'; startedAt: number; endedAt: number | null };
 export type WorkTask = { no: number | null; title: string; state: 'waiting' | 'working' | 'question' | 'objection' | 'done' | 'failed'; at: number | null; since: number | null;
-  last: { status: string; text: string; at: number } | null; parts: WorkPart[] };
+  last: { status: string; text: string; at: number } | null; parts: WorkPart[];
+  asks: string | null; letter: string | null; files: string[] };
 export type ManagerWork = { tasks: WorkTask[] };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };

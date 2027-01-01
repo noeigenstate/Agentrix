@@ -28,7 +28,9 @@ function rememberWorked(id: string, worked: Worked | null) {
 }
 export function useMainTurn(terminal: ProjectTerminal | undefined) {
   if (!terminal?.cliActive) return null;
-  const cli = leadState(terminal);
+  const own = leadState(terminal), asked = terminal.awaitingDecision;
+  // A question to the owner outlives the round that asked it, and is then what the lead stands at: not a finished round.
+  const cli = asked && !own.waiting && !own.working ? { waiting: true, working: false, message: asked.excerpt } : own;
   const activity = cli.waiting ? 'waiting' : cli.working ? 'working' : terminal.mainTurn?.state ?? terminal.codexActivity;
   const prompts = terminal.prompts || [], working = prompts.find(prompt => prompt.state === 'working');
   const source = terminal.mainTurn?.background, background = activity === 'working' ? source : null;
@@ -156,7 +158,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const held = terminal.nativeMode === 'agy-acp' ? '本轮结束后发出' : '排队中';
   const rows = [
     cli.waiting && <li key="waiting" className="is-idle" role="status">
-      <span className="activity-row-icon"><WarningCircle size={14} /></span><p>{cli.message || t('等待你确认')}</p><span />
+      <span className="activity-row-icon"><WarningCircle size={14} /></span><p>{terminal.needsInput == null && <span className="activity-call-role">{t('需要你决定')}</span>}{cli.message || t('等待你确认')}</p><span />
     </li>,
     background && task(CALL_STATES.running.icon, 'is-working', '', summary, background.text, elapsedClock(now - background.at)),
     activity === 'working' && !working && !background && task(CALL_STATES.running.icon, 'is-working',

@@ -142,21 +142,24 @@ function keepRecord({ file, closing, report, take, rows, publish, later = retryL
 }
 
 // An entry as the record has it; null for what is none. answerId: the message that answers it, from before that goes out until it is refused.
+// task: the manager's task it is about, where main knew it as it was asked.
 // One without options is of an earlier version, which also listed what a ??mark?? held (no calls) and what members handed back to the lead.
 function recorded(entry) {
-  const { id, messageId, at, text, options, calls, speaker, writtenAt, answerId } = entry ?? {};
+  const { id, messageId, at, text, options, calls, speaker, writtenAt, answerId, task } = entry ?? {};
   if (![id, messageId, text].every(word => typeof word === 'string' && word) || !Number.isFinite(at)) return null;
   if (options === undefined && (calls !== true || isHandback(messageId))) return null;
   const known = Array.isArray(options) ? options.filter(option => typeof option === 'string' && option) : [];
   return { id, messageId, at, text: cut(text, MAX_TEXT), options: known.slice(0, MOST_OPTIONS).map(option => cut(option, MAX_OPTION)),
-    ...(speaker && { speaker: speakerOf(speaker) }), ...(Number.isFinite(writtenAt) && { writtenAt }), ...(typeof answerId === 'string' && { answerId }) };
+    ...(speaker && { speaker: speakerOf(speaker) }), ...(Number.isFinite(writtenAt) && { writtenAt }), ...(typeof answerId === 'string' && { answerId }),
+    ...(Number.isSafeInteger(task) && task > 0 && { task }) };
 }
 
 function createOwnerQuestionList(publish, now) {
   // panes: the entries of each, the newest last. missed: while the record cannot be read, what each pane's entries went through, as steps.
   // answers: by the message that answers it, the entry and whether an agent has that message. fresh: the messages heard in this run of the app.
   const panes = new Map(), heard = new Map(), missed = new Map(), answers = new Map(), fresh = new Set();
-  let record = null;
+  // taskOf: the number of the manager's task a message is about, null where it is not known (manager-work.cjs).
+  let record = null, taskOf = () => null;
   const stands = ({ writtenAt }) => writtenAt === undefined || now() - writtenAt < WRITTEN_MS;
   const find = id => { for (const [terminalId, items] of panes) for (const item of items) if (item.id === id) return { ...item, terminalId }; };
 
@@ -194,6 +197,7 @@ function createOwnerQuestionList(publish, now) {
 
   return {
     find,
+    knowTasks(known) { taskOf = known; },
     keepIn({ has, ...options }) { record = keepRecord({ ...options, publish, take: rows => take(rows, has), rows: () => [...panes] }); },
     // A whole message of an agent, live: whatever in it is a question is listed, once.
     hear(terminalId, { key, at, text, speaker }) {
@@ -202,7 +206,8 @@ function createOwnerQuestionList(publish, now) {
       record?.load();
       if (!recordSeen(heard, terminalId, key)) return;
       fresh.add(key);
-      const said = { messageId: key, at: Number.isFinite(at) ? at : now(), ...(speaker && { speaker: speakerOf(speaker) }) };
+      const task = taskOf(terminalId, speaker);
+      const said = { messageId: key, at: Number.isFinite(at) ? at : now(), ...(speaker && { speaker: speakerOf(speaker) }), ...(task !== null && { task }) };
       put(terminalId, [...(panes.get(terminalId) ?? []), ...found.map((question, index) => ({ id: `${key}#${index}`, ...said, ...question }))]);
       record?.save();
       publish();
@@ -237,8 +242,8 @@ function createOwnerQuestionList(publish, now) {
     wasAnswered: id => [...answers.values()].some(answer => answer.done && answer.id === id),
     // The entries of these projects as the window gets them (Workspace.ownerQuestions), the newest first.
     of: projects => projects.flatMap(({ id: projectId, terminals = [] }) => [projectId, ...terminals.map(({ id }) => id)].flatMap(terminalId =>
-      (panes.get(terminalId) ?? []).filter(stands).map(({ id, at, text, options, messageId, speaker, writtenAt }) =>
-        ({ id, projectId, terminalId, at, text, options, messageId, ...(speaker && { speaker }), written: writtenAt !== undefined })))).sort((a, b) => b.at - a.at),
+      (panes.get(terminalId) ?? []).filter(stands).map(({ id, at, text, options, messageId, speaker, writtenAt, task = null }) =>
+        ({ id, projectId, terminalId, at, text, options, messageId, ...(speaker && { speaker }), written: writtenAt !== undefined, task })))).sort((a, b) => b.at - a.at),
   };
 }
 

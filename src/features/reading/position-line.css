@@ -1,6 +1,8 @@
 /* What the two positions of a lead say to each other: one quiet line on the content edge, which unfolds to the letter. */
 .position-line { display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); min-width: 0; --edge: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
 .position-line-mark { display: grid; place-items: center; height: var(--h-control); color: var(--text-3); }
+/* The line's head, and beside it the way back to its task. */
+.position-line > div { display: flex; min-width: 0; }
 .position-line-head { display: flex; align-items: center; justify-self: start; gap: var(--space-2); min-width: 0; max-width: calc(100% - var(--edge) + 8px); min-height: var(--h-control);
   margin-left: calc(var(--edge) - 8px); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
   font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }

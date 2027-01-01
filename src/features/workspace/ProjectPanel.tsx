@@ -74,15 +74,18 @@ export function CompletedAgo({ at, live, title }: { at: number; live: boolean; t
   return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now).toLowerCase() })}</span>;
 }
 
+// Expands a project as it was left, or (null) without the file left open in it, which would cover the conversation a badge or a terminal leads to.
+type OpenProject = (id: string, file?: null) => void;
+
 // With two positions a badge that waits for the owner, by a question or a new answer, is the way to the conversation it waits in; it expands a small card.
 function PositionBadge({ project, pressing, className, status, focused, onFocus, children }: {
-  project: Project; pressing: Pressing; className: string; status: string; focused: boolean; onFocus: (id: string) => void; children: ReactNode;
+  project: Project; pressing: Pressing; className: string; status: string; focused: boolean; onFocus: OpenProject; children: ReactNode;
 }) {
   const name = t(POSITION_NAMES[pressing.position]), decision = project.awaitingDecision;
   const title = `${name} · ${pressing.badge.wait ? resourceWords(pressing.badge.wait, t) : decision?.excerpt || status}`;
   if (pressing.state !== 'decide' && pressing.state !== 'unread') return <span className={className} title={title}>{children}</span>;
   const show = () => {
-    if (!focused) onFocus(project.id);
+    if (!focused) onFocus(project.id, null);
     showPosition(project.id, pressing.position);
     if (decision && decisionTerminal(project)?.id === pressing.pane.id) revealDecision(project.id, decision);
   };
@@ -210,7 +213,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   navTarget?: number; navPosition?: string;
   // The activity pane (what the agent is doing, step by step) shows beside the terminal of an expanded project; its toggle is in the title bar.
   activityOpen: boolean;
-  onFocus: (id: string) => void;
+  onFocus: OpenProject;
   onAction: <T>(promise: Promise<Result<T>>) => Promise<T | undefined>; onError: (message: string) => void;
   onOpenLink: (id: string, target: string) => void;
   onRevealProject: (id: string) => void;
@@ -253,15 +256,16 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const stopped = first?.status === 'stopped' || first?.status === 'exited';
   const addTerminal = async () => {
     const id = await onAction(api.addTerminal(project.id, true));
-    if (id) { setActiveTerminal(project.id, id); if (!focused) onFocus(project.id); }
+    if (id) { setActiveTerminal(project.id, id); if (!focused) onFocus(project.id, null); }
   };
   const completionAge = project.lastCompletedAt === null ? Infinity : Date.now() - project.lastCompletedAt;
   // An answer of the Researcher shows as one while the manager works on.
   const pressing = pressingPosition(project), working = pressing?.state !== 'unread' && project.cliActive && project.codexActivity === 'working';
   const freshCompletion = !!project.unread && !working && completionAge >= 0 && completionAge < 9000;
   const state = pressing?.badge ?? projectState(project), byMembers = state.items.length > 0;
-  // 尚未启动 is said of the session, so the time of a round before it is left out: the two read as one moment.
-  const unstarted = state.kind === 'idle' && project.status === 'stopped';
+  // The time a round finished stands beside the words of one that did, and of a session at rest: not one that was stopped or not started (尚未启动).
+  const halted = project.status === 'stopped' || (pressing ? pressing.state === 'stopped' : project.codexActivity === 'interrupted');
+  const finished = state.kind === 'complete' || state.kind === 'review' || state.kind === 'idle' && !halted;
   // The fresh-completion mark lasts its first nine seconds; the card drops it on time without waiting for another render.
   const [, settle] = useState(0);
   useEffect(() => {
@@ -286,7 +290,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   // 需要你决定 is the way to the message: it expands a small card (an explicit action, as the header is), picks the pane it is in and goes to it.
   const showDecision = () => {
     if (!decision) return;
-    if (!focused) onFocus(project.id);
+    if (!focused) onFocus(project.id, null);
     const terminal = decisionTerminal(project);
     if (terminal) setActiveTerminal(project.id, terminal.id);
     revealDecision(project.id, decision);
@@ -341,13 +345,13 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         {project.branch && <small><GitBranch size={12} />{project.branch}</small>}
         {project.kind === 'ssh' && <small className="ssh-project-label"><Globe size={12} />{project.ssh?.host}</small>}
       </button>
-      {!working && !byMembers && !state.wait && !unstarted && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
+      {finished && !!project.lastCompletedAt && <CompletedAgo at={project.lastCompletedAt} live={!hidden} title={focused ? project.path : undefined} />}
       {showHeaderActions && (pressing
         ? <PositionBadge project={project} pressing={pressing} className={badgeClass} status={status} focused={focused} onFocus={onFocus}>{badge}</PositionBadge>
         : decision
         ? <button type="button" className={`${badgeClass} status-button`} title={decision.excerpt || status} onClick={showDecision} aria-label={t('{name} 需要你决定', { name: project.name })}>{badge}</button>
         : state.kind === 'review' && !focused
-        ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
+        ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id, null)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
       {/* With two positions the first tab's parts lead to the members. */}
@@ -377,7 +381,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     {focused && positionPanes(project) && <ColumnDismiss projectId={project.id} />}
     {imageHost && createPortal(<ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />, imageHost)}
     <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
-      setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}
+      setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id, null)} onAction={onAction}
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} />
     {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}

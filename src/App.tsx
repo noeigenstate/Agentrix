@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { ChatCircleDots, SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
@@ -35,6 +35,7 @@ import { NAV_ICON_SIZE, useNativeTitlebarStyle } from './features/titlebar/nativ
 import { IconButton } from './shared/IconButton';
 import { closePopup, showPopup, usePopup } from './features/files/file-popup';
 import { revealInTree } from './features/files/tree-reveal.ts';
+import { fileAt, keepSidebars, LAYERS, ofProjects, type OpenFile, type Place } from './features/files/kept-place.ts';
 import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { loadViewsAhead, readyView } from './shared/ready-view';
@@ -155,9 +156,19 @@ export function App() {
   const [startupError, setStartupError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [sshAuth, setSSHAuth] = useState<SSHAuthPrompt[]>([]);
-  const [expandedByProject, setExpandedByProject] = useState<Record<string, string[]>>({});
-  // diff: the file is shown as its Git changes (from the Git sidebar) instead of its contents.
-  const [previewFile, setPreviewFile] = useState<{ projectId: string; path: string; diff?: 'worktree' | 'staged' | 'untracked' } | null>(null);
+  const [expandedByProject, setExpandedByProject] = useState<Readonly<Record<string, string[]>>>({});
+  // The open file of the project shown; those of the others wait in leftFiles.
+  const [previewFile, setPreviewFile] = useState<OpenFile | null>(null), leftFiles = useRef(new Map<string, OpenFile>());
+  const shownFile = useRef(previewFile); shownFile.current = previewFile;
+  const places = useRef<readonly Place[]>([]), layout = useRef<HTMLDivElement>(null);
+  const projectIds = workspace?.projects.map(project => project.id).join('\n');
+  // What is kept of a removed project goes with it, and once its editor, which may ask about unsaved text, has let it go.
+  useEffect(() => {
+    if (projectIds === undefined) return;
+    const known = new Set(projectIds.split('\n'));
+    for (const id of leftFiles.current.keys()) if (!known.has(id)) leftFiles.current.delete(id);
+    setExpandedByProject(folders => ofProjects(folders, known));
+  }, [projectIds, focusedId]);
   const [changeRevision, setChangeRevision] = useState(0);
   const editorGuard = useRef<EditorGuard | null>(null);
   const navigationGuard = useRef<Promise<boolean> | null>(null);
@@ -187,10 +198,14 @@ export function App() {
   }, [reportError]);
   const reorder = useProjectReorder(!focusedId && !addOpen && !settingsOpen && !sshAuth.length && (workspace?.projects.length || 0) > 1, query,
     workspace?.projects.map(project => project.id) || [], ids => perform(api.reorderProjects(ids)));
-  // file: shown with the project, in one step, so an editor already open on it stays.
-  const focusProject = useCallback((id: string, file?: string) =>
-    leave(() => { setPreviewFile(file === undefined ? null : { projectId: id, path: file }); setFocusedId(id); }), [setFocusedId, leave]);
-  const returnToGrid = useCallback(async () => { await leave(() => { setFocusedId(null); setPreviewFile(null); }); }, [setFocusedId, leave]);
+  // Goes to a project (fileAt), or with null to the overview. The file and the project are shown in one step, so an editor already open on that
+  // file stays. A sidebar left with a dialog over it starts anew (LAYERS).
+  const focusProject = useCallback((id: string | null, file?: string | null) => leave(() => {
+    if (layout.current?.ownerDocument.querySelector(LAYERS)) places.current = places.current.slice(1);
+    setPreviewFile(fileAt(leftFiles.current, shownFile.current, id, file)); setFocusedId(id);
+  }), [setFocusedId, leave]);
+  const showConversation = useCallback((id: string) => focusProject(id, null), [focusProject]);
+  const returnToGrid = useCallback(async () => { await focusProject(null); }, [focusProject]);
   // The Agent tab's group chat and @ ask for the room: the file or change preview closes, after the unsaved-edits question.
   const showRoom = useCallback(() => leave(() => setPreviewFile(null)), [leave]);
   // A folder of the project open in the workbench is shown in its file tree; what is open beside the tree stays.
@@ -269,7 +284,7 @@ export function App() {
     };
     // The load is SystemLoadNotice's own: a new number there draws nothing here.
     const offState = api.onState(state => { pushed = true; setWorkspace(previous => keepUnchanged(previous, { ...state, systemLoad: null })); });
-    const offFocus = api.onFocusProject(id => focusProjectRef.current(id));
+    const offFocus = api.onFocusProject(id => focusProjectRef.current(id, null));
     const offError = api.onError(reportError);
     const offUpdates = follow(apply => api.onUpdateState(apply), () => api.getUpdateState(), setUpdates);
     const offAgents = follow(apply => api.onAgents(apply), () => api.getAgents(), setAgents);
@@ -319,7 +334,7 @@ export function App() {
       const id = currentProject();
       if (!id) { reportError(t('先点一下要分屏的项目，再按 {key}。', { key: shortcut('newTerminal') })); return; }
       void (async () => {
-        if (!focusedId && !await focusProject(id)) return;
+        if (!focusedId && !await showConversation(id)) return;
         const terminal = await perform(api.addTerminal(id));
         if (terminal) focusTerminalWhenReady(terminal, nextFrame);
       })();
@@ -346,7 +361,7 @@ export function App() {
       });
       else { focusOverviewProject(next); showProjectSwitch(next); }
     }
-  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch, nextFrame, openSearch]);
+  }, [focusedId, currentProject, returnToGrid, focusProject, showConversation, perform, reportError, showProjectSwitch, nextFrame, openSearch]);
   useEffect(() => {
     // App shortcuts (configurable in settings). In text boxes and the editor, standard editing keys such as
     // Ctrl+A keep their meaning; in terminals and elsewhere the shortcut wins, before xterm sees the key.
@@ -425,7 +440,7 @@ export function App() {
   useEffect(() => {
     const show = (event: Event) => {
       const id = (event as CustomEvent<{ projectId?: string } | null>).detail?.projectId;
-      if (id) void focusProjectRef.current(id).then(shown => { if (shown) showColumn.current(id); });
+      if (id) void focusProjectRef.current(id, null).then(shown => { if (shown) showColumn.current(id); });
     };
     window.addEventListener(TEAM_COLUMN, show);
     return () => window.removeEventListener(TEAM_COLUMN, show);
@@ -466,6 +481,11 @@ export function App() {
     onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
     onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>,
   [focus, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
+  // The sidebars shown before stay behind this one: hidden, each keeps its state, runs nothing and is not drawn again.
+  const sidebars = useMemo(() => {
+    places.current = keepSidebars(places.current, focus && sidebar ? { id: focus.id, view: sidebar } : null, new Set(projectIds?.split('\n')));
+    return places.current.map(({ id, view }) => <Activity key={id} mode={id === focus?.id ? 'visible' : 'hidden'}>{view}</Activity>);
+  }, [focus?.id, sidebar, projectIds]);
   const openFile = useMemo(() => !focusedId || previewFile?.projectId !== focusedId ? null : previewFile.diff
     ? <GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`}
       projectId={focusedId} filePath={previewFile.path} mode={previewFile.diff} onClose={() => setPreviewFile(null)}
@@ -481,7 +501,7 @@ export function App() {
   // No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded.
   const memberWindow = useMemo(() => !focus && <OverviewMemberWindow projects={workspace?.projects ?? []} />, [focus, workspace?.projects, language, shortcuts]);
   const questionsPanel = useMemo(() => listProjects
-    && <QuestionsPanel questions={questions} projects={listProjects} language={language ?? 'en'} onOpenProject={focusProject} />, [questions, listProjects, focusProject, language]);
+    && <QuestionsPanel questions={questions} projects={listProjects} language={language ?? 'en'} onOpenProject={showConversation} />, [questions, listProjects, showConversation, language]);
   const addProject = useMemo(() => addOpen && <AddProjectDialog onClose={() => setAddOpen(false)} onAdded={() => setQuery('')} onError={reportError} />,
     [addOpen, reportError, language, shortcuts]);
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Kapelo 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
@@ -510,8 +530,8 @@ export function App() {
   return <div ref={focusMotionRoot} className={`app-shell ${focusedId ? 'focus-mode' : ''} ${focus ? 'has-sidebar' : ''} ${fullScreen ? 'is-fullscreen' : ''} ${autoHideTitlebar ? 'titlebar-auto' : ''} ${bareTitlebar ? 'titlebar-bare' : ''} ${listShown ? 'has-questions' : ''}${team ? ' has-team-column' : ''}${over ? ' has-team-over' : ''}`} style={{ '--terminal-font-size': `${settings.fontSize}px` } as CSSProperties}>
     {autoHideTitlebar && <div className="titlebar-reveal" aria-hidden="true" />}
     {titlebar}
-    <div className="workspace-layout">
-      {sidebar}
+    <div ref={layout} className="workspace-layout">
+      {sidebars}
       <main className="main-workspace">
         {projectSwitch && switchProject && switchPosition > 0 ? <ProjectSwitchHud target={{ name: switchProject.name, index: orderedProjects.indexOf(switchProject) + 1, position: switchPosition,
           total: navigation.current.length, sequence: projectSwitch.sequence }} /> : NO_SWITCH}

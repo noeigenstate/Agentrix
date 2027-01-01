@@ -7,6 +7,8 @@ const { retryFileOperation } = require('../file-retry.cjs');
 const { baseSeatId } = require('../features/agents/call-seat.cjs');
 const { readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
 const { positionPanes } = require('../shared/positions.mjs');
+const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { createTaskFiles } = require('./task-files.cjs');
 
 const FORMAT = 'agentrix.manager-work';
 // Finished tasks shown, and runs without a task kept.
@@ -65,24 +67,49 @@ function looseWork(parts, letters) {
   const loose = letters.filter(letter => letter.task === undefined), report = loose.findLast(({ from }) => from === 'manager');
   if (!parts.length && !report) return [];
   const last = report ? { status: report.result ?? report.kind, text: report.text, at: report.at } : null;
-  const answer = last?.status === 'question' && loose.slice(loose.indexOf(report)).find(({ from }) => from === 'researcher');
+  const answer = last?.status === 'question' && loose.slice(loose.indexOf(report)).find(({ from, state }) => from === 'researcher' && state === 'delivered');
   const active = parts.some(isOpen), times = parts.map(part => part.endedAt ?? part.startedAt);
   const state = active || answer ? 'working' : last?.status ?? (parts.some(part => part.state === 'done') ? 'done' : 'failed');
   return [{ no: null, title: '', state, at: Math.min(...parts.map(part => part.startedAt), last?.at ?? Infinity),
-    since: active ? Math.min(...parts.filter(isOpen).map(part => part.startedAt)) : answer ? answer.at : last?.at ?? Math.max(...times), last, parts }];
+    since: active ? Math.min(...parts.filter(isOpen).map(part => part.startedAt)) : answer ? answer.deliveredAt ?? answer.at : last?.at ?? Math.max(...times), last, parts }];
 }
 
+// Every task as the page gets it but for `asks` and `files`, with the ids of its ended runs (runIds).
 function workOf(tasks, letters, runs) {
-  const byTask = Map.groupBy(partsOf(runs), part => part.task), shown = no => (byTask.get(no) ?? []).map(shownPart);
-  const ended = tasks.filter(({ state }) => ['done', 'failed'].includes(state)).sort((a, b) => a.since - b.since).slice(0, -KEPT_TASKS);
-  const numbered = tasks.filter(task => !ended.includes(task)).map(({ no, title, state, at, since, last }) => ({ no, title, state, at, since, last, parts: shown(no) }));
-  return { tasks: [...looseWork(shown(null), letters), ...numbered].sort((a, b) => a.at - b.at) };
+  const byTask = Map.groupBy(partsOf(runs), part => part.task), partsFor = no => byTask.get(no) ?? [];
+  // A change on its way opens its task again: it is not over.
+  const opening = new Set(letters.filter(({ kind, state }) => kind === 'change' && state === 'waiting').map(({ task }) => task));
+  const ended = tasks.filter(({ no, state }) => ['done', 'failed'].includes(state) && !opening.has(no)).sort((a, b) => a.since - b.since).slice(0, -KEPT_TASKS);
+  return [...looseWork(partsFor(null).map(shownPart), letters), ...tasks.filter(task => !ended.includes(task))].sort((a, b) => a.at - b.at)
+    .map(({ no, title, state, at, since, last }) => ({ no, title, state, at, since, last, parts: partsFor(no).map(shownPart),
+      letter: letters.findLast(({ task }) => task === (no ?? undefined))?.id ?? null, runIds: partsFor(no).flatMap(({ runs }) => runs.filter(run => !isOpen(run)).map(({ id }) => id)) }));
+}
+
+// Which task a question to the owner is about: that of the member run that asks, or of the manager's letters that opened the Researcher's turn.
+function createQuestionTasks(host, taskOfRun) {
+  // By pane of a Researcher: the last turn that began with letters, and the one task they are about; null where they name none or several.
+  const rounds = new Map(), turnOf = id => host.sessions.get(id)?.activitySnapshot?.turnId ?? null;
+  return {
+    began(projectId, letters) {
+      const panes = positionPanes(host.store.projects.find(({ id }) => id === projectId));
+      if (!panes || !letters.length) return;
+      const [task, ...others] = new Set(letters.map(letter => letter.task));
+      rounds.set(panes.researcher, { turnId: turnOf(panes.researcher), task: others.length ? null : task ?? null });
+    },
+    of(terminalId, speaker) {
+      const project = host.store.findTerminal(terminalId)?.project, panes = positionPanes(project);
+      if (!panes) return null;
+      if (speaker?.role === 'role') return taskOfRun(project, speaker.runId);
+      const round = terminalId === panes.researcher && rounds.get(terminalId);
+      return round && round.turnId !== null && round.turnId === turnOf(terminalId) ? round.task : null;
+    },
+  };
 }
 
 // host: the app shell (main.cjs), read on every call. of: a project's work, null without two positions.
 function createManagerWork(host, { folder, now = Date.now }) {
-  // By project: the saved runs by id, the work last made of them, and whether the letters changed since. looked: when a run's record was last read.
-  const states = new Map(), looked = new Map();
+  // By project: the saved runs by id, and the tasks last made of them, null once the letters changed. looked: when a run's record was last read.
+  const states = new Map(), looked = new Map(), { filesOfRuns } = createTaskFiles(host, { changed: () => host.broadcast(), now });
   let told = null;
   const fileOf = projectId => path.join(folder, `work-${projectId}.json`);
   function load(projectId) {
@@ -164,6 +191,15 @@ function createManagerWork(host, { folder, now = Date.now }) {
     }
   }
 
+  // The questions and the files change without the work: both are read each time.
+  function published(project) {
+    const work = states.get(project.id)?.work;
+    if (!work) return null;
+    const open = ownerDecisionsOf(host.sessions).questions.of([project]).filter(({ task, written }) => task !== null && !written);
+    const oldest = no => open.filter(({ task }) => task === no).reduce((first, question) => !first || question.at < first.at ? question : first, null);
+    return { tasks: work.map(({ runIds, ...task }) => ({ ...task, asks: oldest(task.no)?.id ?? null, files: filesOfRuns(project.id, runIds) })) };
+  }
+
   function of(project) {
     const panes = positionPanes(project);
     if (!panes) return null;
@@ -177,32 +213,39 @@ function createManagerWork(host, { folder, now = Date.now }) {
         state.work = workOf(tasks, host.letters.all(project.id), state.runs.values());
       }
       told = null;
-      return state.work;
     } catch (error) {
       // Asked with every broadcast: one failure is told once.
       if (told !== error.message) host.report(error);
       told = error.message;
-      return states.get(project.id)?.work ?? null;
     }
+    return published(project);
   }
+
+  const questionTasks = createQuestionTasks(host, (project, runId) => {
+    of(project);
+    return partsOf(states.get(project.id)?.runs.values() ?? []).find(({ runs }) => runs.some(({ id }) => id === runId))?.task ?? null;
+  });
+  ownerDecisionsOf(host.sessions).questions.knowTasks(questionTasks.of);
 
   return {
     of,
     // The project's letters (native-session/letters.cjs): what changes them changes the work, and a removed project's work goes with them.
     hearLetters(letters) {
-      const { remove } = letters;
-      const heard = name => {
-        const change = letters[name];
-        return (projectId, ...args) => {
-          try { return change.call(letters, projectId, ...args); }
-          finally {
-            const state = states.get(projectId);
-            if (state) state.work = null;
-            host.broadcast();
-          }
-        };
+      const { remove, started } = letters;
+      // The turn has begun although its save may have failed.
+      const begin = (projectId, ids) => {
+        const going = letters.waiting(projectId, 'researcher').filter(({ id }) => ids.includes(id));
+        try { return started.call(letters, projectId, ids); } finally { questionTasks.began(projectId, going); }
       };
-      return Object.assign(letters, { add: heard('add'), started: heard('started'), handOver: heard('handOver'),
+      const heard = change => (projectId, ...args) => {
+        try { return change.call(letters, projectId, ...args); }
+        finally {
+          const state = states.get(projectId);
+          if (state) state.work = null;
+          host.broadcast();
+        }
+      };
+      return Object.assign(letters, { add: heard(letters.add), started: heard(begin), handOver: heard(letters.handOver),
         remove(projectId) {
           states.delete(projectId);
           retryFileOperation(() => fs.rmSync(fileOf(projectId), { force: true }));

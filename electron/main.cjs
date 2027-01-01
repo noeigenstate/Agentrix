@@ -303,6 +303,7 @@ const host = {
   appendRunSteps: memory.appendRunSteps,
   readRunView: (project, runId, cwd) => memory.openProjectMemory(project, 'run-view', { runId }, cwd),
   readRunState: (project, runId, cwd) => memory.openProjectMemory(project, 'run-state', { runId }, cwd),
+  readRunFiles: (project, runId, cwd) => memory.openProjectMemory(project, 'run-facts', { runId, types: ['changed-files'] }, cwd),
   readRoleTask: (project, runId, cwd) => memory.openProjectMemory(project, 'room-handback', { runId }, cwd),
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
   bindRoleConversation: require('./features/agents/lead-runs.cjs').bindRoleConversation,

@@ -55,8 +55,8 @@ test('a task stands where its delivered letters and reports put it', t => {
   letters.started('p', [late]);
   steps.push(state());
   send(report(1, 'failed'));
-  assert.deepEqual(steps, ['waiting', 'working', 'question', 'question', 'waiting', 'working', 'working', 'working',
-    'waiting', 'waiting', 'working', 'failed', 'failed'], 'a change that waited through the end of its task opens it again');
+  assert.deepEqual(steps, ['waiting', 'working', 'question', 'question', 'question', 'working', 'working', 'working',
+    'done', 'done', 'working', 'failed', 'failed'], 'a change that waited through the end of its task opens it again');
   assert.deepEqual({ ...letters.tasks('p')[0].last, at: 0 }, { status: 'failed', text: 'It works.', at: 0 });
 });
 
@@ -298,7 +298,7 @@ test('the manager reports, hands on the words of its task letter and never turns
   h.letters.add('p', word(1));
   h.letters.started('p', [h.letters.add('p', report(3)).id]);
   assert.deepEqual(await h.manager.request('letters.task', {}), { task: 1 }, 'an answer still on its way leaves its task under way');
-  assert.deepEqual([loose.kind, loose.task, h.letters.tasks('p').find(({ no }) => no === 1).state], ['report', undefined, 'waiting']);
+  assert.deepEqual([loose.kind, loose.task, h.letters.tasks('p').find(({ no }) => no === 1).state], ['report', undefined, 'question']);
   assert.match(h.letters.noticeText([loose]), /The work from before the split\./);
   assert.doesNotMatch(h.letters.noticeText([loose]), /undefined/);
   updateBootstrapMode(h.manager.bootstrap, false);

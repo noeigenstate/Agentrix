@@ -13,15 +13,21 @@
 .work-head { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 var(--space-2); width: 100%; padding: var(--space-2); border: 0;
   border-radius: var(--radius-control);
   background: transparent; color: var(--text-1); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
-button.work-head:hover, .work-part:hover, .work-fold:hover { background: var(--bg-hover); }
-:is(.work-head, .work-part, .work-fold):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.work-head:has(.work-go):hover, .work-part:hover, .work-fold:hover { background: var(--bg-hover); }
+:is(.work-caret, .work-part, .work-fold):focus-visible, .work-go:focus-visible::after { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* The whole row leads to the conversation, but for its arrow, which lies above. */
+.work-go { min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.work-go::after { content: ''; position: absolute; inset: 0; border-radius: var(--radius-control); }
+/* Where a way between a task and its letter ends (message-jump.ts), for a moment. */
+.work-task.is-flash > .work-head, .position-line.is-flash .position-line-head { background: var(--bg-selected); }
 .work-mark { display: grid; place-items: center; width: 16px; height: var(--lh-ui); color: var(--text-3); }
 .work-mark i { box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .work-mark.is-waiting i { background: none; border: 1.5px solid currentColor; }
 .work-mark.is-working { color: var(--running); }
 .work-mark.is-done { color: var(--success); }
-.work-mark:is(.is-question, .is-objection, .is-awaiting) { color: var(--warning); }
+.work-mark:is(.is-asks, .is-awaiting) { color: var(--warning); }
 .work-mark:is(.is-failed, .is-stuck) { color: var(--danger); }
+.work-task.is-open .work-title { -webkit-line-clamp: none; }
 .work-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: var(--fw-strong); overflow-wrap: anywhere; }
 :is(.work-head, .work-part) time { color: var(--text-3); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .work-meta { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta);
@@ -32,9 +38,11 @@ button.work-head:hover, .work-part:hover, .work-fold:hover { background: var(--b
 .work-meta > span::before, .work-meta > .soft-tag + span::before { content: '·'; flex: none; width: 12px; color: var(--text-3); text-align: center; }
 .work-meta > .soft-tag { --tone: var(--warning); margin-left: 12px; }
 .work-meta > .soft-tag::before { content: none; }
-.work-task.is-question .work-meta { margin-top: 2px; }
-.work-caret { display: grid; place-items: center; justify-self: end; height: var(--lh-meta); color: var(--text-3); }
-.work-head[aria-expanded="true"] .work-caret { transform: rotate(180deg); }
+.work-task.is-asks .work-meta { margin-top: 2px; }
+.work-caret { position: relative; z-index: 1; display: grid; place-items: center; justify-self: end; width: var(--h-control); height: var(--h-control); padding: 0; border: 0;
+  margin: calc((var(--lh-meta) - var(--h-control)) / 2) calc(-1 * var(--space-2)); border-radius: var(--radius-control); background: transparent; color: var(--text-3); }
+.work-caret:hover { color: var(--text-1); }
+.work-caret[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .work-report { margin: 0 var(--space-2) var(--space-2) 32px; color: var(--text-2); }
 .work-report small { color: var(--text-3); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 .work-report p { margin: 0; font-size: var(--fs-ui); line-height: var(--lh-ui); text-wrap: pretty; overflow-wrap: anywhere; }

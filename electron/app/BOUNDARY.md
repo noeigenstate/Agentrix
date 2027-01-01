@@ -10,6 +10,7 @@ A role's handback in the room carries how many steps it left to approve and the 
 - `electron/app/carry-on.cjs`
 - `electron/app/lead-positions.cjs`
 - `electron/app/manager-work.cjs`
+- `electron/app/task-files.cjs`
 - `electron/app/abnormal-exit.cjs`
 - `electron/app/close-roles.cjs`
 - `electron/app/process-lifecycle.cjs`

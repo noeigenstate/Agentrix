@@ -1,11 +1,12 @@
-import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import { CaretDown, CaretUp, ChatText, ClipboardText, FileText, Info, Question, Robot } from '@phosphor-icons/react';
+import { CaretDown, CaretUp, ChatText, ClipboardText, FileText, Info, ListChecks, Question, Robot } from '@phosphor-icons/react';
 import { POSITION_NAMES } from '../../shared/position-panes.ts';
 import type { AgentActionBrief, ConversationEntry, GeneratedPicture, Letter } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { currentLanguage, t } from '../../shared/i18n';
+import { leadsToTask, showTask, watchTasks } from '../../shared/message-jump.ts';
 import { shownMarks } from '../../shared/app-name.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
@@ -390,19 +391,24 @@ const NoticeLine = memo(function NoticeLine({ entry, enter }: { entry: Conversat
 const LETTER_WORDS: Partial<Record<Letter['kind'], string>> = { change: '改动', word: '意见', report: '汇报', question: '提问', objection: '反对意见' };
 const REPORT_WORDS: Record<string, string> = { done: '已完成', failed: '未完成', question: '提问', objection: '反对意见' };
 const LETTER_ICONS = { task: ClipboardText, change: ClipboardText, word: ChatText, objection: ChatText, question: Question, report: FileText };
-// What one position told the other: a quiet line of who, what and when, which unfolds to its words. A task is named by its title, any other letter by what it says. language: a new one draws it again.
-const LetterLine = memo(function LetterLine({ entry, letter, newest, enter }: { entry: ConversationEntry; letter: Letter; newest: boolean; enter: 'user' | 'reply' | undefined; language: string }) {
+// What one position told the other: a quiet line of who, what and when, which unfolds to its words. A task is named by its title, any other letter by what it says.
+// Beside it a way back to its task, while the column lists that one. language: a new one draws it again.
+const LetterLine = memo(function LetterLine({ entry, letter, newest, enter, projectId }: {
+  entry: ConversationEntry; letter: Letter; newest: boolean; enter: 'user' | 'reply' | undefined; projectId: string; language: string;
+}) {
   const [open, setOpen] = useState(false), id = useId(), { kind, status, title, text } = letter, task = letter.task ?? (kind === 'task' ? letter.no : null);
   const word = kind === 'report' && REPORT_WORDS[status ?? ''] || LETTER_WORDS[kind], says = text.trim().replace(/\n[^]*/, ''), time = stepTime(entry.at);
+  const listed = () => leadsToTask(projectId, task), leads = useSyncExternalStore(watchTasks, listed, listed), back = t('看这个任务');
   const name = kind === 'task' || kind === 'change' ? title.trim() || says : says || title.trim();
   const Icon = LETTER_ICONS[kind === 'report' && (status === 'question' || status === 'objection') ? status : kind];
   const what = [task !== null && t('任务 {no}', { no: task }), word && t(word), name].filter(Boolean).join(' · ');
   return <div className={`position-line${newest ? ' is-newest' : ''}`} data-reading-entry={entry.id} data-enter={enter}>
     <span className="position-line-mark" aria-hidden="true"><Icon size={14} /></span>
-    <button type="button" className="position-line-head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+    <div><button type="button" className="position-line-head" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
       <span className="position-line-who">{t(POSITION_NAMES[letter.from])} → {t(POSITION_NAMES[letter.to])}</span><span className="position-line-what">{what}</span>
       {time && <time dateTime={new Date(entry.at).toISOString()}>{time}</time>}<CaretDown size={12} aria-hidden="true" />
     </button>
+      {leads && <button type="button" className="icon-button" title={back} aria-label={`${back} ${task}`} onClick={() => showTask(projectId, task!)}><ListChecks size={16} /></button>}</div>
     <p id={id} className="position-line-text" hidden={!open}>{text || title}</p>
   </div>;
 });
@@ -783,7 +789,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser}
           enter={turnEnter(arrival, turn.entry.id)} projectId={projectId} onError={report} />;
         if (turn.kind === 'notice' && turn.entry.letter) return <LetterLine key={turn.entry.id} entry={turn.entry} letter={turn.entry.letter} newest={turn === letter}
-          enter={turnEnter(arrival, turn.entry.id)} language={currentLanguage()} />;
+          enter={turnEnter(arrival, turn.entry.id)} projectId={projectId} language={currentLanguage()} />;
         if (turn.kind === 'notice') return <NoticeLine key={turn.entry.id} entry={turn.entry} enter={turnEnter(arrival, turn.entry.id)} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         const words = turn.blocks.filter(block => block.kind === 'message').at(-1), said = words && blockKey(words);

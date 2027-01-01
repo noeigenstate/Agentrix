@@ -3,7 +3,7 @@ import { CaretDown, CircleNotch, Image as ImageIcon, XCircle } from '@phosphor-i
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
 import { shownMarks } from '../../shared/app-name.ts';
-import { goToMessage, jumpToMessage, pressFor } from '../../shared/message-jump.ts';
+import { bringIn, goToMessage, jumpToMessage, nextFrame } from '../../shared/message-jump.ts';
 import { QuotedMessages, quoteLine } from '../../shared/room-types.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
@@ -27,12 +27,10 @@ const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [un
 const saysAny = (text: string) => text.startsWith('>') ? !!quoteExcerpt(ownWords(text)) : !!text.trim();
 export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.images?.length || !!attachedName(splitNotes(ask.text), 0, t) || saysAny(ask.text));
 
-const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
-
 // The way of the quote clicked last to its message; another click of a quote ends it.
 let newest: AbortController | undefined;
 // The message a quote answers, in the feed it sits in: gone to and lit for a moment, so the eye finds it. With motion reduced it is there at once, still
-// lit: the light is a background that does not move. One above what a long conversation draws is looked for first (bringIn), told by search until that is
+// lit: the light is a background that does not move. One above what a long conversation draws is looked for first (bringIn in message-jump.ts), told by search until that is
 // over. idOf: read anew for each step, as the view names the bubble once it has it (NativeSessionView.tsx). A quote that led nowhere is plain text by then:
 // the focus its button had stays in the conversation.
 function jumpTo(from: Element, idOf: () => string, search: (way: AbortController | null) => void) {
@@ -47,7 +45,8 @@ function jumpTo(from: Element, idOf: () => string, search: (way: AbortController
   const over = () => { looking = false; search(null); };
   signal.addEventListener('abort', over, { once: true });
   search(way);
-  void bringIn(feed, find, idOf, signal).then(found => {
+  const earlier = () => feed.isConnected ? feed.querySelector<HTMLButtonElement>(':scope > .reading-earlier') : null;
+  void bringIn({ earlier, find, idOf, drawn: () => feed.querySelectorAll('[data-reading-entry]').length }, signal).then(found => {
     if (signal.aborted) return;
     over();
     if (found) { void arrive(found, view, way); return; }
@@ -71,24 +70,6 @@ function endWithReader(quote: Element, view: Element | null, way: AbortControlle
     if (looking() && !at.closest('input, textarea, select, [contenteditable="true"]')) { event.preventDefault(); event.stopPropagation(); }
     return true;
   });
-}
-
-// Brings a message the feed has not drawn into it, a step with each press of its 显示更早的对话: the view loads the earlier parts one by one and draws up to the
-// message once it has it (useVisibleTail.ts reach). null: it is not there, a part could not be loaded, or the reader ended it.
-async function bringIn(feed: Element, find: () => HTMLElement | null | undefined, idOf: () => string, ended: AbortSignal) {
-  const drawn = () => feed.querySelectorAll('[data-reading-entry]').length;
-  while (feed.isConnected && !ended.aborted) {
-    const earlier = feed.querySelector<HTMLButtonElement>(':scope > .reading-earlier'), before = drawn();
-    if (!earlier) return null;
-    // A page asked for by the reader's own scrolling is on its way.
-    if (earlier.disabled) { await nextFrame(); continue; }
-    const answer = pressFor(earlier, idOf(), ended);
-    if (answer ? !await answer : drawn() === before) return null;
-    if (answer) await nextFrame();
-    const found = find();
-    if (found) return found;
-  }
-  return null;
 }
 
 // Goes to the message, and lights it once it is in view.
