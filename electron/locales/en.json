@@ -302,7 +302,7 @@
   "发送": "Send",
   " · 已暂存": " · staged",
   "{count} 个文件有更改": "Files changed: {count}",
-  "成员改动的文件：{count}": "Files changed by members: {count}",
+  "这份清单可能不全": "This list may be incomplete",
   "麦克风访问被拒绝，请在 Windows 设置中允许桌面应用使用麦克风。": "Microphone access was denied. Allow desktop apps to use the microphone in Windows Settings.",
   "未检测到麦克风，请连接后重试。": "No microphone detected. Connect one and try again.",
   "麦克风无法使用，可能正被其他程序占用。": "The microphone is unavailable; another program may be using it.",
@@ -5199,5 +5199,11 @@
   "长对话更稳": "Steadier long conversations",
   "重新载入后更早的消息都在，点引用能跳到很久以前的消息；流程图会自己停下，成员工作时更省电。": "Earlier messages stay after a reload, and a quote jumps to its message however far back it is. Flowcharts come to rest, and members at work use less power.",
   "意外退出后": "After an unexpected exit",
-  "在 Windows 上，软件意外退出后会自己重新打开；被打断的成员会写明名字、任务和最后说的话。": "On Windows, the app opens again by itself after an unexpected exit. Members that were cut off are named with their task and last words."
+  "在 Windows 上，软件意外退出后会自己重新打开；被打断的成员会写明名字、任务和最后说的话。": "On Windows, the app opens again by itself after an unexpected exit. Members that were cut off are named with their task and last words.",
+  "改动列得全": "The full list of changes",
+  "用两个岗位时，点开做完的任务，也能看到工程经理自己改的文件，包括用命令改的和已经提交的。": "With two positions, a finished task now also lists the files the Engineering Manager changed itself, including changes made by commands and commits.",
+  "不全会说明": "It says when files may be missing",
+  "如果有改动可能没列出来，任务里会写明“这份清单可能不全”。": "When some changes may not be listed, the task says “This list may be incomplete”.",
+  "一次两个任务": "Two tasks at once",
+  "工程经理一次处理两个任务时，改过的文件在两个任务里都能找到。": "When the Engineering Manager works on two tasks at once, both tasks list the changed files."
 }

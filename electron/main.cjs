@@ -389,7 +389,7 @@ host.readLeadRoles = async (...args) => {
   return notices.filter(Boolean);
 };
 host.leadPositions = createLeadPositions(host);
-host.managerWork = createManagerWork(host, { folder: path.join(app.getPath('userData'), 'native-session', 'work') });
+host.managerWork = createManagerWork(host, { folder: path.join(app.getPath('userData'), 'native-session', 'work'), userData: app.getPath('userData') });
 host.letters = host.managerWork.hearLetters(host.leadPositions.hearLetters(createLetters({ folder: path.join(app.getPath('userData'), 'native-session', 'letters'), report })));
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
@@ -693,7 +693,9 @@ app.whenReady()
       registerAgentsIpc, agents, shell, openOutside: processJob.openOutside, sessions, findProject, dashboard, interventions,
       registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast,
       registerUpdatesIpc: deps => registerUpdatesIpc({ ...deps, allowTeamClose }), updateManager, updateStoreSettings,
-      allowEditorClose, liveTerminalCount, endingNotes, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
+      allowEditorClose, liveTerminalCount, endingNotes,
+      registerFilesIpc: deps => registerFilesIpc({ ...deps, handle: host.turnFiles.hearSaves(deps.handle), dialog, app, getWindow: () => window }),
+      remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
       publicState: () => { stateBroadcaster.reset(); return publicState(); },

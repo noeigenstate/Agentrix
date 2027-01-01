@@ -112,6 +112,7 @@
 .result-line > b { font-weight: var(--fw-strong); }
 .result-line > b + .text-button, .result-line > small { margin-left: auto; }
 .work-result .text-button { min-height: var(--h-control); font-size: var(--fs-ui); }
+.result-line > small:first-child { margin-left: 0; }
 .result-line > small { color: var(--text-2); font-size: var(--fs-meta); }
 .result-part > ul { margin: 0 calc(-1 * var(--space-2)); padding: 0; list-style: none; }
 .result-part > .work-parts { margin: var(--space-1) calc(-1 * var(--space-2)) 0 var(--space-2); padding-left: var(--space-2); }

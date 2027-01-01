@@ -46,11 +46,12 @@ export type OwnerQuestion = { id: string; projectId: string; terminalId: string;
 // The tasks handed to the manager, the oldest first, each with the member runs started for it; a run continued or tried again is one part. no: null for the
 // work begun before the lead was split and runs that name no task. since: when its state last changed. waiting: never begun. question, objection: the two leads
 // are settling it; the owner is asked only where `asks` names a question, the oldest OwnerQuestion on it that is open and not written. letter: the newest letter on
-// it. files: what its members changed, relative to the project, sorted, 200 at most.
+// it. files: what its members and the manager itself changed, relative to the project, sorted, 200 at most; fileCount: how many there are; filesPartial: some
+// may be missing.
 export type WorkPart = { runId: string; seat: string; title: string; state: 'waiting' | 'working' | 'done' | 'failed' | 'stopped'; startedAt: number; endedAt: number | null };
 export type WorkTask = { no: number | null; title: string; state: 'waiting' | 'working' | 'question' | 'objection' | 'done' | 'failed'; at: number | null; since: number | null;
   last: { status: string; text: string; at: number } | null; parts: WorkPart[];
-  asks: string | null; letter: string | null; files: string[] };
+  asks: string | null; letter: string | null; files: string[]; fileCount: number; filesPartial?: boolean };
 export type ManagerWork = { tasks: WorkTask[] };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
 export type FileCard = { kind: 'markdown'; path: string; excerpt: string; outside?: boolean } | { kind: 'html'; path: string; picture: string | null } | { kind: 'video'; path: string; url: string } | { kind: 'image'; path: string; picture: string; remote?: boolean };

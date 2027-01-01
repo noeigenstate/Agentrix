@@ -9,7 +9,7 @@ const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]), none = () => null, REAL = /^\.{1,2}\/(?!.*\.(?:json|css|mjs|cjs)$)/;
 const words = { t: fill, currentLanguage: () => 'zh', subscribeLanguage: () => () => {} }, icons = new Proxy({}, { get: () => none });
 const part = (runId, state, more) => ({ runId, seat: 'developer', title: `part ${runId}`, state, startedAt: 1000, endedAt: state === 'working' ? null : 61_000, ...more });
-const task = (no, state, more) => ({ no, title: `task ${no}`, state, at: 1000, since: 2000, last: null, parts: [], asks: null, letter: null, files: [], ...more });
+const task = (no, state, more) => ({ no, title: `task ${no}`, state, at: 1000, since: 2000, last: null, parts: [], asks: null, letter: null, files: [], fileCount: more?.files?.length ?? 0, ...more });
 const parts = [part('a', 'done'), part('b', 'failed'), part('c', 'working')], report = { status: 'progress', text: 'Two of three', at: 3000 };
 const pane = (id, more) => ({ id, sessionId: null, cliActive: true, agent: 'claude', codexActivity: 'complete', prompts: [], agentUsage: { calls: [] }, nativeRuntimeSessionId: `s-${id}`, ...more });
 const directory = rendererLoader({ './i18n': words }, REAL)('src/features/agents/team-directory.ts');
@@ -97,14 +97,18 @@ test('the finished ones looked at stay folded, and with no task at all a line sa
 });
 
 test('an opened result has its words, six changed files and the rest behind a button, the way to Git, and its members folded', t => {
-  const { rows, buttons, files, draw, text } = panel(t, [task(1, 'done', { letter: 'l', last: report, parts, files: ['x/a.ts', ...'bcdefgh'].map(name => name) })]), [{ type, props }] = rows;
+  const { rows, buttons, files, draw, text } = panel(t, [task(1, 'done', { letter: 'l', last: report, parts, files: ['x/a.ts', ...'bcdefgh'].map(name => name), fileCount: 450 })]), [{ type, props }] = rows;
   buttons.length = 0;
   const html = draw(type, { ...props, opened: true }), named = name => buttons.filter(({ className }) => className === name);
-  assert.match(text(html), /^ 已完成 .*task 1 Two of three 改动 在 Git 中打开 a\.ts x b c d e f 还有 2 个文件 成员 3 成员改动的文件：8 $/);
+  assert.match(text(html), /^ 已完成 .*task 1 Two of three 改动 在 Git 中打开 a\.ts x b c d e f 还有 2 个文件 成员 3 450 个文件有更改 $/);
   assert.equal(named('work-go')[0]['aria-expanded'], true); assert.ok(html.includes(`id="${named('work-go')[0]['aria-controls']}"`));
   named('result-file')[0].onClick(); named('text-button').find(({ children }) => [children].flat().includes('在 Git 中打开')).onClick();
   assert.deepEqual(files, [['p', 'x/a.ts'], ['p']]);
-  assert.match(text(draw(type, { ...props, opened: true, task: { ...props.task, last: null, files: [], parts: [] } })), /^ 已完成 [^改成]*task 1 $/, 'what is not known is not there');
+  const alone = more => text(draw(type, { ...props, opened: true, task: { ...props.task, last: null, files: ['a'], fileCount: 1, parts: [], ...more } }));
+  assert.match(alone(), /在 Git 中打开 a 1 个文件有更改 $/, 'the total needs no members');
+  assert.match(alone({ filesPartial: true }), / a 1 个文件有更改 · 这份清单可能不全 $/);
+  assert.match(alone({ filesPartial: true, files: [], fileCount: 0 }), /task 1 0 个文件有更改 · 这份清单可能不全 $/);
+  assert.match(text(draw(type, { ...props, opened: true, task: { ...props.task, last: null, files: [], fileCount: 0, parts: [] } })), /^ 已完成 [^改成]*task 1 $/, 'what is not known is not there');
 });
 
 test('the manager’s foot shows its conversation and has its stop only while its session works', async t => {

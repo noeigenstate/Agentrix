@@ -1,4 +1,4 @@
-// The opened result of an ended task, under its title in the column: the report's words, the files its members changed and the members themselves.
+// The opened result of an ended task, under its title in the column: the report's words, the files changed on it and its members.
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUpRight, CaretDown, GitDiff, Users } from '@phosphor-icons/react';
 import { showChange, showGit } from '../files/column-ways.ts';
@@ -45,14 +45,14 @@ function Files({ projectId, files }: { projectId: string; files: readonly string
 
 /** members: the task's parts as rows, drawn once they are unfolded. */
 export function TaskResult({ id, projectId, task, members }: { id: string; projectId: string; task: ShownTask; members: ReactNode }) {
-  const [shown, setShown] = useState(false), { last, files, parts } = task;
+  const [shown, setShown] = useState(false), { last, files, fileCount, filesPartial, parts } = task;
   return <div id={id} className="work-result">
     {last && <Report text={plainWords(last.text)} />}
     {files.length > 0 && <Files projectId={projectId} files={files} />}
-    {parts.length > 0 && <div className="result-part">
-      <div className="result-line"><button type="button" className="text-button" aria-expanded={shown} onClick={() => setShown(!shown)}>
-        <Users size={18} aria-hidden="true" />{t('成员')} {parts.length}<CaretDown className="work-turn" size={14} aria-hidden="true" /></button>
-        {files.length > 0 && <small>{t('成员改动的文件：{count}', { count: files.length })}</small>}</div>
+    {(parts.length > 0 || fileCount > 0 || filesPartial) && <div className="result-part">
+      <div className="result-line">{parts.length > 0 && <button type="button" className="text-button" aria-expanded={shown} onClick={() => setShown(!shown)}>
+        <Users size={18} aria-hidden="true" />{t('成员')} {parts.length}<CaretDown className="work-turn" size={14} aria-hidden="true" /></button>}
+        {(fileCount > 0 || filesPartial) && <small>{t('{count} 个文件有更改', { count: fileCount })}{filesPartial && ` · ${t('这份清单可能不全')}`}</small>}</div>
       {shown && members}</div>}
   </div>;
 }

@@ -212,6 +212,14 @@ function createLetters({ folder, now = Date.now, report = () => {} }) {
     tasks: projectId => tasksOf(load(projectId).letters).map(({ no, title, state, last }) => ({ no, title, state, last })),
     // The same with their times, for the owner's list of the manager's work (app/manager-work.cjs).
     timedTasks: projectId => tasksOf(load(projectId).letters),
+    // The numbers of the tasks whose letters to the manager a text carries.
+    tasksIn(projectId, text) {
+      const lines = new Set(text.split(/\r?\n/));
+      return [...new Set(load(projectId).letters.filter(letter => letter.from === 'researcher' && letter.task !== undefined && lines.has(letterHead(letter))).map(({ task }) => task))];
+    },
+    // The numbers of the tasks the manager had under way at that time.
+    underWayAt: (projectId, at) => tasksOf(load(projectId).letters.filter(letter => (letter.from === 'manager' ? letter.at : letter.deliveredAt ?? letter.at) <= at))
+      .filter(underWay).map(({ no }) => no),
     // What the owner said on a task: with its handing over, then with each change.
     ownerWords: (projectId, no) => load(projectId).letters.filter(letter => letter.from === 'researcher' && letter.task === no)
       .flatMap(letter => letter.owner ?? []),

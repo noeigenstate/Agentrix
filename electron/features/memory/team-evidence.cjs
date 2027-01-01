@@ -26,15 +26,29 @@ function taskCommits(db, taskId) {
     ORDER BY c.recorded_at,c.rowid`).all(taskId).map(row => row.sha);
 }
 
+// Whether a name in a run's changed-files fact is the number of its files (runScopeFiles).
+const isNumber = name => /^\.agentrix\/changed-files\/\d+\/\*$/.test(name);
+
 // The files a run changed in a checkout it shares, as the check gate counts them. A tree snapshot cannot name the author, so
 // each file that changed during the run inside its own allow globs (every one when it has none) is taken as its change; a
 // read-only run changed none of its own. Over-attribution only asks for one more check run, the safe side. Past 300 files
-// or 48 KiB (a run fact holds 64 KiB) the run's globs stand in for them.
+// or 48 KiB (a run fact holds 64 KiB) the run's globs stand in for them, then a name that holds their number, and after it
+// those that still fit. app/task-files.cjs reads the number and the names. The * in it makes version 1.7.5 drop it as a glob.
 function runScopeFiles(run, changed) {
   if (run.read_only || !Array.isArray(changed)) return [];
   const allow = json(run.allow_globs_json).map(pathOf).filter(Boolean);
   const files = changed.map(pathOf).filter(file => file && (!allow.length || allow.some(scope => scopesIntersect(scope, file))));
-  return files.length <= 300 && Buffer.byteLength(JSON.stringify(files)) <= 48 * 1024 ? files : allow.length ? allow : ['**'];
+  let bytes = Buffer.byteLength(JSON.stringify(files));
+  if (files.length <= 300 && bytes <= 48 * 1024) return files;
+  const scopes = allow.length ? allow : ['**'], wide = [...scopes, `.agentrix/changed-files/${files.length}/*`];
+  if (wide.length > 300) return scopes;
+  bytes = Buffer.byteLength(JSON.stringify(wide));
+  for (const file of files) {
+    bytes += Buffer.byteLength(JSON.stringify(file)) + 1;
+    if (wide.length === 300 || bytes > 48 * 1024) break;
+    wide.push(file);
+  }
+  return wide;
 }
 
 // A task's changed files: those of its recorded changes and those its runs changed in a shared checkout (changed-files facts).
@@ -296,7 +310,7 @@ function runsHoldingOlder(db, contract, preloaded = null) {
 
 module.exports = {
   anchorCommitToEntries, anchorFile, anchorsReverted, anchorTaskCommits, appendAnchor, checkProves, entriesOnCommit, entryPlaces, handbackState,
-  hasPromotionProof, holdsLine, isConstraintCheck,
+  hasPromotionProof, holdsLine, isConstraintCheck, isNumber,
   missingChecksText, missingConstraintChecks, namedCheck, openRunsByContract, outdatedContracts, placesOf, projectRoot, resolveCheckAnchors,
   revertedCommits, runScopeFiles, runsHoldingOlder,
 };

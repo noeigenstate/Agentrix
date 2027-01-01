@@ -9,6 +9,7 @@ const { readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
 const { positionPanes } = require('../shared/positions.mjs');
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { createTaskFiles } = require('./task-files.cjs');
+const { createTurnFiles } = require('./turn-files.cjs');
 
 const FORMAT = 'agentrix.manager-work';
 // Finished tasks shown, and runs without a task kept.
@@ -74,7 +75,7 @@ function looseWork(parts, letters) {
     since: active ? Math.min(...parts.filter(isOpen).map(part => part.startedAt)) : answer ? answer.deliveredAt ?? answer.at : last?.at ?? Math.max(...times), last, parts }];
 }
 
-// Every task as the page gets it but for `asks` and `files`, with the ids of its ended runs (runIds).
+// Every task as the page gets it but for `asks`, `files`, `fileCount` and `filesPartial`, with the ids of its ended runs (runIds).
 function workOf(tasks, letters, runs) {
   const byTask = Map.groupBy(partsOf(runs), part => part.task), partsFor = no => byTask.get(no) ?? [];
   // A change on its way opens its task again: it is not over.
@@ -106,10 +107,12 @@ function createQuestionTasks(host, taskOfRun) {
   };
 }
 
-// host: the app shell (main.cjs), read on every call. of: a project's work, null without two positions.
-function createManagerWork(host, { folder, now = Date.now }) {
+// host: the app shell (main.cjs), read on every call. of: a project's work, null without two positions. userData: the profile, for what the manager changes
+// itself, which the host then hears of as `turnFiles`.
+function createManagerWork(host, { folder, userData, now = Date.now }) {
+  if (userData) host.turnFiles = createTurnFiles(host, { folder, userData, now });
   // By project: the saved runs by id, and the tasks last made of them, null once the letters changed. looked: when a run's record was last read.
-  const states = new Map(), looked = new Map(), { filesOfRuns } = createTaskFiles(host, { changed: () => host.broadcast(), now });
+  const states = new Map(), looked = new Map(), { filesOf } = createTaskFiles(host, { changed: () => host.broadcast(), now });
   let told = null;
   const fileOf = projectId => path.join(folder, `work-${projectId}.json`);
   function load(projectId) {
@@ -197,7 +200,7 @@ function createManagerWork(host, { folder, now = Date.now }) {
     if (!work) return null;
     const open = ownerDecisionsOf(host.sessions).questions.of([project]).filter(({ task, written }) => task !== null && !written);
     const oldest = no => open.filter(({ task }) => task === no).reduce((first, question) => !first || question.at < first.at ? question : first, null);
-    return { tasks: work.map(({ runIds, ...task }) => ({ ...task, asks: oldest(task.no)?.id ?? null, files: filesOfRuns(project.id, runIds) })) };
+    return { tasks: work.map(({ runIds, ...task }) => ({ ...task, asks: oldest(task.no)?.id ?? null, ...filesOf(project.id, task.no, runIds) })) };
   }
 
   function of(project) {
@@ -221,14 +224,20 @@ function createManagerWork(host, { folder, now = Date.now }) {
     return published(project);
   }
 
-  const questionTasks = createQuestionTasks(host, (project, runId) => {
-    of(project);
-    return partsOf(states.get(project.id)?.runs.values() ?? []).find(({ runs }) => runs.some(({ id }) => id === runId))?.task ?? null;
-  });
+  const partsNow = project => { of(project); return partsOf(states.get(project.id)?.runs.values() ?? []); };
+  const partOf = (parts, runId) => parts.find(({ runs }) => runs.some(({ id }) => id === runId));
+  const taskOfRun = (project, runId) => partOf(partsNow(project), runId)?.task ?? null;
+  const questionTasks = createQuestionTasks(host, taskOfRun);
   ownerDecisionsOf(host.sessions).questions.knowTasks(questionTasks.of);
 
   return {
-    of,
+    of, taskOfRun,
+    // The member runs that may have changed files in that time, each with its task. One whose end nobody saw may have gone on.
+    runsDuring(project, from, to) {
+      const parts = partsNow(project);
+      return [...states.get(project.id)?.runs.values() ?? []].filter(run => run.begun && !run.readOnly && run.startedAt <= to && (run.endedAt ?? Infinity) >= from)
+        .map(({ id }) => ({ id, task: partOf(parts, id)?.task ?? null }));
+    },
     // The project's letters (native-session/letters.cjs): what changes them changes the work, and a removed project's work goes with them.
     hearLetters(letters) {
       const { remove, started } = letters;
@@ -249,6 +258,7 @@ function createManagerWork(host, { folder, now = Date.now }) {
         remove(projectId) {
           states.delete(projectId);
           retryFileOperation(() => fs.rmSync(fileOf(projectId), { force: true }));
+          host.turnFiles?.remove(projectId);
           return remove.call(letters, projectId);
         } });
     },

@@ -83,6 +83,10 @@ function fileOf(spec, change) {
   return { file_path: relative.split(path.sep).join('/'), op, lines_added: null, lines_deleted: null };
 }
 
+// Whether an item may have changed files that no file-change item names: a command or a tool, but for those that only read and Agentrix's own.
+const ONLY_READS = /^(?:Read|Glob|Grep|ToolSearch|TodoWrite)$/;
+const mayChangeFiles = ({ kind, content = {} }) => kind === 'command' || kind === 'tool' && !ONLY_READS.test(content.name) && !/^(?:mcp__)?agentrix/.test(content.server ?? content.name);
+
 function rememberNativeItem(turn, event, spec) {
   const { type, payload, itemId } = event, content = payload.content || {};
   if (type === 'reply.capture') {
@@ -108,6 +112,7 @@ function rememberNativeItem(turn, event, spec) {
     if (!item.captured) { item.parts.push(payload.text); turn.replies.set(itemId, item); }
   }
   if (type !== 'item.upsert') return;
+  turn.acted ||= mayChangeFiles(payload);
   if (payload.kind === 'agent-message' && ['completed', 'interrupted'].includes(payload.status)) {
     if (content.discarded) { turn.replies.delete(itemId); return; }
     if (typeof content.text === 'string') {
@@ -235,11 +240,14 @@ function createNativeRoundMemory(deps, writeRound) {
     }
     if (turnId && !state.ended.has(turnId) && (type === 'turn.started' || !state.turn && type === 'turn.completed') && state.turn?.id !== turnId) {
       state.turn = { id: turnId, at: event.receivedAtMs, inputs: new Map(), replies: new Map(), files: new Map() };
+      if (type === 'turn.started') deps.turnFiles?.began(spec, state.turn);
     }
     observeInput(spec, state, session, event);
     const turn = state.turn;
     if (!turn || turn.id !== turnId) return;
+    const edited = turn.files.size, acted = turn.acted;
     rememberNativeItem(turn, event, spec);
+    if (turn.files.size > edited || turn.acted && !acted) deps.turnFiles?.worked(spec, turn);
     if (type === 'turn.completed') finish(spec, state, event);
   }
   function finish(spec, state, event) {
@@ -251,6 +259,7 @@ function createNativeRoundMemory(deps, writeRound) {
     if (!project) return;
     const model = state.model;
     void Promise.resolve().then(() => finishNativeRound(deps, project, spec, model, turn, event)).catch(() => {});
+    deps.turnFiles?.ended(spec, turn, event.receivedAtMs);
   }
   return { rememberNativeInput: remember, observeNativeMemory: observe };
 }

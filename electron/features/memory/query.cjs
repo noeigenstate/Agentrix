@@ -9,7 +9,7 @@ const {
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
 const { teamBrief, teamEntries, visibleEntry, visibleEntryIds } = require('./team-projection.cjs');
-const { entryPlaces, isConstraintCheck, outdatedContracts } = require('./team-evidence.cjs');
+const { entryPlaces, isConstraintCheck, isNumber, outdatedContracts } = require('./team-evidence.cjs');
 const { gateFactTypes, readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
 const {
   createCheckEvaluationContext, isPlaceholderBug, isSettledTask, isStaleWaitingTask, supersededCheckVerdict,
@@ -867,7 +867,7 @@ function runTrail(db, runId) {
   const progress = db.prepare("SELECT note FROM task_events WHERE run_id=? AND evidence_kind='role_progress' ORDER BY seq DESC LIMIT 1").get(runId)?.note ?? null;
   return { cwd: run.cwd, allow: json(run.allow_globs_json), confirmed: run.confirmed_at != null, startedAt: run.started_at, endedAt: run.ended_at,
     reason: run.end_reason, detail: run.end_detail, stoppedBy: run.stopped_by, steps: shownSteps(db, run), progress,
-    changed, seen: [...new Set(seen)].filter(file => !changed.includes(file)) };
+    changed, seen: [...new Set(seen)].filter(file => !changed.includes(file) && !isNumber(file)) };
 }
 
 // One run for the member window: its record, its steps and their progress, worked out by run-steps.mjs. Null for an unknown id.
