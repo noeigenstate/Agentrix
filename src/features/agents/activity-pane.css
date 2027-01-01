@@ -140,9 +140,9 @@
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }
 
-/* On an HTML box round the icon, never on the svg, and in steps throughout: so the compositor turns it, 25 times a second. One keyframe every 40ms,
-   each the angle an ease-in-out strike of 600ms has there. Ten strikes make one cycle: React listens for animationiteration, and for that event Chromium
-   wakes the page with every refresh of the screen in the last 40ms of each cycle. */
+/* Moved 25 times a second with the spinner, by the one timer of such marks (PACED, src/shared/seen.ts): left to run it woke the page with every refresh of the
+   screen. On an HTML box round the icon, never on the svg, so a step draws nothing anew. One keyframe every 40ms, each the angle an ease-in-out strike of
+   600ms has there; ten strikes make one cycle. */
 .activity-routing-hammer { display: flex; flex: none; color: var(--running); transform-origin: 22% 80%; animation: activity-routing-strike 6000ms step-end infinite; }
 @keyframes activity-routing-strike {
   0%, 10%, 20%, 30%, 40%, 50%, 60%, 70%, 80%, 90%, 100% { transform: rotate(0deg); }

@@ -29,7 +29,6 @@ import { pressingPosition, type Pressing } from './position-badge.ts';
 
 const api = window.agentrix;
 
-import { IconButton } from '../../shared/IconButton';
 import { relativeTime, relativeTimeChange } from '../../shared/time';
 
 
@@ -165,43 +164,58 @@ export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
   items[(target + items.length) % items.length]?.focus();
 }
 
+function MenuButton({ label, open, onClick }: { label: string; open: boolean; onClick: () => void }) {
+  return <button type="button" className="icon-button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={onClick}><DotsThree size={20} weight="bold" /></button>;
+}
+
 // What stands open over the page and takes an Esc or a click before the column under it.
 const LAYERS = 'dialog:modal, [aria-modal="true"]:not(dialog), [role="menu"], [role="listbox"], .tour-layer';
 const layerOpen = () => [...document.querySelectorAll(LAYERS)].some(node => node.checkVisibility());
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
 
-// The right column over the conversation goes with an Esc or a click outside it, and its button gets the focus (ColumnPlace.close). Heard before the page:
-// the Esc would also stop the reply of the conversation under it. An Esc inside the column is its own (ActivityPane), and one in a question's card the card's.
+// The right column over the conversation goes with an Esc or a click outside it, and as the keyboard takes the focus to what it may cover. Heard before the page:
+// the Esc would also stop the reply of the conversation under it. An Esc inside the column is its own (ActivityPane).
 export function ColumnDismiss({ projectId }: { projectId: string }) {
   const covers = () => teamColumn()?.projectId === projectId && !!teamColumn()?.over, over = useSyncExternalStore(followColumn, covers, covers);
   useEffect(() => {
     if (!over) return;
-    let outside = false;
+    // pointer: the focus is moved by a press, which closes the column by its click or not at all.
+    let outside = false, pointer = false;
     const keyed = (event: globalThis.KeyboardEvent) => {
+      pointer = false;
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || layerOpen()
-        || (event.target as Element).closest('.activity-pane, dialog, .column-questions')) return;
+        || (event.target as Element).closest('.activity-pane, dialog')) return;
       event.preventDefault(); event.stopPropagation();
       teamColumn()?.close();
     };
     // Judged as it goes down: by the click, a menu it closed is gone.
     const pressed = (event: PointerEvent) => {
+      pointer = true;
       outside = event.button === 0 && !(event.target as Element).closest('.activity-pane, .activity-toggle, .panel-menu-anchor') && !layerOpen();
     };
     const clicked = () => {
+      pointer = false;
       if (!outside) return;
       outside = false;
-      const active = document.activeElement as HTMLElement | null;
+      // The owner goes on typing in a field clicked: on the column's button, which takes the focus from anything else, those words would be lost.
+      const active = document.activeElement as HTMLElement | null, field = active?.matches(TEXT_FIELD) && !active.closest('.activity-pane');
+      if (!field) active?.blur();
       teamColumn()?.close();
-      // The owner goes on typing in a field clicked: on the button those words would be lost.
-      if (active?.matches(TEXT_FIELD) && !active.closest('.activity-pane')) active.focus({ preventScroll: true });
+      if (field) active!.focus({ preventScroll: true });
+    };
+    const focused = (event: FocusEvent) => {
+      const target = event.target as Element;
+      if (!pointer && target.closest('.project-panel') && !target.closest('.activity-pane, .panel-menu-anchor')) teamColumn()?.close();
     };
     document.addEventListener('keydown', keyed, true);
     document.addEventListener('pointerdown', pressed, true);
     document.addEventListener('click', clicked, true);
+    document.addEventListener('focusin', focused, true);
     return () => {
       document.removeEventListener('keydown', keyed, true);
       document.removeEventListener('pointerdown', pressed, true);
       document.removeEventListener('click', clicked, true);
+      document.removeEventListener('focusin', focused, true);
     };
   }, [over]);
   return null;
@@ -377,7 +391,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
         onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
       <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
-        <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
+        <MenuButton label={t('{name} 的更多操作', { name: project.name })} open={menuOpen} onClick={() => setMenuOpen(!menuOpen)} />
         {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
           {/* While it records, the microphone over the card shows it; choosing this again inserts what was said. */}

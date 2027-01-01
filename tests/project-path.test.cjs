@@ -127,3 +127,16 @@ test('a long name is cut, the list hangs fixed over the page inside the window, 
   assert.deepEqual(css.declarations.filter(({ value }) => /#[0-9a-f]{3}|rgb/i.test(value)), [], 'only the theme’s colours');
   assertRule(styles, ':root[data-platform="darwin"] .home-nav', { 'margin-left': '84px' });
 });
+
+test('a name is told once: its tooltip comes with the pointer, and only where the name is cut', t => {
+  const { nav, name } = path(t, { openId: null, backTo: 'q' });
+  name(LINES[0]).find(node => node.props.className === 'project-path-name').props.onClick();
+  const buttons = [...name(LINES[0]), ...nav().filter(node => node.props['data-nav'] === 'back')].filter(node => node.type === 'button');
+  assert.equal(buttons.length, 5);
+  for (const button of buttons) {
+    assert.equal(button.props.title, undefined);
+    const words = elements(button.props.children).find(node => node.type === 'span'), tip = scrollWidth => {
+      const currentTarget = { scrollWidth, clientWidth: 100, textContent: 'Name', title: 'old' }; words.props.onPointerEnter({ currentTarget }); return currentTarget.title; };
+    assert.deepEqual([tip(100), tip(101)], ['', 'Name']);
+  }
+});

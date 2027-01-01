@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { assertRule, readCss } = require('./helpers/css-rules.cjs');
+const { appView } = require('./helpers/app-view.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
@@ -28,7 +29,7 @@ test('a card for each: the project’s first whole, the others one line with wha
   const asks = [question('a', 9, { text: 'Which day? Paid or ordered.', options: ['Paid', 'Ordered'] }), question('b', 1, { task: 4 })], html = draw(asks);
   assert.deepEqual(lines(html), [['true', '待回答', 'Shop'], ['false', '待决定', 'Shop'], ['false', '待批准', 'Blog']]);
   assert.match(html, /owner-question-lead"><p>Which day\?<\/p><\/div><p>Paid or ordered\.<\/p>/);
-  assert.ok(html.includes('推荐') && html.includes('在对话中查看') && html.includes('不用回答') && !html.includes('Question b'));
+  assert.ok(html.includes('推荐') && html.includes('在对话中查看') && html.includes('不用回答') && !html.replace(/ aria-label="[^"]*"/g, '').includes('Question b'));
   assert.ok(lines(draw(asks, { folded: true })).every(([expanded]) => expanded === 'false'));
   load('src/features/owner-questions/kept-words.ts').keepWords('question:a', 'half a word');
   assert.doesNotMatch(draw(asks, { folded: true }), /half a word/);
@@ -48,14 +49,14 @@ function column(t) {
   const view = hookHarness('src/features/owner-questions/ColumnQuestions.tsx', stands(open, { './QuestionCard': { QuestionCard: 'card' } }), { memo: part => part });
   t.after(() => view.dispose());
   const onOpenProject = async id => { opened.push(id); return true; }, props = { projectId: 'p1', questions: [], projects, language: 'zh', folded: false, onOpenProject };
-  let hold;
+  let hold, node;
   const draw = rest => {
-    const node = view.render('ColumnQuestions', Object.assign(props, rest)).result;
+    node = view.render('ColumnQuestions', Object.assign(props, rest)).result;
     if (node) { node.props.ref.current = box; hold = key => node.props.onFocus({ target: { closest: () => ({ dataset: { question: key } }) } }); }
     return elements(node).filter(({ type }) => type === 'card').map(card => card.props);
   };
   const shown = cards => cards.find(card => card.open)?.item.question.id;
-  return { draw, shown, box, opened, scrolled, open, typed, hold: key => hold(key), focusedLast: () => focused.at(-1) };
+  return { draw, shown, list: () => node?.props.className, box, opened, scrolled, open, typed, hold: key => hold(key), focusedLast: () => focused.at(-1) };
 }
 
 test('a click opens another project’s card where it stands, without leaving the open project; only 在对话中查看 opens that one', async t => {
@@ -68,6 +69,30 @@ test('a click opens another project’s card where it stands, without leaving th
   assert.deepEqual(opened, ['p2']);
   const left = draw({ questions: [questions[0]] });
   assert.deepEqual([shown(left), left[1].leaving], ['a', true]);
+});
+
+test('behind another project’s column no card is drawn; back, the card they opened is open, what was settled meanwhile is gone at once, and the same list stands', t => {
+  const { draw, shown, list } = column(t), a = question('a', 9), b = question('b', 1), x = question('x', 5, { projectId: 'p2', terminalId: 't2' });
+  const ids = cards => cards.map(({ item, leaving }) => [item.question.id, leaving]);
+  const line = draw({ questions: [a, b, x] }).find(({ item }) => item.question.id === 'b');
+  line.onToggle(line.item.key);
+  assert.equal(shown(draw()), 'b');
+  assert.deepEqual([draw({ away: true }), list()], [[], 'column-questions'], 'the list itself stays, for its place to come back to');
+  const back = draw({ away: false, questions: [a, b] });
+  assert.deepEqual([ids(back), shown(back)], [[['a', false], ['b', false]], 'b'], 'x fades nowhere');
+  draw({ away: true });
+  assert.deepEqual(ids(draw({ away: false, questions: [a] })), [['a', false]]);
+  assert.equal(shown(draw()), 'a');
+});
+
+test('the window tells each project’s column whether it is the one on screen', async t => {
+  let focusedId = 'p1';
+  const app = appView(t, { project: projects[0], bridge: { onState: fn => { fn({ projects, settings: {} }); return () => {}; } },
+    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId, focus() {} }) } });
+  const told = () => app.render().filter(({ props }) => props.children?.type === React.Activity).map(({ props }) => [props.children.props.mode, props.value]);
+  for (let round = 0; round < 20; round++) await Promise.resolve();
+  app.render(); focusedId = 'p2'; app.render();
+  assert.deepEqual(told(), [['visible', false], ['hidden', true]]);
 });
 
 test('askQuestion opens the project’s first card under Files too and brings it into view, once; for another project it waits for that column', t => {

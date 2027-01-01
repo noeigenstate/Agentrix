@@ -25,7 +25,7 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
   useStickToBottom, useVisibleTail, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
 import { splitNotes } from '../../shared/message-notes.ts';
 import type { LeadReceipts } from '../room/RoomLive';
-import { conversationIn, copyTarget, deliveryTold, isPerson, noteWay, personOf, QuotedMessages, quoteLine, runOf, type RoomMember } from '../../shared/room-types.ts';
+import { conversationIn, CONVERSATION_LEFT, copyTarget, deliveryTold, isPerson, noteWay, personOf, QuotedMessages, quoteLine, runOf, type RoomMember } from '../../shared/room-types.ts';
 import { soughtMessage } from '../../shared/message-jump.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
@@ -46,7 +46,8 @@ import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type SpeedNotice } from './native-model.ts';
 import { NativeCutOff } from './NativeCutOff';
 import { goesOn } from '../reading/result-round.ts';
-import { dismissNative, failureResent, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry, type NativeEntry, type TakenModel } from './native-store.ts';
+import { awaitedLead, dismissNative, endLeadMove, failureResent, loadEarlierNativeHistory, nativeShown, placeSession, resolveSwitch, useNativeEntry,
+  type LeadMove, type NativeEntry, type TakenModel } from './native-store.ts';
 import { BillingLink } from './native-billing-link.ts';
 import { NativeRequestCard, settleClicks } from './NativeRequestCard';
 import { TaskLine } from './TaskLine';
@@ -64,7 +65,7 @@ import type { Position } from '../../shared/position-panes.ts';
 import { DecisionWord, requestWait, WAIT_WORDS } from '../../shared/wait-words.ts';
 import { joinButton, relayBar, relayed, researcherHints, stopAsked, watchStops } from '../../shared/position-bar.ts';
 import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReason, knownCause, moveTarget, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalReason, refusalWords,
-  returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
+  leftBehindWords, returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
 // Both are skipped while their props stay the same: typing in the box or the session's own news redraws neither.
@@ -97,7 +98,8 @@ const toldSpeed = new Map<string, number>(), closedNotes = new Map<string, reado
 // The note of a session that runs other than the owner chose (native-model.ts keeps the difference while it holds). A slower tier is a note of two seconds;
 // a difference that names what runs stays until the owner closes it or a report agrees, the model and thinking level ahead of the speed.
 // covered: the card is hidden or something lies in the short note's place, so the note waits until it can be seen.
-function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice: speed }: NativeModel, covered: boolean) {
+// left: an earlier conversation this one began without, told first.
+function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice: speed }: NativeModel, covered: boolean, left: string | null) {
   const [slower, setSlower] = useState<{ sessionId: string; notice: SpeedNotice } | null>(null), [, redraw] = useState(0);
   useEffect(() => {
     if (covered || speed?.reason !== 'fast_unsupported' || toldSpeed.get(sessionId) === speed.sequence) return;
@@ -108,7 +110,7 @@ function useRoutingNote(sessionId: string, { routingNotice: notice, speedNotice:
     const timer = setTimeout(() => setSlower(null), 2000);
     return () => clearTimeout(timer);
   }, [slower]);
-  const standing = [notice?.text, speed?.reason === 'fast_mismatch' && speed.text].filter(text => !!text) as string[];
+  const standing = [left, notice?.text, speed?.reason === 'fast_mismatch' && speed.text].filter(text => !!text) as string[];
   const closed = (closedNotes.get(sessionId) ?? []).filter(text => standing.includes(text)), text = standing.find(each => !closed.includes(each));
   // One that no longer holds is forgotten, so it is news when it comes again.
   useEffect(() => { if (closed.length) closedNotes.set(sessionId, closed); else closedNotes.delete(sessionId); }, [sessionId, standing.join('\n')]);
@@ -385,6 +387,50 @@ function useDrafts(terminalId: string, handoff: Handoff) {
   return { drafts, type, typedBefore, unnamed };
 }
 
+// What the owner sends while this conversation opens only to move to the lead they chose since (native-store.ts LeadMove). It waits whole among the unsent drafts as
+// a pane's first message does, and goes in order from that lead's own view once that one takes messages, its access shown (openFirst). Where the move fails or none
+// begins it is the owner's again with the reason, and this lead gets none of it. ended: why this session is over, left out while it is not.
+const NOT_MOVED = '总指挥没有切换 CLI，这条消息没有发出。请确认后再发一次。';
+// Those drafts by terminal, with when each was sent. A lead that begins without this conversation has another one in the room (CONVERSATION_LEFT), where no draft goes by
+// itself any more: these were sent for that lead, so they wait for it again.
+const leadDrafts = new Map<string, Map<string, number>>();
+function keepLeadDrafts(event: Event) {
+  const { terminalId } = (event as CustomEvent<{ terminalId: string }>).detail, sent = leadDrafts.get(terminalId);
+  // Once the drafts have heard it too.
+  if (sent) queueMicrotask(() => {
+    const left = draftsOf(terminalId).unsent.filter(({ id, stands }) => stands === 'left' && sent.has(id));
+    left.forEach(({ id }) => takeOut(terminalId, id));
+    setAside(terminalId, left.map(({ stands: _, ...draft }) => ({ ...draft, waits: readsOf(draft.id), first: { at: sent.get(draft.id)!, goes: true } })));
+  });
+}
+function useLeadWords(terminalId: string, kind: AgentProvider, move: LeadMove | undefined, change: SwitchState | null, ended?: string | null) {
+  const readSent = () => heldFirstMessage(terminalId), sent = useSyncExternalStore(watchFirstMessage, readSent, readSent);
+  const lead = move ? awaitedLead(move, change) : null, to = lead !== kind ? lead : null, away = !!move && move.to !== kind && lead !== kind;
+  const hold = (draft: Draft, at = Date.now()) => {
+    window.addEventListener(CONVERSATION_LEFT, keepLeadDrafts);
+    leadDrafts.set(terminalId, new Map(leadDrafts.get(terminalId)).set(draft.id, at));
+    setAside(terminalId, [{ ...draft, waits: readsOf(draft.id), kept: true, first: { at, goes: true } }]);
+  };
+  useLayoutEffect(() => {
+    // A command is no message: it stays where it is and runs in the new lead's view.
+    if (!to || !sent || composerAction(sent.text.trim(), to)) return;
+    hold({ ...blankDraft(), id: sent.id, text: sent.text }, sent.at); takeFirstMessage(terminalId);
+  }, [to, sent]);
+  useLayoutEffect(() => {
+    if (!move || to || !away && ended === undefined) return;
+    const state = change ?? move.change, failed = state?.phase === 'stable' && state.outcome !== 'switched' ? state.reason : ended;
+    giveBackFirst(terminalId, keptReason(failed) || NOT_MOVED); endLeadMove(terminalId);
+  }, [move, to, away, ended]);
+  return { to, hold };
+}
+function giveBackFirst(terminalId: string, reason: string) {
+  leadDrafts.delete(terminalId);
+  const words = takeFirstMessage(terminalId), waited = draftsOf(terminalId).unsent.filter(({ first }) => first);
+  waited.forEach(({ id }) => takeOut(terminalId, id));
+  setAside(terminalId, [...words ? [{ ...blankDraft(), id: words.id, text: words.text }] : [], ...waited]
+    .map(({ waits: _, first: __, stands: ___, ...draft }) => ({ ...draft, kept: true, why: { ...draft.why, [LEAD]: reason } })));
+}
+
 // The lead's way is empty, so a draft marked for the lead alone still differs from one with no mark.
 const seatsOf = ({ targets }: Draft) => JSON.stringify(targets.map(wayOf));
 // A draft a mark was put on and taken back from is the message it was before again, with the send it came back from and why, as long as nothing else of it
@@ -442,7 +488,7 @@ type SessionProps = {
 export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, waitingFor = null, roleAwaiting,
   paused = false, position = null, onError, onOpenLink }: SessionProps) {
   const toManager = position === 'manager';
-  const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
+  const { model } = entry, over = isOver(model), identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const { drafts, type, typedBefore, unnamed } = useDrafts(terminalId, handoff);
   const { box, unsent, hidden, rooms, alone } = drafts, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
@@ -475,12 +521,15 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     }, talked: () => drawn.current.entries.length > 0, onError: setError });
   // The session's error, but for an automatic denial, which has a line of its own (useDenial).
   const trouble = DENIALS.has(model.error?.code ?? null) ? null : model.error;
-  const routingNote = useRoutingNote(sessionId, model, paused || !!actions.panel || !!actions.told);
+  const routingNote = useRoutingNote(sessionId, model, paused || !!actions.panel || !!actions.told, entry.leftBehind ? leftBehindWords(entry.leftBehind) : null);
   const { failure: startFailure, retried } = useStartFailure({ turn: model.turn, session: model.session, error: trouble });
-  const locked = handoff.locked, running = canSend(model) && !locked && !actions.renewing && !actions.reopening, open = running && !toManager;
-  const writable = (locked || canSend(model)) && !actions.renewing && !toManager, over = isOver(model);
+  // The owner chose another lead since this conversation: it opens here only to move there, so what is sent waits for that lead (useLeadWords), never for this one.
+  const leadWords = useLeadWords(terminalId, kind, entry.leadMove, change, over ? model.session?.reason ?? null : undefined);
+  const locked = handoff.locked, running = canSend(model) && !locked && !actions.renewing && !actions.reopening, accepts = running && !toManager, open = accepts && !leadWords.to;
+  useLayoutEffect(() => { if (open && entry.leadMove) endLeadMove(terminalId); }, [open, entry.leadMove]);
+  const writable = (locked || canSend(model)) && !actions.renewing && !toManager;
   // While the session moves to another CLI a message goes to main, which holds it for the CLI and access the line at the box names (move.to).
-  const move = locked && !actions.renewing && !toManager ? moveTarget(change) : null, sendable = open || !!move?.to, moveId = `native-move-${terminalId}`;
+  const move = locked && !actions.renewing && !toManager ? moveTarget(change) : null, sendable = accepts || !!move?.to, moveId = `native-move-${terminalId}`;
   const working = !over && (isWorking(model) || model.compacting || !!waitingFor), waiting = model.session?.state === 'waiting';
   // Background work can wait for the owner after the turn has ended: it is stopped as a turn is.
   const stoppable = working || waiting;
@@ -509,10 +558,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const denial = useDenial(model.error, lastAsked(model, entries, pending));
   const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   // A switch under way says at the box what it does (stopping the session, then where it goes).
-  const shownHints = open || actions.reopening && writable && !locked ? position ? researcherHints(t) : hints()
+  const shownHints = accepts || actions.reopening && writable && !locked ? position ? researcherHints(t) : hints()
     : endedShort(locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint);
   // An open box too narrow for every hint shows none, never a word cut in two; why a shut one is shut is always there, as much of it as fits.
-  const hint = useFittingHint(input, shownHints) || (open ? '' : shownHints[0]), hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
+  const hint = useFittingHint(input, shownHints) || (accepts ? '' : shownHints[0]), hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
   // a terminal, and "@" for a file. Nothing opens while the box is shut. Every change of the box's words that is not the owner's walk through the
@@ -768,6 +817,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const going = [ways.includes(LEAD) && post(sending, together(draft, marked).text, pictures), roles.length > 0 && talk(sending, noted, pictures, roles, lead)];
     if (!(await Promise.all(going)).some(Boolean)) goBack();
   };
+  // What goes now waits in the window for the lead this conversation moves to: until main names that lead's access (move), and behind what waits here already.
+  const waitsHere = useSteady(() => !!leadWords.to && (!move?.to || !!firstDraft(terminalId) || !!heldFirstMessage(terminalId)));
   // Everything is read from the box as it is at the press, not as it was drawn: a second Enter before the next drawing finds it empty.
   const send = async () => {
     const recalled = walk.current, { box: inBox } = draftsOf(terminalId), asked = recalled?.draft ?? inBox, value = asked.text.trim();
@@ -780,7 +831,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (action) { commanded.current = { at, left: null }; void actions.run(action, value); return; }
     // The line over the box says it (whom).
     if (asked.nobody) return;
-    const to = open ? undefined : move?.to ?? undefined, goBack = placeToKeep(to);
+    const to = open ? undefined : move?.to ?? undefined, goBack = placeToKeep(to), waited = waitsHere();
     const press: { dropped?: true } = newestSend.current = {};
     const proof = recalled ? recalled.proof : asked.targets.length ? mentions.proving(asked.id, asked.targets) : null;
     if (proof) {
@@ -793,15 +844,16 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       const changed = press.dropped || !recalled && (now.id !== asked.id || now.text !== asked.text || now.quote !== asked.quote || seatsOf(now) !== seatsOf(asked)
         || pastes.current !== pasted || !!asked.clip && now.clip !== asked.clip || asked.images.some(picture => !now.images.includes(picture))
         || asked.files.some(file => !now.files.includes(file)));
-      if (!borne || !openNow.current || running.some(read => read.failed) || changed) { goBack(); return; }
+      if (!borne || !openNow.current || running.some(read => read.failed) || changed || waited !== waitsHere()) { goBack(); return; }
     }
     // One ↑ brought goes by itself, behind those that wait (waitTurn), and the draft under it is in the box again.
     const { box: typedNow, unsent: listed } = draftsOf(terminalId), draft = walk.current?.draft ?? typedNow;
-    const waits = walk.current ? listed.some(each => !!each.waits) : waitTurn(terminalId);
+    const waits = waited || (walk.current ? listed.some(each => !!each.waits) : waitTurn(terminalId));
+    if (waited) leadWords.hold(draft);
     if (walk.current) {
-      if (waits) setAside(terminalId, [{ ...draft, waits: [], kept: true }]);
+      if (waits && !waited) setAside(terminalId, [{ ...draft, waits: [], kept: true }]);
       commanded.current = { at: at + performance.now() - began, left: typedNow };
-    } else if (!waits) emptyBox(terminalId);
+    } else if (waited || !waits) emptyBox(terminalId);
     settle(); setError(null);
     if (!waits) await goOut(draft, to, goBack);
   };
@@ -886,7 +938,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (event.nativeEvent.isComposing) return;
     if (mentions.keys(event) || palette.keys(event)) return;
     if (!palette.open) {
-      if (event.key === 'Escape') { if (stoppable && open) { event.preventDefault(); void stop(); } return; }
+      if (event.key === 'Escape') { if (stoppable && accepts) { event.preventDefault(); void stop(); } return; }
       if (recall.keys(event)) return;
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
@@ -1030,7 +1082,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     } };
   const about = (item: Draft) => [aboutUnsent(item, unsentWords), attachedWords(item, t)].filter(Boolean).join(' · ');
   const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: about(item),
-    waiting: waitsFor(item, t, t('正在启动 {name}…', { name: agent })),
+    waiting: waitsFor(item, t, leadWords.to ? t('等切换到 {agent} 后自动发送。', { agent: adapterOf(leadWords.to)!.manifest.label }) : t('正在启动 {name}…', { name: agent })),
       unread: item.unread && savedWords(item.unread, t), why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
   const takeMoved = async (sending: Sent) => {
     const result = await nativeBridge()?.interrupt(terminalId, sessionId, { takeBack: sending.messageId }).catch(failure);
@@ -1091,7 +1143,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={16} disabled={!writable} onError={setError} />
       {listener}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
-      {stoppable && <button type="button" className="icon-button" disabled={!open} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
+      {stoppable && <button type="button" className="icon-button" disabled={!accepts} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
         aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={16} className="loading-spinner" /> : <Stop size={16} weight="fill" />}</button>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} aria-describedby={move ? moveId : undefined} 
         disabled={!sendable || !(text.trim() || carried.length || clip || files.length)}

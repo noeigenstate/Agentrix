@@ -121,3 +121,21 @@ test('a question that needs no answer is settled by its id; the field says wheth
   assert.deepEqual(settled, [card.id]);
   assert.deepEqual([card.field().placeholder, answering(t, call, { options: ['A'] }).field().placeholder], ['你的回答', '其他回答…']);
 });
+
+test('a folded card is named with the first words of its question, an open one by its line alone; no title says the project again', t => {
+  const view = hookHarness('src/features/owner-questions/QuestionCard.tsx', { '@phosphor-icons/react': icons, './i18n': words, './NativeRequestCard': {}, './feed-parts': {}, './kept-words.ts': {},
+    './QuestionOptions': { useAnswering: () => false } }, { memo: part => part });
+  t.after(() => view.dispose());
+  const line = (given, open = false) => elements(view.render('QuestionCard', { item: { key: 'k', at: 1, projectId: 'p1', ...given }, project: 'Shop', open, leaving: false }).result)
+    .find(({ props }) => props.className === 'owner-question-line').props;
+  const name = (...given) => line(...given)['aria-label'], ask = text => ({ question: question('a', 1, { text }) }), asks = rest => ({ asked: { request: request('r', 1, rest) } });
+  assert.equal(name(ask('## Which **time**?\n- paid')), '待回答，Shop，Which time? paid');
+  assert.equal(name(ask('付'.repeat(70))), `待回答，Shop，${'付'.repeat(60)}…`);
+  assert.equal(name(asks({ preview: 'rm  *.tmp\n*.log' })), '待批准，Shop，rm *.tmp *.log', 'a command as it is written');
+  assert.equal(name(asks({ kind: 'question', questions: [{ question: 'See [the `one`](a.md)' }], preview: '' })), '待回答，Shop，See the one');
+  assert.equal(name(asks({ preview: '' })), '待批准，Shop');
+  assert.deepEqual([name(ask('Q'), true), line(ask('Q')).title], [undefined, undefined]);
+  const seen = elements(line(ask('Q')).children).find(({ type }) => type === 'span').props; assert.equal(seen.children, 'Shop');
+  const tip = scrollWidth => { const currentTarget = { scrollWidth, clientWidth: 100, textContent: 'Shop', title: '' }; seen.onPointerEnter({ currentTarget }); return currentTarget.title; };
+  assert.deepEqual([tip(100), tip(101)], ['', 'Shop']);
+});

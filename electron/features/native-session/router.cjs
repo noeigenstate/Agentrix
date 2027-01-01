@@ -473,7 +473,7 @@ function createRouter({
   prepareConversation = () => {}, conversationChanged, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, onOwnerStop, staysStopped = () => false, observeSubagents = null,
-  settleStart = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
+  settleStart = () => {}, programStarts = () => {}, isStartupRestore, pendingStartupRestore, refreshProxy, sessionProxy, leadTurnEnded = () => {},
   keptLetters = () => [], membersWorking = () => 0, stopMembers = async () => {}, ownerPermissions = () => undefined,
   isFocused = () => false, hasDraft = () => false, hasOpenDispatch = () => false, hasWaitingRoomMail = () => false, hasPendingMode = () => false,
   onForgetProject = null, onClose = null, processAlive = runningProcess,
@@ -730,7 +730,7 @@ function createRouter({
   }
   // Every start, resume and wake of a conversation's process. It holds its room until the process ends or is released.
   function launch(record, method, ...args) {
-    const open = () => record.runtime[method](...args);
+    const open = () => { programStarts(record.spec.terminalId); return record.runtime[method](...args); };
     const opening = startRoom.guards(record.spec) ? launchWithRoom(record, open) : open();
     return opening?.catch ? opening.catch(error => { throw launchFailure(record.spec, error); }) : opening;
   }
@@ -3502,16 +3502,16 @@ function createRouter({
     return record.runtime.interrupt({ keepQueue: options?.keepQueue === true });
   }
   // The stop button for a caller that knows only the pane, at work or not. A start under way ends with no session. False when nothing ran
-  // and nothing was given that a turn could still begin with.
-  async function stopNow(id) {
+  // and nothing was given that a turn could still begin with. byOwner: false where main gives a start up by itself, which is no stop of the owner's to remember.
+  async function stopNow(id, { byOwner = true } = {}) {
     const record = sessions.get(id), run = starting.get(id);
     if (!run) {
       if (!record || !working(id) && rest(id) !== 'busy') return false;
       await interrupt(id, record.spec.runtimeSessionId);
       return true;
     }
-    onOwnerStop?.(id, { opening: true });
-    if (record) { ownerStop(record); returnHeld(id, 'interrupted'); await stopOpening(record); } else run.controller.abort();
+    if (byOwner) onOwnerStop?.(id, { opening: true });
+    if (record) { if (byOwner) ownerStop(record); returnHeld(id, 'interrupted'); await stopOpening(record); } else run.controller.abort();
     return true;
   }
   // What the pane's conversation does now: 'idle' takes a notice as a turn of its own, 'turn' is at work, 'busy' is on its way to one of

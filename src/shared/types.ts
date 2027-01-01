@@ -138,6 +138,8 @@ export type ProjectTerminal = {
   // Its restore record keeps a conversation (electron/app/public-state.cjs): a start, a retry included, continues that one.
   savedConversation?: boolean;
   switchState?: SwitchState | null;
+  // The lead its opening conversation is about to move to; absent once that move has begun (switchState) or none will.
+  leadMovesTo?: AgentProvider;
   mainTurn?: MainAgentTurn | null;
   agentStarting?: boolean;
   nativeMode?: 'codex-native' | NativeTransport | null;

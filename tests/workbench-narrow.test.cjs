@@ -66,7 +66,7 @@ test('Esc closes the column that lies over the conversation; what is open above 
   over(true);
   page.layers = [{ checkVisibility: () => true }]; assert.deepEqual(esc(), []);
   page.layers = [{ checkVisibility: () => false }];
-  for (const event of [{ key: 'a' }, { defaultPrevented: true }, { isComposing: true }, { target: at('.activity-pane') }, { target: at('dialog') }, { target: at('.column-questions') }]) assert.deepEqual(esc(event), []);
+  for (const event of [{ key: 'a' }, { defaultPrevented: true }, { isComposing: true }, { target: at('.activity-pane') }, { target: at('dialog') }]) assert.deepEqual(esc(event), []);
   assert.deepEqual(esc(), ['taken', 'kept', 'close'], 'and the reply that runs is not stopped by it');
 });
 

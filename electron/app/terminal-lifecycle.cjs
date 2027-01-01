@@ -183,7 +183,7 @@ function reconcileSavedLead(deps, id, project, saved) {
   if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
   // The Researcher runs on a seat of its own.
   const pane = positionOf(project, id) === 'researcher' ? [id] : [];
-  const seats = saved?.nativeTransport && deps.routing?.seatsInfo?.(project?.id, ...pane), seat = seats?.leadAgent;
+  const seats = (saved?.nativeTransport || saved?.threadId) && deps.routing?.seatsInfo?.(project?.id, ...pane), seat = seats?.leadAgent;
   if (seat && !seats.savedLeads?.[id] && seat !== (saved.agent || deps.legacyRestoreAgent)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
 }
 

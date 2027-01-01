@@ -1,6 +1,6 @@
 // One question of the left column: a line with what it waits for and its project, and open under it the question's words with its answers, or a session's
 // request with its own choices.
-import { memo, useCallback, useId, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useId, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { CaretDown, GitFork, PaperPlaneTilt, Question, Shield } from '@phosphor-icons/react';
 import type { OwnerQuestion } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -89,6 +89,17 @@ function Request({ name, asked: { request, terminalId, sessionId }, projectId, s
     <div className="owner-question-actions">{showIt}</div></>;
 }
 
+// A name's tooltip, only where the name is cut: on the button it would be read after the same name.
+const wholeName = ({ currentTarget: name }: PointerEvent<HTMLElement>) => { name.title = name.scrollWidth > name.clientWidth ? name.textContent! : ''; };
+
+// What tells two folded cards of one project apart by name: how the question begins, or what a request would do, as it is written.
+const FIRST_WORDS = 60, MARKS = /^\s*(?:#{1,6}|>|[-*+])\s+|\*\*|~~|==|`/gm;
+function firstWords({ question, asked }: QuestionItem) {
+  const said = (question?.text ?? String(asked!.request.questions[0]?.question ?? '')).replace(MARKS, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+  const words = [...(said.trim() || asked?.request.preview || '').replace(/\s+/g, ' ').trim()];
+  return words.length > FIRST_WORDS ? `${words.slice(0, FIRST_WORDS).join('')}…` : words.join('');
+}
+
 const WORDS = { answer: WAIT_WORDS.question, approve: WAIT_WORDS.permission, decide: WAIT_WORDS.task };
 export const QuestionCard = memo(function QuestionCard({ item, project, open, leaving, onToggle, onShow }: CardProps) {
   const { key, question, asked, projectId } = item, head = useId(), body = useId(), wait = waitOf(item);
@@ -96,9 +107,10 @@ export const QuestionCard = memo(function QuestionCard({ item, project, open, le
   useAnswering(question?.id ?? key);
   const showIt = <button type="button" className="text-button" onClick={() => onShow(item)}>{t('在对话中查看')}</button>;
   return <article className={`owner-question${open ? ' is-open' : ''}${leaving ? ' is-leaving' : ''}`} data-question={key} tabIndex={-1} aria-labelledby={head} inert={leaving}>
-    <h3><button type="button" id={head} className="owner-question-line" aria-expanded={open} aria-controls={open ? body : undefined} title={project} onClick={() => onToggle(key)}>
+    <h3><button type="button" id={head} className="owner-question-line" aria-expanded={open} aria-controls={open ? body : undefined}
+      aria-label={open ? undefined : [t(WORDS[wait]), project, firstWords(item)].filter(Boolean).join(t('，'))} onClick={() => onToggle(key)}>
       {wait === 'answer' ? <Question size={18} weight="fill" /> : wait === 'approve' ? <Shield size={18} /> : <GitFork size={18} />}
-      <b>{t(WORDS[wait])}</b><span>{project}</span>{!open && <CaretDown size={16} />}</button></h3>
+      <b>{t(WORDS[wait])}</b><span onPointerEnter={wholeName}>{project}</span>{!open && <CaretDown size={16} />}</button></h3>
     {open && <div id={body} className="owner-question-body">
       {question ? <Answer question={question} projectId={projectId} showIt={showIt} /> : <Request name={key} asked={asked!} projectId={projectId} showIt={showIt} />}</div>}
   </article>;

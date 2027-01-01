@@ -7,6 +7,7 @@ const React = require('react');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { createEventStream } = require('../electron/shared/native-events.cjs');
 const model = require('../src/features/native-session/native-model.ts');
+const STORE = 'src/features/native-session/native-store.ts', store = hookHarness(STORE).load(STORE);
 
 const none = () => null, REAL = /^\.{1,2}\/(?!.*\.(?:json|css)$)/, icons = { '@phosphor-icons/react': new Proxy({}, { get: () => none }) };
 const elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
@@ -16,6 +17,8 @@ const words = { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) =
 const { latestResult, turnOpen, opensRound } = pure('src/features/reading/result-round.ts'), { splitQuote } = pure('src/features/reading/message-quote.ts');
 const real = rendererLoader({ ...icons, './i18n': words, './feed-parts': { opensRound, splitQuote } }, REAL);
 const TO = '切换完成后发给 Codex，权限：全部放开', FULL = { agent: 'codex', permissions: 'full' };
+// The store listens once for all panes.
+let heard;
 const picture = { getAsFile: () => ({ type: 'image/png', size: 4 }) };
 
 // One terminal per test: its drafts are the module's. open(session): the view of that session takes the terminal, as a finished move does.
@@ -24,10 +27,11 @@ function pane(t, terminalId) {
   const saved = ['window', 'FileReader'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: {
     send: (...args) => { const answer = Promise.withResolvers(); f.sends.push({ args, answer: value => answer.resolve({ ok: true, value }) }); return answer.promise; },
+    onEvent: listener => { heard = listener; return () => {}; }, snapshot: async () => ({ ok: true, value: f.told }),
     interrupt: async (...args) => { f.interrupts.push(args.slice(1)); return { ok: true, value: f.takes() }; } } } }) });
   globalThis.FileReader = class { readAsDataURL(file) { this.result = `data:${file.type};base64,AAAA`; this.onload(); } };
   const parts = { turnOpen, latestResult, blocks: entries => entries, commandList: none, composerAria: () => ({}), isCommandDraft: () => false, leadMarked: (_names, text) => text,
-    missedWords: (_names) => 'missed', memberLabel: ({ name }) => name, markedWords: text => text, withQuote: (_quote, text) => text, useCommandPalette: () => ({ open: false, keys: () => false, dismiss() {} }),
+    missedWords: rows => { f.reason = rows[0].reason; return 'missed'; }, memberLabel: ({ name }) => name, markedWords: text => text, withQuote: (_quote, text) => text, useCommandPalette: () => ({ open: false, keys: () => false, dismiss() {} }),
     useComposerHistory: () => ({ keys: () => false, forget() {}, recalled: () => false }), useMentions: () => ({ keys: () => false, trackCaret() {}, focused() {} }),
     useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {}, holdPosition() {} }), useVisibleTail: () => ({ earlier: 0, hasEarlier: false }), pastedPicture: data => data.items[0] };
   const mocks = { ...icons, './i18n': words, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (_box, hints) => hints[0] }, './action-text': { actionText: none },
@@ -38,24 +42,57 @@ function pane(t, terminalId) {
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {}, run: async action => { f.ran = action; } }) },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false },
     ...Object.fromEntries(['native-entries.ts', 'native-notices.ts', 'native-composer.ts', 'native-pictures.ts'].map(name => [`./${name}`, real(`src/features/native-session/${name}`)])),
-    './native-words': real('src/features/native-session/native-words.ts') };
+    './native-words': real('src/features/native-session/native-words.ts'), './native-store.ts': store };
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', mocks);
   t.after(() => { harness.dispose(); for (const [name, was] of saved) if (was) Object.defineProperty(globalThis, name, was); else delete globalThis[name]; });
-  const stream = createEventStream({ agent: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId, runtimeSessionId: 'rs1' }, () => {});
-  stream.publish('session.state', { state: 'idle', reason: null });
-  const entry = { model: model.fromSnapshot(stream.snapshot({})) };
-  const all = () => elements(harness.render('NativeSession', { terminalId, projectId: 'p1', entry, switchState: f.change, onError() {}, onOpenLink() {},
+  const session = (agent, transport, runtimeSessionId) => {
+    const stream = createEventStream({ agent, transport, projectId: 'p1', terminalId, runtimeSessionId }, () => {});
+    stream.publish('session.state', { state: 'idle', reason: null });
+    return stream.snapshot({});
+  };
+  const old = session('claude', 'claude-sdk', 'rs1');
+  let entry = { model: model.fromSnapshot(old) };
+  const entryNow = () => ({ ...entry, leadMove: store.useNativeEntry(terminalId)?.leadMove, leftBehind: store.useNativeEntry(terminalId)?.leftBehind });
+  const all = () => elements(harness.render('NativeSession', { terminalId, projectId: 'p1', entry: entryNow(), switchState: f.change, onError() {}, onOpenLink() {},
     handoff: { locked: f.locked, incoming: null, offer() {}, take: none } }).result);
   const box = () => all().find(node => node.type === 'textarea').props, button = () => all().find(node => /reading-send/.test(node.props.className ?? '')).props;
   const outbox = () => all().filter(node => node.type === 'li').map(row => elements(row).filter(({ type, props }) => type === 'span' || props.className === 'reading-notice-why').map(({ props }) => props.children));
   return Object.assign(f, { box, button, outbox,
     move: (toPermissions, patch) => { f.locked = true; f.change = { changeId: 3, current: 'api', target: 'native', phase: 'switching', background: { known: true, count: 0 }, requestId: null, reason: null,
       fromAgent: 'claude', toAgent: 'codex', toPermissions, ...patch }; all(); },
-    over: outcome => { f.locked = false; f.change = { ...f.change, phase: 'stable', outcome }; all(); },
+    over: (outcome, patch) => { f.locked = false; f.change = { ...f.change, phase: 'stable', outcome, ...patch }; all(); },
+    // Main says with the session's snapshot that its saved conversation is about to move to Codex; words: what the pane's own box sent before.
+    about: async words => {
+      if (words) require('../src/shared/first-message.ts').holdFirstMessage(terminalId, words);
+      f.locked = false; f.told = { ...old, leadMovesTo: 'codex' };
+      await store.refreshNativeSession(terminalId); all();
+    },
+    // The window read the pane before its conversation opened, and hears of that one by its first event.
+    early: async () => {
+      f.locked = false; f.told = null; store.ensureNativeSession(terminalId, null); await settle();
+      f.told = { ...old, leadMovesTo: 'codex' }; heard(old.events[0]); await settle(); all();
+    },
+    // The pane changed in main's workspace: the move has begun, or none will.
+    push: async state => { f.told = { ...old, ...state }; store.ensureNativeSession(terminalId, 'rs1'); await settle(); all(); },
+    // The move is over: the new lead's conversation is the pane's.
+    opens: (agent = 'codex', transport = 'codex-app-server') => { entry = { model: model.fromSnapshot(session(agent, transport, 'rs2')) }; f.over('switched'); all(); },
+    // The silent conversation was given up: the new lead's own is the pane's, with no switch.
+    anew: async () => {
+      const now = session('codex', 'codex-app-server', 'rs2');
+      // Main names its room, another conversation than the one before.
+      require('../src/shared/room-types.ts').anotherConversation(terminalId); await settle();
+      f.told = { ...now, leftBehind: 'claude' }; await store.refreshNativeSession(terminalId);
+      entry = { model: model.fromSnapshot(now) }; all();
+    },
+    // The old program carries a cut-off turn on.
+    works: () => { const stream = createEventStream({ agent: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId, runtimeSessionId: 'rs1' }, () => {});
+      stream.publish('session.state', { state: 'running', reason: null }); stream.publish('turn.started', { origin: 'resume', clientMessageId: null }); entry = { model: model.fromSnapshot(stream.snapshot({})) }; all(); },
+    stopButton: () => all().find(node => node.props['aria-label'] === '中断（Esc）').props, notes: () => all().filter(node => node.props.standing).map(node => node.props),
     line: () => { const { 'aria-describedby': id } = button(); return id && all().find(node => node.props.id === id).props.children; },
     error: () => all().find(node => node.props.className === 'form-error native-error')?.props.children,
     type: value => { box().onChange({ target: { value } }); all(); }, paste: async () => { box().onPaste({ clipboardData: { items: [picture] }, preventDefault() {} }); await settle(); },
     enter: async () => { box().onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} }); await settle(); },
+    press: key => box().onKeyDown({ key, nativeEvent: {}, preventDefault() {} }),
     takeBack: async () => { all().find(node => node.props.children === '取回').props.onClick(); await settle(); } });
 }
 const WAITS = '等切换到 Codex 后自动发送。';
@@ -127,4 +164,77 @@ test('a move that fails leaves the message to main’s answer: the old CLI took 
     f.sends[0].answer(taken ? { status: 'consumed' } : { status: 'rejected', reason: 'interrupted' }); await settle();
     assert.deepEqual([f.outbox().length, f.sends.length], [taken ? 0 : 1, 1]);
   }
+});
+
+test('what is sent before the saved conversation begins its move waits in the window, and goes in order to the new lead alone', async t => {
+  const f = pane(t, 't-about');
+  await f.about('first'); f.type('second'); await f.paste(); await f.enter();
+  const waiting = [['first', WAITS], ['second', '1 张图片', WAITS]];
+  assert.deepEqual([f.sends.length, f.box().value, f.outbox()], [0, '', waiting]);
+  f.move('full'); await f.push({ switchState: f.change }); f.type('third'); await f.enter();
+  assert.deepEqual([f.sends.length, f.outbox()], [0, [...waiting, ['third', WAITS]]], 'one sent during the move stays behind them');
+  f.over('switched'); assert.equal(f.sends.length, 0, 'the old conversation still drawn takes none');
+  f.opens(); await settle();
+  assert.deepEqual(f.sends.map(({ args }) => [args[1], args[3], args.length]), [['rs2', 'first', 5], ['rs2', 'second', 5], ['rs2', 'third', 5]]);
+  f.opens(); assert.deepEqual([f.sends.length, f.outbox()], [3, []]);
+});
+
+test('a conversation that begins to open after the window read its pane is known to move as soon as it is drawn', async t => {
+  const f = pane(t, 't-early');
+  await f.early(); f.type('first'); await f.enter();
+  assert.deepEqual([f.sends.length, f.outbox()], [0, [['first', WAITS]]]);
+});
+
+test('what waits goes to the lead the owner chose last, whether the window hears of it before the move, by the move or during it', async t => {
+  for (const heardBy of ['word', 'move', 'during']) {
+    const f = pane(t, `t-latest-${heardBy}`);
+    await f.about('first'); f.type('second'); await f.enter();
+    if (heardBy === 'word') { await f.push({ leadMovesTo: 'agy' }); assert.ok(f.outbox().every(row => row.includes('等切换到 Antigravity 后自动发送。'))); }
+    if (heardBy === 'during') { f.move('full'); await f.push({ switchState: f.change }); }
+    f.move('full', { toAgent: 'agy', changeId: 4 }); await f.push({ switchState: f.change });
+    assert.deepEqual([f.sends.length, f.outbox().length], [0, 2]);
+    f.opens('agy', 'agy-acp'); await settle(); f.opens('agy', 'agy-acp');
+    assert.deepEqual([f.sends.map(({ args }) => [args[1], args[3]]), f.outbox()], [[['rs2', 'first'], ['rs2', 'second']], []], heardBy);
+  }
+});
+
+test('a move that fails or never begins gives back what waited for it, with the reason, and the old lead gets none of it', async t => {
+  const reason = '运行方式切换失败，已保留原会话。';
+  for (const begun of [true, false]) {
+    const f = pane(t, `t-about-${begun}`);
+    await f.about('first'); f.type('second'); await f.enter();
+    if (begun) { f.move('full'); await f.push({ switchState: f.change }); f.over('failed', { reason }); } else { await f.push({}); f.box(); }
+    await settle();
+    assert.deepEqual([f.sends.length, f.outbox().map(([words]) => words), f.outbox().some(row => row.includes(WAITS))], [0, ['first', 'second'], false]);
+    assert.ok(f.outbox().every(row => row.length === 2), 'each says why');
+    assert.equal(f.reason, begun ? reason : '总指挥没有切换 CLI，这条消息没有发出。请确认后再发一次。', 'no new program is spoken of where none came');
+    f.type('now'); await f.enter();
+    assert.deepEqual(f.sends.map(({ args }) => args[3]), ['now']);
+  }
+});
+
+test('words that wait for a silent conversation go once and in order to the lead that begins without it, and one line that can be closed says so', async t => {
+  const f = pane(t, 't-anew');
+  await f.about('first'); f.type('second'); await f.enter(); await f.anew(); await settle();
+  assert.deepEqual(f.sends.map(({ args }) => [args[1], args[3]]), [['rs2', 'first'], ['rs2', 'second']]);
+  const [note, ...more] = f.notes();
+  assert.deepEqual([note.text, more], ['之前的 Claude Code 对话没能接过来。换回 Claude Code 后，可以在历史记录里打开它。', []]);
+  note.onDismiss(); await f.anew(); assert.deepEqual([f.notes(), f.sends.length], [[], 2]);
+});
+
+test('a cut-off turn that is carried on while words wait for the move can be stopped, by the button and by Esc', async t => {
+  const f = pane(t, 't-about-stop');
+  await f.about('first'); f.works();
+  assert.equal(f.stopButton().disabled, false); f.stopButton().onClick(); await settle(); f.press('Escape'); await settle();
+  assert.deepEqual([f.interrupts.map(([session]) => session), f.sends.length, f.outbox()], [['rs1', 'rs1'], 0, [['first', WAITS]]]);
+});
+
+test('a message that waits for the move can be taken back, and a command is not run on the old lead', async t => {
+  const f = pane(t, 't-about-back');
+  await f.about('first'); f.type('/status'); await f.enter();
+  assert.deepEqual([f.ran, f.error()], [undefined, '正在切换运行方式，稍后继续']);
+  f.type(''); await f.takeBack();
+  assert.deepEqual([f.box().value, f.outbox(), f.sends.length], ['first', [], 0]);
+  f.move('full'); await f.push({ switchState: f.change }); f.opens(); await settle();
+  assert.deepEqual([f.box().value, f.sends.length], ['first', 0]);
 });

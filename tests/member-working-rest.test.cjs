@@ -1,5 +1,5 @@
-// A working member's hammer moves for as long as the member works, so it must cost the page's main thread nothing: Chromium leaves a transform on an HTML
-// element to its compositor (an SVG one never), and draws it only as often as its steps change when every keyframe steps.
+// A working member's hammer moves for as long as the member works, so between its steps it must cost nothing. Left to the browser it woke the page with every
+// refresh of the screen, steps or not: the one timer of all such marks moves it (src/shared/seen.ts, tests/idle-drawing.test.cjs).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
@@ -8,11 +8,10 @@ const { PACED, PACE_MS } = require('../src/shared/seen.ts');
 const css = readCss('src/features/agents/activity-pane.css');
 const strike = css.blocks.filter(({ context }) => context.at(-1) === '@keyframes activity-routing-strike');
 
-test('no timer moves the working hammer: the compositor does, in steps of 40 ms', () => {
-  assert.ok(!PACED.includes('activity-routing-strike'), 'the page’s timer leaves it alone');
+test('the working hammer moves with the other paced marks, a whole step of 40 ms at a time', () => {
+  assert.ok(PACED.includes('activity-routing-strike'), 'between two steps nothing runs for it');
   const [name, duration, timing, count] = css.rule('.activity-routing-hammer').animation.split(' ');
   assert.deepEqual([name, timing, count], ['activity-routing-strike', 'step-end', 'infinite']);
-  assert.ok(parseFloat(duration) >= 6000, 'React listens for animationiteration, so the page wakes at the end of every cycle: a long one, not one a strike');
   for (const { selector, properties } of strike) {
     assert.deepEqual(Object.keys(properties), ['transform'], `${selector} moves by its transform alone and keeps the steps`);
     for (const at of selector.split(', ')) {

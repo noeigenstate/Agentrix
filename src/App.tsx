@@ -1,4 +1,4 @@
-import { Activity, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
+import { Activity, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, OwnerQuestion, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, Workspace } from './shared/types';
@@ -59,9 +59,11 @@ const NO_QUESTIONS: readonly OwnerQuestion[] = [];
 // Where the right column folds, to open over the conversation (workspace.css).
 const NARROW = '(width < 1200px)';
 const followWidth = (listener: () => void) => { window.addEventListener('resize', listener); return () => window.removeEventListener('resize', listener); };
-// The questions at the top of the left column: behind the first tab none of them opens by itself.
-function QuestionsInColumn(props: Omit<ComponentProps<typeof ColumnQuestions>, 'folded'>) {
-  return <ColumnQuestions {...props} folded={useContext(TabBehind)} />;
+// Whether a sidebar stands hidden behind the one on screen.
+const SidebarAway = createContext(false);
+// The questions at the top of the left column: behind the first tab none of them opens by itself, and only the column on screen draws them.
+function QuestionsInColumn(props: Omit<ComponentProps<typeof ColumnQuestions>, 'folded' | 'away'>) {
+  return <ColumnQuestions {...props} folded={useContext(TabBehind)} away={useContext(SidebarAway)} />;
 }
 
 // The button of the right column that sets the team: at every width, with a dot while a change waits unseen in the folded column.
@@ -390,7 +392,12 @@ export function App() {
   const toggleColumn = useCallback(() => {
     if (folded) setColumnOver(over ? null : focusedId); else setPreference({ activityPane: !activityPane });
   }, [folded, over, activityPane, focusedId, setPreference]);
-  const closeColumn = useCallback(() => { setColumnOver(null); document.querySelector<HTMLElement>('.titlebar .activity-toggle')?.focus(); }, []);
+  // Its button gets the focus that was inside it or nowhere; anywhere else the focus stays.
+  const closeColumn = useCallback(() => {
+    const active = document.activeElement;
+    setColumnOver(null);
+    if (!active || active === document.body || active.closest('.activity-pane')) document.querySelector<HTMLElement>('.titlebar .activity-toggle')?.focus();
+  }, []);
   useLayoutEffect(() => { placeColumn(hasColumn && focusedId ? { projectId: focusedId, over, close: closeColumn, onError: reportError } : null); },
     [hasColumn, focusedId, over, closeColumn, reportError]);
   useEffect(() => guardDrafts(), []);
@@ -439,7 +446,8 @@ export function App() {
   // The sidebars shown before stay behind this one: hidden, each keeps its state, runs nothing and is not drawn again.
   const sidebars = useMemo(() => {
     places.current = keepSidebars(places.current, focus && sidebar ? { id: focus.id, view: sidebar } : null, new Set(projectIds?.split('\n')));
-    return places.current.map(({ id, view }) => <Activity key={id} mode={id === focus?.id ? 'visible' : 'hidden'}>{view}</Activity>);
+    return places.current.map(({ id, view }) => <SidebarAway.Provider key={id} value={id !== focus?.id}>
+      <Activity key={id} mode={id === focus?.id ? 'visible' : 'hidden'}>{view}</Activity></SidebarAway.Provider>);
   }, [focus?.id, sidebar, projectIds]);
   const openFile = useMemo(() => !focusedId || previewFile?.projectId !== focusedId ? null : previewFile.diff
     ? <GitDiffView key={`${focusedId}:${previewFile.path}:${previewFile.diff}`}

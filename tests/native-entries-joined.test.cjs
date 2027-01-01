@@ -35,7 +35,8 @@ async function shown(t, list, { reopened = false, page = null } = {}) {
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: { nativeSession } } });
   t.after(() => { store.disposeNativeStore(); if (saved) Object.defineProperty(globalThis, 'window', saved); else delete globalThis.window; });
   store.disposeNativeStore(); store.ensureNativeSession('t1'); await settle();
-  if (!reopened) for (const event of list) emit(event);
+  // A session's first event is drawn once main has said, with the snapshot, whether another lead takes it over.
+  if (!reopened) { for (const event of list) emit(event); await settle(); }
   if (page) await store.loadEarlierNativeHistory('t1');
   return nativeEntries(store.useNativeEntries().get('t1').model);
 }

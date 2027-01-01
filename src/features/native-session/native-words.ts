@@ -220,6 +220,8 @@ export const routeWord = (route: string | null | undefined) => (route === 'api' 
 export const isCrossCliSwitch = (state: SwitchState | null | undefined): state is SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent } =>
   !!state?.fromAgent && !!state.toAgent && state.fromAgent !== state.toAgent;
 const agentWord = (agent: NativeAgent) => adapterOf(agent)?.manifest.label ?? agent;
+// The pane's saved conversation did not open in time for its move to the lead that runs now, which began without it.
+export const leftBehindWords = (from: NativeAgent) => t('之前的 {agent} 对话没能接过来。换回 {agent} 后，可以在历史记录里打开它。', { agent: agentWord(from) });
 // Where a change goes: the CLI it moves to, else the run path when that changes, then the model, thinking level and fast tier main names for it;
 // a change that names none of them goes to its run path.
 export function switchTargetWord(state: SwitchState) {

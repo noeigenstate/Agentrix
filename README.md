@@ -37,7 +37,7 @@ On work that splits into parallel modules, a team on the **same model** finished
 
 <table>
   <tr>
-    <td width="33%" valign="top"><h3>🧩 Every project on one grid</h3><b>Overview · Workbench</b> in the title bar. A Working label shows activity; a breathing glow marks a round waiting for you. Local and SSH projects side by side.</td>
+    <td width="33%" valign="top"><h3>🧩 Every project on one grid</h3><b>All projects</b> in the title bar shows them together; questions from any of them are answered in the left column. A Working label shows activity; a breathing glow marks a round waiting for you. Local and SSH projects side by side.</td>
     <td width="33%" valign="top"><h3>💬 Your AI team in one chat</h3>The orchestrator and every role talk in one group chat. Type <code>@</code> anywhere in a message to reach any number of roles, screenshots included.</td>
     <td width="33%" valign="top"><h3>🌳 You pick the team and models</h3>Add roles from the role library, write your own or ask for them in the chat, and give each one a Claude Code, Codex or Antigravity model.</td>
   </tr>
@@ -104,26 +104,33 @@ Each cell is time · output tokens; every run passed all hidden tests.
 
 <img src="docs/images/overview.jpg" alt="Overview grid with several projects side by side, each card showing its live conversation and state" width="100%" />
 
-Switch between **Overview** (every project as a card) and **Workbench** (one project opened up) in the title bar. Each card shows one project's live conversation and its state:
+**All projects** in the title bar shows every project as a card, with its live conversation and its state:
 
 - ● **Working** label and dot: the agent or the team is still at it
 - ⚪ **Inward breathing glow**: the round is done and waits for you
 - ✓ **No glow**: seen and ready for the next instruction
 - 🔴 **Red edge**: something went wrong
 
-The card waits for the whole team, including background roles and queued messages, before it alerts, and each instruction alerts once. **Questions** in the title bar lists what waits for you in all projects, one card per question or approval, and you answer there. Typing, selecting and copying inside a small card never opens it.
+The card waits for the whole team, including background roles and queued messages, before it alerts, and each instruction alerts once. Typing, selecting and copying inside a small card never opens it.
+
+With a project open, the title bar reads **All projects › project name**, on Windows, macOS and Linux alike. Click the name for a list of all projects and their states, and pick one to switch.
+
+<img src="docs/images/questions.jpg" alt="A question from another project being answered at the top of the left column while the storefront project stays open" width="100%" />
+
+**Questions and approvals** of every project are at the top of the left column, one card each, the open project's first. Open a card and answer it there, without leaving the project you are in. A button that has just appeared or moved ignores clicks for 0.7 seconds, so a double click never approves a command you have not read.
 
 **SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews run over SSH, all three CLIs and conductor mode work there, and a dropped connection reconnects on its own.
 
 ### 💬 Your AI team in one group chat
 
-<img src="docs/images/reading-view.jpg" alt="Workbench group chat with the orchestrator and roles, and a role's hand-back card showing its key conclusions" width="100%" />
+<img src="docs/images/reading-view.jpg" alt="Group chat with the orchestrator and roles, and a role's hand-back card showing its key conclusions" width="100%" />
 
 Open a project and you are talking to the **orchestrator**, the model that leads the project. By default it does the work itself. The first role you add switches on **Conductor mode**: it splits your goal into tasks for the roles, each limited to the files its task allows.
 
 - **One group chat.** You, the orchestrator and every role talk in the same feed, each with name and model. Roles do not confer: each hands back a card with its conclusions to the orchestrator, which decides what happens next.
 - **`@` anyone, any number.** With a single orchestrator, type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work. Pasted screenshots go along, and for a simple request the role answers you directly.
 - **No idle waiting.** The orchestrator sends out several roles at once and does small tasks itself. Kapelo wakes it when a role finishes or gets stuck, or a GitHub CI run ends; in local projects the project tests run once after the last hand-back.
+- **Who works on what.** The right column shows who is working, on what and for how long, then who waits for you or is stuck, and who is standing by. Your usage is always at its foot.
 - **Two positions** (local projects). A switch in **Team & models** splits the orchestrator: you talk with the **Researcher**, who answers and looks things up, while the **Engineering Manager** runs the team in its own conversation. Talking never interrupts the work; the manager's Stop button ends it.
 - **A work list on the left.** With two positions, the left column sorts the tasks: what needs you, under way, next, new results, earlier. Click a finished task for its report and changed files.
 - **Discussions** (local projects). Ask for several researchers, and 2 to 12 read-only roles answer the same question, each on its own; you get one summary of where they agree and differ.
@@ -134,7 +141,7 @@ Open a project and you are talking to the **orchestrator**, the model that leads
 
 <img src="docs/images/team-models.jpg" alt="Team and models with conductor mode on: the orchestrator above a table of its roles, each with its model and duty" width="100%" />
 
-**Team & models** (in the Agent tab, or the right column with two positions) lists the orchestrator and its roles, each with its duty and model. For every role you choose the model, its thinking effort and fast mode.
+**Team & models** lists the orchestrator and its roles, each with its duty and model. For every role you choose the model, its thinking effort and fast mode. Open it from the Agent tab, or press **Settings** in the right column to change models and members beside the conversation; **All settings** there opens the full window.
 
 - **Role library.** New setups start with only the orchestrator; add ready-made roles such as architect, designer, frontend, backend, reviewer, QA, security, a game-development team or a concept artist that draws in the chat.
 - **Your own roles.** Say in your own words what the role does, then set what it may change and its model.
@@ -150,7 +157,7 @@ Every project opens straight into its conversation. Replies are laid out as Mark
 - **Fast history.** Long conversations open on their last two screens, an unread long answer at its first line, and older messages load as you scroll up. A project picks up its folder's latest conversation; the card's menu lists earlier ones.
 - **Pictures, files and video.** Paste, drop or pick them. The agent gets a video as timed frames plus its transcribed speech (with a speech model installed), and any other file by its path.
 - **Cards instead of typing.** Permission prompts and the agent's questions become cards you click. Commands after `!` run from the message box.
-- **Activity at a glance.** The Agent tab shows the model at work and the roles and sub-agents it called; the right column shows your usage limits.
+- **Activity at a glance.** The Agent tab shows the model at work and the roles and sub-agents it called.
 
 ### ✅ Keep it hunk by hunk
 
@@ -188,7 +195,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 1. **Install** the build for your system from [Releases](https://github.com/noeigenstate/Agentrix/releases/latest).
 2. **Add projects** with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>: one or more folders, or an SSH project.
 3. **Open a project and say what you want.** The orchestrator gets to work; come back when the card glows.
-4. **Want a team?** Open **Team & models** in the Agent tab and add roles with their models; to talk with a Researcher instead, switch on **Two positions** there.
+4. **Want a team?** Open **Team & models** in the Agent tab and add roles with their models; to talk with a Researcher instead (local projects), switch on **Two positions** there.
 
 New installs start in English; switch to 中文 under **Settings → Appearance → Language**.
 
@@ -214,7 +221,7 @@ The macOS command installs the latest release after checking its SHA-256 checksu
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> | Add projects |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> | Search projects |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | Back to the overview |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd> | Back to all projects |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Expand or restore the current project |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move to the neighbouring project in the grid |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> | New terminal split in the current project |

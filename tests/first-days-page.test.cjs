@@ -55,6 +55,15 @@ for (const [how, seen] of [['whose session the window read', true], ['whose sess
   });
 }
 
+test('a refresh asked while an older read is on its way is answered by its own read, also where a conversation that broke off shows', async t => {
+  const { store, session, snapshot, entry } = storeOn(t), first = (store.ensureNativeSession('t', 'rs1'), session('rs1'));
+  first.state('idle'); say(first, 'u1'); first.state('disconnected', 'process_exit');
+  snapshot.value = first.value(); await store.refreshNativeSession('t'); await settle();
+  const older = store.refreshNativeSession('t'), back = session('rs2');
+  back.state('idle'); snapshot.value = back.value();
+  assert.deepEqual([await store.refreshNativeSession('t'), entry().model.identity.runtimeSessionId, await older], [true, 'rs2', true]);
+});
+
 test('a session the owner stopped, and one that broke off with nothing said, still make way for the start screen', async t => {
   for (const [state, words] of [['stopped', true], ['disconnected', false]]) {
     const { store, session, snapshot, shown } = storeOn(t), main = (store.ensureNativeSession('t', 'rs1'), session('rs1'));

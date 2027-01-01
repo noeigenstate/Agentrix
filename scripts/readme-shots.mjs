@@ -56,6 +56,10 @@ const TURNS = [
 ];
 // The video's turn on the dashboard: it works until the recording writes agentrix-release.
 const VIDEO_TURN = { say: '悬停提示里加上环比变化', steps: ['我改一下悬停提示的数据来源。'], release: true, answer: '已完成：悬停提示显示本周与上周的环比变化。' };
+// The mobile app's turn once the overview is taken: it asks the owner, who answers it from the storefront's left column.
+const QUESTION_TURN = { say: '登录页加上指纹登录', steps: ['开始之前有一件事要你定。'], answer: '已完成：可以用指纹登录，连续失败 3 次后改用密码。',
+  question: { question: '指纹识别连续失败几次后改用密码？', header: '指纹登录', multiSelect: false,
+    options: [{ label: '3 次', description: '更安全，和系统锁屏一致' }, { label: '5 次', description: '手指潮湿时更宽松' }] } };
 const settles = turn => turn.answer && !turn.ask && !turn.release;
 const demoRoot = 'C:\\AgentrixDemo';
 const video = process.argv.includes('--video');
@@ -123,7 +127,7 @@ function listModels(models) {
 // The demo Claude in place of the fixture's: AGENTRIX_FAKE_CLI names it.
 async function demoClaudeEnvironment(work, env) {
   const cli = path.join(work, 'demo-claude.cjs');
-  const turns = Object.fromEntries([...TURNS.flat(), VIDEO_TURN, RESEARCH_TURN].map(turn => [turn.say, turn]));
+  const turns = Object.fromEntries([...TURNS.flat(), VIDEO_TURN, QUESTION_TURN, RESEARCH_TURN].map(turn => [turn.say, turn]));
   const demo = JSON.stringify(path.join(root, 'tests', 'fixtures', 'readme-demo-claude.cjs'));
   // Antigravity is the lead-switch smoke's offline agy (a version and an ACP model list), so the team shows all three CLIs.
   const agy = JSON.stringify(pathToFileURL(path.join(root, 'tests', 'fixtures', 'lead-switch-cli.mjs')).href);
@@ -378,8 +382,25 @@ async function teamShot(application, page, shot) {
   await resize(application, page, 900);
 }
 
-// The storefront expanded, its Git change, its team, then dictation over the payments card.
-async function detailShots(application, page, { panel }, shot) {
+// The storefront stays open while the mobile app's question is answered in its left column: one card for each project that waits, the question's opened and an
+// answer picked. Sent, the card goes and the mobile app carries on.
+async function questionShot(page, { panel, say }, shot) {
+  await say(4, QUESTION_TURN.say);
+  const cards = page.locator('.focus-sidebar:visible .column-questions .owner-question'), card = cards.filter({ hasText: names[4] });
+  await card.locator('.owner-question-line').filter({ hasText: '待回答' }).click();
+  await card.getByRole('radio').filter({ hasText: QUESTION_TURN.question.options[0].label }).click();
+  await cards.filter({ hasText: names[5] }).filter({ hasText: '待批准' }).waitFor();
+  // The send button takes a press only once it has stood still for 0.7 s.
+  await page.waitForTimeout(1000);
+  await shot('questions.jpg');
+  await card.getByRole('button', { name: '提交回答', exact: true }).click();
+  await card.waitFor({ state: 'detached' });
+  await panel(0).locator('.reading-view').waitFor();
+}
+
+// The storefront expanded, a question of another project, its Git change, its team, then dictation over the payments card.
+async function detailShots(application, page, cards, shot) {
+  const { panel } = cards;
   // The storefront, expanded: its members' hand-back cards and the picture one of them names, while the lead runs the tests.
   await resize(application, page, 1040);
   await openStorefront(page, panel);
@@ -389,7 +410,9 @@ async function detailShots(application, page, { panel }, shot) {
   assert.equal(await page.locator('.titlebar-tools').getByRole('group', { name: '显示方式', exact: true }).count(), 0, 'there is no reading / terminal switch');
   await page.locator('.team-settings-button:visible').waitFor();
   await page.locator('[data-routing-target]').waitFor({ state: 'detached' });
+  await page.locator('.team-foot').filter({ hasText: 'Claude' }).waitFor();
   await shot('reading-view.jpg');
+  await questionShot(page, cards, shot);
 
   // Git: the change, hunk by hunk.
   await resize(application, page, 900);
@@ -460,6 +483,13 @@ await withGuiLock('readme-shots', async () => {
       for (const channel of ['voice:state', 'voice:prepare', 'voice:warm']) {
         ipcMain.removeHandler(channel); ipcMain.handle(channel, () => ({ ok: true, value: ready }));
       }
+      // The usage of two accounts on a plan, which the offline CLIs cannot tell.
+      const until = hours => Date.now() + hours * 3_600_000, used = (usedPercent, windowDurationMins, hours) => ({ usedPercent, windowDurationMins, resetsAtMs: until(hours) });
+      const plan = limitsById => ({ connection: { kind: 'subscription', active: true }, limits: { state: 'ok', observedAtMs: Date.now(), limitsById } });
+      ipcMain.removeHandler('native:usage');
+      ipcMain.handle('native:usage', () => ({ ok: true, value: { apiRecords: false, todayUsdMicros: 0, monthUsdMicros: 0, agents: {
+        claude: plan({ five_hour: { primary: used(38, 300, 2) }, seven_day: { primary: used(24, 10080, 90) } }),
+        codex: plan({ codex: { primary: used(52, 300, 3), secondary: used(17, 10080, 110) } }) } } }));
       ipcMain.removeHandler('voice:transcribe'); ipcMain.handle('voice:transcribe', () => { throw new Error('The README demo must not transcribe audio.'); });
       window.webContents.send('voice:state', ready);
     });

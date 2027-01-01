@@ -9,14 +9,16 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const CARD = 'src/features/native-session/NativeRequestCard.tsx', icons = new Proxy({}, { get: () => () => null }), words = { t: text => text };
 
-// A scroll box whose buttons stand where the test puts them, on a clock of its own. reads: how often a place was read.
+// A scroll box whose buttons stand where the test puts them, on a clock of its own. reads: how often a place was read; asked: how often the whole box was searched.
 function place(t) {
-  const at = { now: 10_000, reads: 0 }, told = { size: new Set(), parts: new Set() }, on = {}, page = {}, sent = [];
+  const at = { now: 10_000, reads: 0, asked: 0 }, told = { size: new Set(), parts: new Set() }, on = {}, page = {}, sent = [];
   let seen = true;
   const stand = (kind, tells) => class { constructor(tell) { this.tell = () => tell(tells); } observe() { told[kind].add(this.tell); } disconnect() { told[kind].delete(this.tell); } };
   const button = (name, top) => ({ name, top, offsetLeft: 0, offsetParent: null, get offsetTop() { at.reads++; return this.top; }, closest() { return this; } });
   const listens = to => ({ addEventListener: (name, run) => { to[name] = run; }, removeEventListener: name => { delete to[name]; } });
-  const box = { scrollTop: 0, children: [], contains: node => node !== page, buttons: [], querySelectorAll() { return this.buttons; }, ...listens(on) };
+  const box = { scrollTop: 0, children: [], contains: node => node !== page, buttons: [], querySelectorAll() { at.asked++; return this.buttons; }, ...listens(on),
+    // The list the browser keeps up by itself.
+    getElementsByClassName: () => ({ get length() { return box.buttons.length; }, [Symbol.iterator]: () => box.buttons[Symbol.iterator]() }) };
   const document = { visibilityState: 'visible', documentElement: { hasAttribute: () => !seen }, ...listens(page) };
   stubGlobals(t, { document, performance: { now: () => at.now }, ResizeObserver: stand('size', []), MutationObserver: stand('parts', [{ target: box }]) });
   const stop = rendererLoader({ '@phosphor-icons/react': icons, './i18n': words })(CARD).settleClicks(box);
@@ -115,6 +117,18 @@ test('the owner’s own scrolling is no move, nor is a reply that grows above wi
   const { reads } = page.at;
   for (let press = 0; press < 5; press++) { page.scrolled(); page.click(a); }
   assert.equal(page.at.reads, reads);
+});
+
+test('while an answer grows and no button stands the box is not searched; one that comes then is new, also in the place of one that went', t => {
+  const page = place(t), a = page.button('a', 100), { asked } = page.at;
+  for (let size = 0; size < 50; size++) { page.box.scrollTop += 20; page.resized(); page.scrolled(); }
+  assert.equal(page.at.asked, asked);
+  page.draw(a); page.wait(650); page.click(a);
+  assert.deepEqual(page.sent, []);
+  page.wait(50); page.click(a);
+  assert.deepEqual(page.sent, ['a']);
+  page.draw(); page.wait(5000); page.resized(); page.draw(a); page.wait(650); page.click(a);
+  assert.deepEqual(page.sent, ['a'], 'gone for a while, it counts from when it came back');
 });
 
 test('every button that sends is under the rule in both places; the card’s line and the way to the conversation are not', t => {

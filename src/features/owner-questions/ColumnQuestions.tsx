@@ -18,15 +18,16 @@ import './owner-questions.css';
 // The fade of a card that leaves (owner-questions.css).
 const LEAVE_MS = 160;
 
-// The cards and which one is open, brought up to date in the render that has the news.
-function useCards(items: readonly QuestionItem[], projectId: string) {
-  const begin = () => { const rows = nextRows([], items, projectId); return { projectId, items, rows, opened: nextOpened(NONE_OPENED, rows, projectId) }; };
+// The cards and which one is open, brought up to date in the render that has the news. What has left while the column was away is not there as it comes back: a
+// card that only fades then would flash.
+function useCards(items: readonly QuestionItem[], projectId: string, away: boolean) {
+  const begin = () => { const rows = nextRows([], items, projectId); return { projectId, items, away, rows, opened: nextOpened(NONE_OPENED, rows, projectId) }; };
   const [state, setState] = useState(begin);
   let now = state;
   if (state.projectId !== projectId) now = begin();
-  else if (state.items !== items) {
-    const rows = nextRows(state.rows, items, projectId);
-    now = { projectId, items, rows, opened: nextOpened(state.opened, rows, projectId) };
+  else if (state.items !== items || state.away !== away) {
+    const rows = nextRows(state.away ? [] : state.rows, items, projectId);
+    now = { projectId, items, away, rows, opened: nextOpened(state.opened, rows, projectId) };
   }
   if (now !== state) setState(now);
   useEffect(() => {
@@ -88,11 +89,13 @@ function useForget(questions: readonly OwnerQuestion[], requests: readonly OpenR
 
 type ColumnProps = { projectId: string; questions: readonly OwnerQuestion[]; projects: readonly Project[]; language: string;
   // No card opens by itself: the column shows the files or Git.
-  folded: boolean; onOpenProject(id: string): Promise<boolean> };
-export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questions, projects, language, folded, onOpenProject }: ColumnProps) {
+  folded: boolean;
+  // Another project's column is on screen, or none: this one keeps which card is open and its place in the list, and draws no card.
+  away: boolean; onOpenProject(id: string): Promise<boolean> };
+export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questions, projects, language, folded, away, onOpenProject }: ColumnProps) {
   const requests = useNativeValue(openRequests), homes = useHomes(projects), box = useRef<HTMLElement>(null);
   const items = useMemo(() => questionItems(questions, requests, homes, projectId), [questions, requests, homes, projectId]);
-  const { rows, opened, toggle } = useCards(items, projectId), open = openKey(opened, folded), hold = useFocus(box, rows, open), brought = useRef<string | null>(null);
+  const { rows, opened, toggle } = useCards(items, projectId, away), open = openKey(opened, folded), hold = useFocus(box, rows, open), brought = useRef<string | null>(null);
   useForget(questions, requests);
   const click = useCallback((key: string) => { brought.current = key; toggle(key, folded); }, [toggle, folded]);
   const wanted = useSyncExternalStore(followAsked, askedProject, askedProject) === projectId;
@@ -118,7 +121,7 @@ export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questi
   useLayoutEffect(() => any ? settleClicks(box.current!) : undefined, [any]);
   if (!any) return null;
   return <section ref={box} className="column-questions" aria-label={t('等你回答的问题')} onFocus={event => hold(event.target)} onBlur={event => hold(event.relatedTarget)}>
-    {rows.map(({ item, leaving }) => <QuestionCard key={item.key} item={item} project={projects.find(({ id }) => id === item.projectId)?.name ?? ''} open={item.key === open}
+    {!away && rows.map(({ item, leaving }) => <QuestionCard key={item.key} item={item} project={projects.find(({ id }) => id === item.projectId)?.name ?? ''} open={item.key === open}
       leaving={leaving} language={language} onToggle={click} onShow={show} />)}
   </section>;
 });

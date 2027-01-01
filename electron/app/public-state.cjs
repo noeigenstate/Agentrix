@@ -335,7 +335,7 @@ function createPublicState(host) {
         const terminals = shownTerminalIds(p).map(id => {
           const s = sessions.get(id);
           const extra = id === p.id ? null : extras?.get(id);
-          const record = id === p.id ? p : extra;
+          const record = id === p.id ? p : extra, leadMovesTo = host.nativeSessions?.leadMovesTo?.(id);
           // A local split that is no longer the owner's own (its project's last pane) is the conversation once its shell has ended.
           const ended = s?.status === 'exited' && extra && !extra.ownerShell && p.kind !== 'ssh';
           return { id, title: t('终端 {n}', { n: openedIndex ? openedIndex.get(id) ?? 0 : (opened[0] === id ? 1 : 0) }),
@@ -347,6 +347,8 @@ function createPublicState(host) {
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
             nativeMode: s?.nativeMode || null, nativeRuntimeSessionId: s?.nativeRuntimeSessionId || null, nativePathReason: s?.nativePathReason || null, switchState: s?.switchState || null,
             waitingFor: host.nativeSessions?.waitingFor?.(id) ?? null,
+            // The lead its opening conversation is about to move to, until that move has begun (switchState) or none will.
+            ...(leadMovesTo && { leadMovesTo }),
             // The model, effort and fast mode its records show, above the reading view's message box.
             agentSettings: s?.cliActive ? s.agentSettings || null : null,
             // The service its model is reached through, the context it fills and the tokens it took, for the activity pane.

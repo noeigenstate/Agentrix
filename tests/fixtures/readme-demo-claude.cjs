@@ -40,10 +40,13 @@ function demoClaude(fixture, turns) {
       if (step.result === undefined) return;
       send({ ...base(turn), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: step.result, is_error: false }] } });
     }
-    if (script.ask) {
+    // ask: a command to allow; question: one to answer, in the words of Claude Code's own question tool.
+    const wanted = script.ask ? { tool_name: 'Bash', input: script.ask }
+      : script.question && { tool_name: 'AskUserQuestion', input: { questions: [script.question] }, requires_user_interaction: true };
+    if (wanted) {
       const request_id = randomUUID();
       asked.set(request_id, turn);
-      return send({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: script.ask, tool_use_id: `toolu_demo_${randomUUID()}` } });
+      return send({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', ...wanted, tool_use_id: `toolu_demo_${randomUUID()}` } });
     }
     const release = path.join(process.cwd(), 'agentrix-release');
     while (script.release && !fs.existsSync(release)) await pause(100);

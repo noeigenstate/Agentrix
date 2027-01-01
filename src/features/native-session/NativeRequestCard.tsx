@@ -219,7 +219,7 @@ const refused = (failure: unknown) => ({ ok: false as const, error: failure inst
 
 // A press on a button that answers, allows, denies or dismisses (.press-settled) counts only where that button has stood still for this long, from before the
 // press began: the second click of a double click, or one aimed just before the cards moved, would answer what the owner has not read yet.
-const SETTLED_MS = 700, SETTLED = '.press-settled';
+const SETTLED_MS = 700, SETTLED_CLASS = 'press-settled', SETTLED = `.${SETTLED_CLASS}`;
 type Stand = { top: number; left: number; since: number };
 // Where the button is laid out on the page, whatever motion it is drawn with.
 function standOf(button: HTMLElement) {
@@ -233,11 +233,15 @@ const holds = (node: Node) => node instanceof Element && (node.matches(SETTLED) 
  * seen. A refused press changes nothing on screen; a key (a click without a count) is not held back. */
 export function settleClicks(box: HTMLElement) {
   // own: how far the box was scrolled by anything but the owner, whose scrolling is told by its event alone and moves no button under this rule.
+  // buttons: the browser keeps this list up by itself.
+  const buttons = box.getElementsByClassName(SETTLED_CLASS) as HTMLCollectionOf<HTMLElement>;
   let stands = new Map<Element, Stand>(), scrolled = box.scrollTop, own = 0, pressedAt: number | null = null, seen = isSeen(), seenAt = -Infinity;
   const look = (typed = false) => {
+    // An answer that grows in a conversation where nothing is asked measures nothing.
+    if (!buttons.length) { stands.clear(); return; }
     const now = performance.now(), before = stands;
     own += box.scrollTop - scrolled; scrolled = box.scrollTop;
-    stands = new Map([...box.querySelectorAll<HTMLElement>(SETTLED)].map(button => {
+    stands = new Map(Array.from(buttons, (button): [Element, Stand] => {
       const at = standOf(button), top = at.top - own, last = before.get(button);
       if (last && Math.abs(last.top - top) <= 1 && Math.abs(last.left - at.left) <= 1) return [button, last];
       return [button, { top, left: at.left, since: typed && last ? last.since : now }];

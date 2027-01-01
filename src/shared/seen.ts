@@ -34,8 +34,9 @@ export function markSeen(seen: boolean) { shown = seen; tell(); }
 
 // The marks that move as long as an agent works, by their keyframes. Left to run, every refresh of the screen drew the page again, 240 times a second at
 // 240 Hz, for hours. The spinner is an icon, which Chromium moves on the page's main thread, so it was styled anew as well and steps in its timing change
-// nothing in that; Codex's working dot (reading.css) was only drawn. The hammer is not one of them: the compositor steps it (activity-pane.css).
-export const PACED: readonly string[] = ['spinner-turn', 'reading-mark-pulse'];
+// nothing in that; Codex's working dot (reading.css) was only drawn. The hammer (activity-pane.css) the compositor could step by itself, but it too wakes with
+// every refresh for that, and draws frames of its own beside the spinner's.
+export const PACED: readonly string[] = ['spinner-turn', 'reading-mark-pulse', 'activity-routing-strike'];
 /** How often the marks move (ms): 25 times a second. */
 export const PACE_MS = 40;
 
@@ -49,8 +50,9 @@ export function paceMarks() {
     const now = performance.now(), passed = now - last;
     last = now;
     for (const mark of held) {
-      // Taken off the page, or stopped by the motion setting: a new one starts when it comes back.
-      if (mark.playState === 'paused') mark.currentTime = Number(mark.currentTime) + passed; else held.delete(mark);
+      // Taken off the page, or stopped by the motion setting, it has no time any more: a new one starts when it comes back. Its playState would tell that too,
+      // but the browser styles the page anew to answer it, once more for every mark that has moved.
+      if (mark.currentTime === null) held.delete(mark); else mark.currentTime = Number(mark.currentTime) + passed;
     }
     if (!held.size) rest();
   };

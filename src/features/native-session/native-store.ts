@@ -10,7 +10,8 @@
 // Where nobody sees a session (a window hidden or minimized, a card another project covers or a search hides) more words are folded but told to no view until
 // it is seen again, then all at once (held, tellSeen); all else is told there as anywhere.
 import { useSyncExternalStore } from 'react';
-import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
+import type { AgentEvent, AgentProvider, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
+import type { ProjectTerminal } from '../../shared/types';
 import { isSeen } from '../../shared/seen.ts';
 import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { nativeBridge } from './native-bridge.ts';
@@ -30,6 +31,10 @@ export type NativeEntry = {
   handoff: NativeHandoff | null;
   // The conversation that broke off where this session starts, until it has opened: one that does not gives it back (followMain).
   before?: TakenModel;
+  // The lead the owner chose since, where the session opens only to move to it (LeadMove, below).
+  leadMove?: LeadMove;
+  // The CLI whose saved conversation this session was to go on from, where that one never opened and was given up.
+  leftBehind?: AgentProvider;
 };
 
 // A snapshot that fails is asked for again this many times, each after a pause twice as long; a refresh asked for begins anew.
@@ -144,7 +149,8 @@ function announce(terminalIds: readonly string[], grown: ReadonlySet<string> = n
   for (const id of terminalIds) { tell(terminalReaders.get(id)); tell(terminalReaders.get(listKey(id))); if (!grown.has(id)) tellView(id); }
   tell(readers);
   for (const id of grown) tellGrown(id);
-  for (const id of terminalIds) if (nativeShown(entries.get(id))) answerWaits(id, true);
+  // What shows while the read asked for is still to come is from before the ask: a conversation that broke off here shows all along.
+  for (const id of terminalIds) if (nativeShown(entries.get(id)) && !loading.has(id) && !pendingRefresh.has(id)) answerWaits(id, true);
 }
 function publish(terminalId: string, entry: NativeEntry) { put(terminalId, entry); announce([terminalId]); }
 
@@ -230,9 +236,11 @@ async function load(terminalId: string) {
   const snapshot = result?.ok && result.value ? withHeard(fromSnapshot(result.value), result.value.events) : null;
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model: read, resync: again } = applyEvents(base, asked), same = known?.model.identity?.runtimeSessionId === read.identity?.runtimeSessionId;
+  const word: MoveWord | null | undefined = result?.ok ? result.value : null, leadMove = word ? moveAfter(known?.leadMove, word) : known?.leadMove;
+  const leftBehind = word ? word.leftBehind : known?.leftBehind;
   const model = withHeard(same ? withFailures({ ...read, failures: known?.model.failures }, (base as TakenModel).failures) : read, asked);
   publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null,
-    before: beforeOf(known, model) });
+    before: beforeOf(known, model), ...(leadMove && { leadMove }), ...(leftBehind && { leftBehind }) });
   if (pendingRefresh.delete(terminalId)) { stopResync(terminalId); void load(terminalId); return; }
   const failures = result?.ok ? 0 : (snapshotFailures.get(terminalId) ?? 0) + 1;
   snapshotFailures.set(terminalId, failures);
@@ -249,7 +257,8 @@ function onEvent(event: AgentEvent) {
   // A terminal closed or removed keeps no entry: its late events are dropped until the workspace shows it again.
   if (terminalGone(terminalId)) return;
   const rebound = leadBindingChanged(event);
-  if (!known || loading.has(terminalId) || rebound) {
+  // The first word of a session in a pane read before it had one: main says with the snapshot what the events do not (leadMove), before it is drawn.
+  if (!known?.model.identity || loading.has(terminalId) || rebound) {
     // A committed lead already has a complete new binding in its snapshot.
     if (rebound) stopResync(terminalId);
     waiting.set(terminalId, [...waiting.get(terminalId) ?? [], event]);
@@ -444,6 +453,8 @@ export function ensureNativeSession(terminalId: string, held?: string | null) {
     mainSessions.set(terminalId, held);
     mainAfterFailure.set(terminalId, known && failedStart(known.model) ? known.model.identity?.runtimeSessionId ?? null : null);
   }
+  // The pane changed while its conversation is about to move to another lead: main says whether the move has begun, or none will.
+  if (known?.leadMove?.about) { if (loading.has(terminalId)) pendingRefresh.add(terminalId); else void load(terminalId); }
   if (!known) void load(terminalId);
   else if (followMain(terminalId, known) !== known) publish(terminalId, known);
 }
@@ -516,12 +527,30 @@ const PHASES: SwitchState['phase'][] = ['waiting-turn', 'awaiting-choice', 'wait
 
 // The one state a terminal's card shows. ProjectTerminal.switchState and the event stream's (switch.updated, snapshot.switchState) are the same
 // state from main, seen at different moments. A newer revision may return to an earlier phase if the owner starts a turn.
-export function resolveSwitch(terminal: SwitchState | null | undefined, entry: NativeEntry | undefined): SwitchState | null {
-  const events = entry && !isOver(entry.model) ? entry.model.switchState : null;
+export const resolveSwitch = (terminal: SwitchState | null | undefined, entry: NativeEntry | undefined) =>
+  newerSwitch(terminal, entry && !isOver(entry.model) ? entry.model.switchState : null);
+function newerSwitch(terminal: SwitchState | null | undefined, events: SwitchState | null): SwitchState | null {
   if (!terminal || !events) return terminal ?? events;
   if (terminal.changeId !== events.changeId) return terminal.changeId > events.changeId ? terminal : events;
   if (terminal.revision !== undefined || events.revision !== undefined) return (terminal.revision ?? 0) > (events.revision ?? 0) ? terminal : events;
   return PHASES.indexOf(terminal.phase) > PHASES.indexOf(events.phase) ? terminal : events;
+}
+
+// ── The lead a saved conversation is about to move to ──
+// The owner chose another lead since, so the conversation opens in its own program and is then handed over. What the owner sends until then is for that lead (to):
+// the view keeps it among the unsent drafts (NativeSessionView). Main says so with the session's snapshot, before anything of it is drawn, and a later one says
+// when the move has begun or none will (about, ensureNativeSession); change: the switch as it stood by then.
+export type LeadMove = { readonly to: AgentProvider; readonly about: boolean; readonly change: SwitchState | null };
+type MoveWord = Pick<ProjectTerminal, 'leadMovesTo' | 'switchState'> & { leftBehind?: AgentProvider };
+const moveAfter = (known: LeadMove | undefined, { leadMovesTo: to, switchState = null }: MoveWord): LeadMove | undefined =>
+  to ? { to, about: true, change: null } : known?.about ? { ...known, about: false, change: switchState } : known;
+// What was sent for it has gone to its lead, or is the owner's again.
+export const endLeadMove = (terminalId: string) => keep(terminalId, ({ leadMove: _, ...entry }) => entry);
+// The lead those words wait for, the owner's latest choice: until the move began, while it goes on and until the new session is drawn. null: the move failed or none began.
+export function awaitedLead({ to, about, change }: LeadMove, seen: SwitchState | null): AgentProvider | null {
+  if (about) return to;
+  const now = newerSwitch(change, seen);
+  return now?.fromAgent && now.toAgent && now.fromAgent !== now.toAgent && (now.phase !== 'stable' || now.outcome === 'switched') ? now.toAgent : null;
 }
 
 // A failed switch's note, closed by the owner for that change only: the next change's failure shows again.

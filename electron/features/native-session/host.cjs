@@ -1461,14 +1461,103 @@ function nativeProviders(deps, positions, directory, state) {
   return { missing, loaded, load: () => Promise.all(Object.entries({ claude, codex, ...providers }).map(load)) };
 }
 
-// What the window's resume of a pane opens. It names the seat's program of its moment; the pane's saved conversation goes on with its own
-// (`savedLeads` of the routing). A lead the owner chose on another program since begins a new one: the newest in the folder is not the pane's.
+// By host: the panes whose saved conversation opens for a lead (to) the owner chose on another program since, until its move there has begun or none will.
+// The window keeps the owner's words for that lead meanwhile. asks: the window's own start, which asks for the move as it is over (settleNativeStart);
+// any other leaves that to whoever began it (terminal-lifecycle.cjs). continues: a turn that was cut off is carried on before. anew: that lead begins without
+// the saved conversation, to is fixed from here on. clock: of the pane's opening, shared by all who wait for it, and whether it ran out: that opening was
+// stopped as its program stayed silent.
+const byHost = () => { const maps = new WeakMap(); return deps => maps.get(deps) ?? maps.set(deps, new Map()).get(deps); };
+const takenOver = byHost();
+// By host: the panes whose chosen lead began without the saved conversation (from) as that was given up, and its session, null until it has opened.
+const leftBehind = byHost();
+function endTakeover(deps, id, move = takenOver(deps).get(id)) {
+  if (!move || takenOver(deps).get(id) !== move) return;
+  clearTimeout(move.clock.timer);
+  takenOver(deps).delete(id);
+  deps.broadcast?.();
+}
+// How long the saved conversation's program may take to open it for a move. It counts from the program's start: a wait for its turn to start, for its server's
+// connection (launchRemote) or for the owner's sign-in there is not its silence. A sign-in is looked for again each SIGN_IN_MS.
+const MOVE_OPENS_MS = 20_000, SIGN_IN_MS = 1000;
+function signingIn(deps, id) {
+  const { kind, ssh } = deps.findProject(id);
+  return kind === 'ssh' && deps.sshAuth?.getPending().some(({ host }) => host === ssh?.host);
+}
+function timeTakeover(deps, id) {
+  const { clock } = takenOver(deps).get(id) ?? {};
+  if (!clock || clock.out || clock.timer) return;
+  const waits = signingIn(deps, id);
+  clock.timer = setTimeout(() => { clock.timer = null; (waits ? timeTakeover : giveUpOpening)(deps, id); }, waits ? SIGN_IN_MS : MOVE_OPENS_MS);
+  clock.timer.unref?.();
+}
+function holdTakeover(deps, id) {
+  const { clock } = takenOver(deps).get(id) ?? {};
+  if (!clock) return;
+  clearTimeout(clock.timer);
+  clock.timer = null;
+}
+function giveUpOpening(deps, id) {
+  const move = takenOver(deps).get(id);
+  if (!move || move.opened || move.clock.out) return;
+  // A lead changed back leaves nothing to move, and a sign-in to the server waits for the owner.
+  if (!movesTo(deps, id, move) || signingIn(deps, id)) return timeTakeover(deps, id);
+  move.clock.out = true;
+  // Should the chosen lead not start either, the saved conversation still opens with the next start of the app.
+  const s = deps.sessions.get(id);
+  if (s) s.keepRestoreOnStop = true;
+  // A program that would not stop refuses the next start, which says why.
+  deps.nativeSessions.stopNow(id, { byOwner: false }).catch(() => {});
+}
+// The lead a start of the pane's saved conversation in its own program is moved to after it, null where that one leads or the owner chose none.
+function leadAfter(deps, id, { join, resume, agent }) {
+  const saved = !join && resume && deps.store?.findTerminal?.(id)?.record?.restore;
+  if (!saved?.threadId || agent !== (saved.agent || deps.legacyRestoreAgent)) return null;
+  const seats = positionSeat(deps, id).seats();
+  return seats?.leadAgent && !seats.savedLeads?.[id] && seats.leadAgent !== agent ? seats.leadAgent : null;
+}
+// Where a move goes: to the owner's latest choice, null once that is the saved conversation's own program again.
+const movesTo = (deps, id, move) => move.anew ? move.to : leadAfter(deps, id, { resume: true, agent: move.from });
+// The native sessions with what the window is told of such a move: with the session's snapshot before its view is drawn, and with the workspace until it ends.
+function toldOfMoves(deps, service) {
+  const leadMovesTo = id => { const move = takenOver(deps).get(id); return move ? movesTo(deps, id, move) : null; };
+  const notTaken = (id, { runtimeSessionId }) => { const left = leftBehind(deps).get(id); return left && (left.session ?? runtimeSessionId) === runtimeSessionId ? left.from : null; };
+  const begun = id => { const move = takenOver(deps).get(id); if (move?.opened) endTakeover(deps, id, move); };
+  const givenUp = id => { const move = takenOver(deps).get(id); return !!move && (move.clock.out || !!move.anew); };
+  // The owner's stop while a silent program ends is for the chosen lead's start as well.
+  const stopNow = (id, options) => { if (options?.byOwner !== false && givenUp(id)) endTakeover(deps, id); return service.stopNow(id, options); };
+  // The window's stop names the conversation it still shows, which is the pane's no longer once that was given up.
+  const stopShown = fn => (id, runtimeSessionId, ...options) => !options[0]?.takeBack && givenUp(id) && service.snapshot(id)?.runtimeSessionId !== runtimeSessionId
+    ? stopNow(id).then(() => {}) : fn(id, runtimeSessionId, ...options);
+  const told = {
+    'native:snapshot': fn => id => {
+      const snapshot = fn(id), to = leadMovesTo(id), from = snapshot && notTaken(id, snapshot);
+      return snapshot && (to || from) ? { ...snapshot, ...(to && { leadMovesTo: to }), ...(from && { leftBehind: from }) } : snapshot;
+    },
+    'native:interrupt': stopShown, 'native:stop': stopShown,
+  };
+  return { leadMovesTo, stopNow,
+    register: (handle, listen) => service.register((name, fn) => handle(name, told[name]?.(fn) ?? fn), listen),
+    // Once asked, the switch itself says how the move stands.
+    reconcileLead(projectId, terminals) { const moved = service.reconcileLead(projectId, terminals); terminals?.forEach(begun); return moved; },
+    reconcileRestored(id, ...pending) { const moved = service.reconcileRestored(id, ...pending); begun(id); return moved; },
+    async continueInterrupted(id, ...turn) {
+      const move = takenOver(deps).get(id);
+      if (move) move.continues = true;
+      try { return await service.continueInterrupted(id, ...turn); } finally { setImmediate(endTakeover, deps, id, move); }
+    } };
+}
+
+// What the window's resume of a pane opens. It names the seat's program of its moment; the pane's saved conversation opens with its own
+// (`savedLeads` of the routing). A lead the owner chose on another program since takes it over (`lead`), as at the startup restore.
 function paneResume(deps, id, options) {
   const saved = options.join && !options.sessionId && deps.store?.findTerminal?.(id)?.record?.restore;
   const agent = saved?.threadId && (saved.agent || deps.legacyRestoreAgent), live = deps.sessions.get(id);
   if (!agent || agent === options.agent || live && live.status !== 'exited' && live.agent === options.agent) return options;
   const seats = positionSeat(deps, id).seats();
-  return !seats || seats.savedLeads?.[id] ? { ...options, agent } : { ...options, resume: false };
+  if (!seats || seats.savedLeads?.[id]) return { ...options, agent };
+  // A program that is not on this computer, looked for to the end, opens nothing to take over.
+  const gone = deps.findProject(id).kind !== 'ssh' && deps.agents?.getState?.()?.[agent]?.installed === false && !seats.looking?.includes(agent);
+  return gone ? { ...options, resume: false } : { ...options, agent, lead: options.agent };
 }
 
 function createNativeStartup(deps, positions) {
@@ -1481,11 +1570,11 @@ function createNativeStartup(deps, positions) {
       request.resolve();
     }
   }
-  async function forget(id) { cancelLoading(id); blocked.delete(id); drafts.delete(id); return service?.forget(id); }
+  async function forget(id) { endTakeover(deps, id); leftBehind(deps).delete(id); cancelLoading(id); blocked.delete(id); drafts.delete(id); return service?.forget(id); }
   // While they are not there: everything the native sessions answer (index.cjs), told of none, and refused where it needs one (tests/native-stand-in.test.cjs).
   const none = () => null, no = () => false, nothing = () => {}, done = async () => {}, refuse = async () => unavailable();
   const waiting = {
-    snapshot: none, switchState: none, waitingFor: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
+    snapshot: none, switchState: none, waitingFor: none, leadMovesTo: none, tokenRate: none, providerSessionId: none, planUsage: async () => null, getSettings: () => ({ codexAutoReset: false }),
     rest: id => [...loading].some(request => request.id === id) ? 'busy' : null, renew: async () => false, showLetter: no,
     async stopNow(id) { const starts = [...loading].some(request => request.id === id); cancelLoading(id); return starts; },
     has: no, isParked: no, isUnused: no, isOwnerStopped: no, stopTookBack: no, savedInputs: async () => null, awaitingLeadInput: no, routingPending: no, deferReconnectRouting: no,
@@ -1513,7 +1602,7 @@ function createNativeStartup(deps, positions) {
       const { dispatchControl, controlTunnels, controlAddress, diagnosticLog } = state;
       service = state.nativeSessions;
       Object.assign(deps, { dispatchControl, controlTunnels, controlAddress, diagnosticLog,
-        nativeSessions: { ...service, start, forget, close() {
+        nativeSessions: { ...service, ...toldOfMoves(deps, service), start, forget, close() {
           closed = state.closed = true;
           cancelLoading();
           deps.memberAvailability?.observeClaudeRuntime(null);
@@ -1544,9 +1633,49 @@ function createNativeStartup(deps, positions) {
   }
   async function start(id, options) {
     if (closed || deps.quitting) unavailable();
+    if (deps.isStartupRestore?.(id) && waiting.startupBlocked(id)) return;
+    const { lead, ...opening } = paneResume(deps, id, options), to = lead ?? leadAfter(deps, id, options);
+    if (!to || !lead && takenOver(deps).has(id)) return open(id, opening);
+    const move = { to, from: opening.agent, asks: !!lead, clock: takenOver(deps).get(id)?.clock ?? {} }, end = () => endTakeover(deps, id, move);
+    takenOver(deps).set(id, move);
+    // The chosen lead in a new conversation, never the folder's newest. The window is told what it began without.
+    const beginAnew = async chosen => {
+      const left = { from: move.from, session: null };
+      Object.assign(move, { to: chosen, anew: true, asks: false });
+      leftBehind(deps).set(id, left);
+      try {
+        const opened = await open(id, { ...options, agent: chosen, resume: false, restoring: false });
+        left.session = opened?.runtimeSessionId;
+        return opened;
+      } catch (error) { leftBehind(deps).delete(id); throw error; } finally { end(); }
+    };
+    // Not where the owner's stop or the pane's close called it off, or where a later start waits for the same opening and begins it.
+    const ranOut = () => move.clock.out && takenOver(deps).get(id) === move && !closed && !deps.quitting;
+    let opened;
+    try { opened = await open(id, opening); }
+    catch (error) {
+      if (!ranOut()) {
+        const live = deps.sessions.get(id), chosen = movesTo(deps, id, move);
+        if (!lead || !chosen || closed || deps.quitting || error.message === 'session_closed' || live && live.status !== 'exited') { end(); throw error; }
+        // A conversation its own program cannot open has nothing to hand over.
+        return beginAnew(chosen);
+      }
+    }
+    if (!opened && ranOut()) {
+      const chosen = movesTo(deps, id, move);
+      // Changed back while that program ended: the saved conversation opens in it again, and moves nowhere.
+      if (!chosen) { end(); return open(id, opening); }
+      opened = await beginAnew(chosen);
+      // Any other caller would carry on the conversation it asked for, or its cut-off turn.
+      return lead ? opened : undefined;
+    }
+    move.opened = true;
+    // Whoever began it asks for the move as this returns, or once the turn that was cut off is carried on.
+    if (lead || !opened) end(); else setImmediate(() => { if (!move.continues) end(); });
+    return opened;
+  }
+  async function open(id, options) {
     const automatic = deps.isStartupRestore?.(id);
-    if (automatic && waiting.startupBlocked(id)) return;
-    options = paneResume(deps, id, options);
     const load = service ? providers.missing.get(options.agent) : ensure;
     if (load) {
       const request = { id, ...Promise.withResolvers() };
@@ -1641,6 +1770,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   }
   signal?.addEventListener('abort', cancel, { once: true });
   if (signal?.aborted) cancel();
+  if (!readOnly) holdTakeover(deps, spec.terminalId);
   const bindHost = () => {
     const host = deps.sessions.get(spec.terminalId);
     if (remote.closed || !host) return;
@@ -1657,6 +1787,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
     if (signal?.aborted) throw new Error('session_closed');
     if (named && info.nativeAgent !== agent) throw Object.assign(new Error('Remote SSH worker does not support this CLI.'), { code: 'ssh_worker_outdated' });
     if (!readOnly && spawner) spec.onRemoteChannel?.(remote);
+    if (!readOnly) timeTakeover(deps, spec.terminalId);
     // The host's alias and address are redacted from a failed start's reason.
     return { cwd: info.cwd || info.root, context: info.context, roleServer: info.roleServer, hosts: [project.ssh.host, project.ssh.host.split('@').at(-1)],
       ...(spawner ? { connection: remote, spawn: options => deps.createRemoteClaudeProcess(remote, options) }
@@ -2058,6 +2189,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       positions?.ownerSpoke(id);
     },
     onOwnerStop: (id, options) => positions?.ownerStopped(id, options),
+    programStarts: id => timeTakeover(deps, id),
     staysStopped: id => positions?.isStopped(id) === true,
     keptLetters: spec => positions?.keptLetters(spec) ?? [],
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
@@ -2713,6 +2845,12 @@ function settleNativeStart(deps, spec, reason, flush = deps.flushRoleEnds) {
   if (s && (!s.nativeStructured || s.nativeRuntimeSessionId !== spec.runtimeSessionId)) return;
   if (reason === null) {
     deps.startupErrors?.delete(id);
+    // Before anything that waited for this start goes on: the owner's words wait for the chosen lead.
+    const move = takenOver(deps).get(id);
+    if (move?.asks && !move.opened) {
+      move.opened = true;
+      void deps.nativeSessions.reconcileLead(spec.projectId, new Set([id])).catch(deps.report);
+    }
     if (s && flush) void Promise.resolve(flush(id)).catch(error => deps.report?.(error));
     return;
   }

@@ -1,4 +1,4 @@
-// The marks that move as long as an agent works (the spinner, Codex's working dot) are moved by one timer, not drawn anew with every refresh of the screen.
+// The marks that move as long as an agent works (the spinner, Codex's working dot, the hammer) are moved by one timer, not drawn anew with every refresh of the screen.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
@@ -14,7 +14,8 @@ function pageOf(t) {
   stubGlobals(t, { document, performance: { now: () => clock.now }, setInterval: (run, ms) => { const id = set(run, ms); timers.add(id); return id; },
     clearInterval: id => { timers.delete(id); clear(id); } }, () => markSeen(true));
   const start = (animationName, more = {}) => {
-    const animation = { animationName, playState: 'running', currentTime: 10, timeline, pause() { this.playState = 'paused'; }, ...more };
+    const animation = Object.defineProperties({ animationName, playState: 'running', currentTime: 10, timeline, pause() { this.playState = 'paused'; } },
+      Object.getOwnPropertyDescriptors(more));
     shown.push(animation);
     const event = Object.assign(new Event('animationstart'), { animationName });
     Object.defineProperty(event, 'target', { value: { getAnimations: () => [animation] } });
@@ -29,17 +30,27 @@ test('a turning mark is taken off the screen’s refresh and moved by the time t
   const { start, wait, timers } = pageOf(t), stop = paceMarks();
   assert.equal(timers.size, 0, 'nothing turns: no timer');
   const spinner = start('spinner-turn'), dot = start('reading-mark-pulse'), hammer = start('activity-routing-strike'), entrance = start('dropdown-in');
-  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.playState), ['paused', 'paused', 'running', 'running'], 'the hammer is the compositor’s');
+  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.playState), ['paused', 'paused', 'paused', 'running']);
   assert.equal(timers.size, 1);
   wait(PACE_MS);
-  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.currentTime), [10 + PACE_MS, 10 + PACE_MS, 10, 10]);
-  spinner.playState = 'idle'; wait(PACE_MS);
-  assert.deepEqual([spinner.currentTime, dot.currentTime, timers.size], [10 + PACE_MS, 10 + 2 * PACE_MS, 1], 'one taken off the page is let go');
-  dot.playState = 'idle'; wait(PACE_MS);
+  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.currentTime), [10 + PACE_MS, 10 + PACE_MS, 10 + PACE_MS, 10]);
+  hammer.currentTime = spinner.currentTime = null; wait(PACE_MS);
+  assert.deepEqual([spinner.currentTime, dot.currentTime, timers.size], [null, 10 + 2 * PACE_MS, 1], 'one taken off the page is let go');
+  dot.currentTime = null; wait(PACE_MS);
   assert.equal(timers.size, 0);
   start('spinner-turn'); assert.equal(timers.size, 1); stop();
   assert.equal(timers.size, 0);
   assert.equal(start('spinner-turn').playState, 'running', 'stopped, it takes no more');
+});
+
+// The browser styles the page anew to answer playState: six hammers that were asked for it after each move cost six of it a step.
+test('six hammers at work cost one styling of the page a step: none is asked for its state', t => {
+  const { start, wait } = pageOf(t), stop = paceMarks();
+  let asked = 0;
+  const hammers = Array.from({ length: 6 }, () => start('activity-routing-strike', { pause() {}, get playState() { asked++; return 'paused'; } }));
+  asked = 0; wait(PACE_MS);
+  assert.deepEqual([asked, hammers.map(({ currentTime }) => currentTime)], [0, Array(6).fill(10 + PACE_MS)]);
+  stop();
 });
 
 test('a window nobody sees holds no timer; seen again, the time away counts once', t => {
@@ -54,7 +65,7 @@ test('a window nobody sees holds no timer; seen again, the time away counts once
 });
 
 test('the paced marks are the endless animations of these names', () => {
-  const rules = ['src/shared/styles/styles.css', 'src/features/reading/reading.css'].flatMap(file => readCss(file).blocks);
+  const rules = ['src/shared/styles/styles.css', 'src/features/reading/reading.css', 'src/features/agents/activity-pane.css'].flatMap(file => readCss(file).blocks);
   const endless = rules.map(({ properties }) => properties.animation ?? '').filter(value => value.includes('infinite'));
   for (const name of PACED) assert.ok(endless.some(value => value.startsWith(`${name} `)), name);
 });
