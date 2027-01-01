@@ -100,7 +100,7 @@ test('an opened result has its words, six changed files and the rest behind a bu
   const { rows, buttons, files, draw, text } = panel(t, [task(1, 'done', { letter: 'l', last: report, parts, files: ['x/a.ts', ...'bcdefgh'].map(name => name) })]), [{ type, props }] = rows;
   buttons.length = 0;
   const html = draw(type, { ...props, opened: true }), named = name => buttons.filter(({ className }) => className === name);
-  assert.match(text(html), /^ 已完成 .*task 1 Two of three 改动 在 Git 中打开 a\.ts x b c d e f 还有 2 个文件 成员 3 8 个文件有更改 $/);
+  assert.match(text(html), /^ 已完成 .*task 1 Two of three 改动 在 Git 中打开 a\.ts x b c d e f 还有 2 个文件 成员 3 成员改动的文件：8 $/);
   assert.equal(named('work-go')[0]['aria-expanded'], true); assert.ok(html.includes(`id="${named('work-go')[0]['aria-controls']}"`));
   named('result-file')[0].onClick(); named('text-button').find(({ children }) => [children].flat().includes('在 Git 中打开')).onClick();
   assert.deepEqual(files, [['p', 'x/a.ts'], ['p']]);

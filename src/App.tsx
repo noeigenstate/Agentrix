@@ -547,7 +547,7 @@ export function App() {
         {agents && !agents.codex.installed && !agents.claude.installed && !agents.agy.installed && !agentsDismissed && <div className="workspace-warning agents-warning"><Info size={16} /><span>{t('未检测到 {agents}。Kapelo 靠这些命令行工具工作，至少安装一个后才能开始对话。', { agents: cliNames() })}</span><button type="button" className="button secondary small" onClick={() => { setSettingsSection('agents'); setSettingsOpen(true); }}>{t('去安装')}</button><IconButton label={t('关闭提示')} onClick={() => setAgentsDismissed(true)}><X size={16} /></IconButton></div>}
         {workspace.warning && <div className="workspace-warning"><Info size={16} />{t(workspace.warning)}</div>}
         {openFile}
-        <div className={`grid-area ${!projects.length ? 'empty-area' : ''}`} style={{ visibility: focusedId && previewFile?.projectId === focusedId ? 'hidden' : undefined }}>
+        <div className={`grid-area ${!projects.length ? 'empty-area' : ''} ${focusedId && previewFile?.projectId === focusedId ? 'is-covered' : ''}`}>
           {!projects.length ? <div className="empty-workspace">
             <h2>{t('每个项目，一张卡片。')}</h2><p>{t('添加项目文件夹，打开就进入它的群聊：总指挥带着你挑的团队干活。')}<br />{t('卡片亮起时，点开看结果，再继续下一轮。')}</p>
             <p className="agents-empty-note">{t('需要已安装 {agents} 中的一个；可在设置的「编码助手」里查看和安装。', { agents: cliNames() })}</p>

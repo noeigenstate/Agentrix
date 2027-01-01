@@ -298,6 +298,10 @@ async function renameSource(run, prefix, path, staged, cut) {
   return at < 0 ? null : scopedPath(tokens[at + 1], prefix);
 }
 
+// Git looks for changes inside a submodule, and newer Git ends the whole read where a link stands in its place. --ignore-submodules=dirty does
+// not look inside: a submodule that was replaced or stands on another commit still counts as changed.
+const isLinkedSubmodule = error => error.message.includes("expected submodule path '");
+
 const repoTop = async (run, repo) => repo.top || (await run(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
 
 // Names that differ in capitals only are one file where the disk ignores case, whatever core.ignorecase says.
@@ -358,7 +362,8 @@ async function fileDiff(run, repo, { path, staged, untracked, strictUtf8 = false
       output = await run(['-C', top, 'diff', '--no-index', ...options, '--', '/dev/null', prefix + path], { ...diffOpts, exitCodes: [1] });
     }
   } else {
-    const compare = (paths, opts) => run(['--literal-pathspecs', 'diff', '--ignore-submodules=none', ...(staged ? ['--cached'] : []), ...opts, '--', ...paths], diffOpts);
+    const compareWith = (submodules, paths, opts) => run(['--literal-pathspecs', 'diff', `--ignore-submodules=${submodules}`, ...(staged ? ['--cached'] : []), ...opts, '--', ...paths], diffOpts);
+    const compare = (...asked) => compareWith('none', ...asked).catch(error => { if (isLinkedSubmodule(error)) return compareWith('dirty', ...asked); throw error; });
     output = await compare([path], options);
     // A renamed file reads as new on its own. It is compared under both names, so a patch of it moves both together.
     const list = { at: '\0' };
@@ -655,10 +660,31 @@ async function refsMark(gitDir) {
   } catch { return null; }
 }
 
+// A change list's record of a submodule, and its path. INNER_CHANGES: one of which only the files inside it differ.
+const SUBMODULE_RECORD = /^(?:1 .. S\S* (?:\S+ ){5}|2 .. S\S* (?:\S+ ){6}|u .. S\S* (?:\S+ ){7})([^]*)$/, INNER_CHANGES = /^1 \.M S/;
+// The change list, also where a link stands in place of a submodule. Without a look inside, submodules with INNER_CHANGES are missing from it,
+// so Git is asked for those apart from the submodules it has listed already, the replaced one among them.
+async function readChangeList(run, cut) {
+  const list = (submodules, untracked, ...without) => run(['status', '--porcelain=v2', '-z', '--branch', `--untracked-files=${untracked}`,
+    `--ignore-submodules=${submodules}`, '--', '.', ...without], { cut });
+  try { return await list('none', 'all'); } catch (error) { if (!isLinkedSubmodule(error)) throw error; }
+  const output = await list('dirty', 'all');
+  if (cut.done) return output;
+  const listed = output.split('\0').map(record => SUBMODULE_RECORD.exec(record)?.[1]).filter(Boolean);
+  try {
+    const others = await list('none', 'no', ...listed.map(path => `:(top,exclude,literal)${path}`));
+    return output + others.split('\0').filter(record => INNER_CHANGES.test(record)).map(record => record + '\0').join('');
+  } catch (error) {
+    if (!isLinkedSubmodule(error)) throw error;
+    // A link inside another submodule stops Git too: what is listed is right, but not all there is.
+    cut.done = true;
+    return output;
+  }
+}
+
 async function readStatusRaw(run, { prefix, gitDir }, cut) {
   const [output, refs, underWay] = await Promise.all([
-    run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none', '--', '.'], { cut }),
-    refsMark(gitDir), readUnderWay(gitDir),
+    readChangeList(run, cut), refsMark(gitDir), readUnderWay(gitDir),
   ]);
   return { repository: true, prefix, output, refs, underWay, ...(cut.done ? { truncated: true } : {}) };
 }

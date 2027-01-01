@@ -173,7 +173,7 @@ try {
   assert.deepEqual((await state()).projects[0].terminals.map(terminal => terminal.sessionId), sessions);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
-  const surfaces = await page.locator('.titlebar, .focus-sidebar, .project-panel:visible').evaluateAll(nodes => nodes.map(node => {
+  const surfaces = await page.locator('.titlebar, .focus-sidebar:visible, .project-panel:visible').evaluateAll(nodes => nodes.map(node => {
     const style = getComputedStyle(node), values = style.backgroundColor.match(/[\d.]+/g).map(Number);
     return { className: node.className, backdrop: style.backdropFilter, alpha: values.length === 4 ? values[3] : 1 };
   }));

@@ -108,7 +108,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-top > svg { flex: none; color: var(--text-3); }
 /* A narrow row wraps the owner's words; the lead's name and model give way last: a part of a pixel off them would already draw "…". */
 .seats-owner { display: flex; flex: 0 100000 auto; gap: 12px; min-width: 144px; min-height: 56px; padding: 8px 12px; }
-.seats-owner p { color: var(--text-3); font-size: var(--fs-meta); line-height: 16px; }
+/* Its two lines are as high as the system's font draws them, never lower than the 20px and 16px of every other row: PingFang's 12px words are 17px high,
+   and on a fixed 16px line they ran into the name above. */
+.seats-owner h3 { min-height: 20px; line-height: normal; }
+.seats-owner p { min-height: 16px; color: var(--text-3); font-size: var(--fs-meta); line-height: normal; }
 .seats-top > .seats-team-card { flex: 1 1 auto; }
 .seats-top > .seats-switch { flex: none; }
 /* In a narrow row these words wrap before the lead's name is cut. */

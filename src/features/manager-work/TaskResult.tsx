@@ -52,7 +52,7 @@ export function TaskResult({ id, projectId, task, members }: { id: string; proje
     {parts.length > 0 && <div className="result-part">
       <div className="result-line"><button type="button" className="text-button" aria-expanded={shown} onClick={() => setShown(!shown)}>
         <Users size={18} aria-hidden="true" />{t('成员')} {parts.length}<CaretDown className="work-turn" size={14} aria-hidden="true" /></button>
-        {files.length > 0 && <small>{t('{count} 个文件有更改', { count: files.length })}</small>}</div>
+        {files.length > 0 && <small>{t('成员改动的文件：{count}', { count: files.length })}</small>}</div>
       {shown && members}</div>}
   </div>;
 }

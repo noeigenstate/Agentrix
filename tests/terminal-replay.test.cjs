@@ -13,6 +13,10 @@ const { createShellEvents } = require('../electron/features/terminal-events/shel
 const { acceptShellEvent, CsiQueries, InputGate } = require('../electron/terminal-input.cjs');
 const { RemoteConnection } = require('../electron/remote-connection.cjs');
 
+// The grapheme add-on reads the head of its table at the start of the memory behind a Buffer. In Node's shared pool other bytes can stand there;
+// without the pool each Buffer has its own memory. The app's page has no Buffer, so this concerns tests only.
+Buffer.poolSize = 0;
+
 function shell(remote, written, outputs) {
   const noop = () => {}, sessions = new Map(), project = { id: 'pane', path: 'project', kind: remote ? 'ssh' : 'local' };
   let output, now = 0;

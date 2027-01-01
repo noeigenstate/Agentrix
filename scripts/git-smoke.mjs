@@ -78,7 +78,7 @@ try {
   await page.screenshot({ path: path.join(output, 'editor-git.png') });
   await page.getByRole('button', { name: '返回对话', exact: true }).click();
   await page.getByRole('button', { name: 'Git 历史', exact: true }).click();
-  const panel = page.getByLabel('Git 历史与更改', { exact: true });
+  const panel = page.getByLabel('Git 历史与更改', { exact: true }).filter({ visible: true });
   await panel.getByRole('button', { name: /查看提交.*合并工具栏功能/ }).waitFor();
   assert.equal(await page.getByRole('tree', { name: `${project.name} 的文件目录` }).isVisible(), false, 'Git mode collapses the file explorer');
   assert.equal(await panel.locator('.git-working h3').textContent(), '未提交更改3');

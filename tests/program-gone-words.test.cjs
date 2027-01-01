@@ -37,10 +37,14 @@ const MISSING = /^没有找到 Claude Code 的程序（ENOENT），尚未发送�
 const refused = name => new RegExp(`^没有权限运行 ${name}（(?:EPERM|EACCES)），尚未发送消息。.*然后再发送一次。$`);
 const broken = name => new RegExp(`^${name} 的程序文件无法运行（(?:UNKNOWN|EFTYPE|ENOEXEC)），尚未发送消息。.*重新安装，然后再发送一次。$`);
 
+// macOS and Linux hand a file that is no program to sh, which starts and ends with an error of its own.
+const refusesText = process.platform === 'win32';
+
 test('claude: a program that is missing, refused or no program is told as such, with the next step', async t => {
   const gone = fixture(t, 'claude');
   assert.match(await gone.reason(), MISSING);
   assert.match(gone.events.find(({ type }) => type === 'error').payload.message, MISSING);
+  if (!refusesText) return;
   const bad = fixture(t, 'claude');
   fs.writeFileSync(bad.program, 'no program', { mode: 0o755 });
   assert.match(await bad.reason(), broken('Claude Code'));
@@ -69,6 +73,9 @@ for (const [number, words] of [[2, /^服务器上没有找到 Claude Code 的程
 
 for (const [agent, name] of [['codex', 'Codex'], ['agy', 'Antigravity']]) test(`${agent}: a program the system refuses is told as such`, async t => {
   assert.match(await fixture(t, agent, { spawnProcess: denied }).reason(), refused(name));
+  const noProgram = () => { throw Object.assign(new Error('spawn ENOEXEC'), { code: 'ENOEXEC', syscall: 'spawn' }); };
+  assert.match(await fixture(t, agent, { spawnProcess: noProgram }).reason(), broken(name));
+  if (!refusesText) return;
   const bad = fixture(t, agent);
   fs.writeFileSync(bad.program, 'no program', { mode: 0o755 });
   assert.match(await bad.reason(), broken(name));

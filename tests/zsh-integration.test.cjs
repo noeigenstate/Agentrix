@@ -99,7 +99,7 @@ process.exitCode = Number(process.env.PG_TEST_EXIT || 0);
     assert.equal(event.codexAvailable, true);
     assert.equal(event.codexHome, path.join(home, '.codex'));
   }
-  assert.match(output, /AGENTRIX/);
+  assert.match(output, /KAPELO/);
 
   // The shell itself: the user's files all ran, nothing of Agentrix leaks into programs started here.
   type('print -r -- "${ZDOTDIR-unset}|$HISTFILE|${+AGENTRIX_SESSION_KEY}${+AGENTRIX_SOCKET}${+AGENTRIX_BOOTSTRAP}|$PG_TEST_ZSHENV$PG_TEST_ZSHRC$PG_TEST_ZLOGIN|$LANG|$TERM_PROGRAM" > "$PG_TEST_LOG/state"');

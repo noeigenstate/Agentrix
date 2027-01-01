@@ -133,7 +133,14 @@ try {
     assert.equal(await label.locator('small').textContent(), `${position} / ${order.length}`);
     assert.equal(await page.locator('.panel-nav-hud').count(), 1, 'only the target card carries the label');
     if (overview) assert.equal(await page.locator('.app-shell.focus-mode').count(), 0, 'shortcut focus never expands a small card');
-    else assert.equal(await panel.isVisible(), true);
+    else assert.equal(await label.evaluate(node => {
+      // The label lets the pointer through, so it takes it for this one look at what is drawn on top in its middle.
+      const box = node.getBoundingClientRect();
+      node.style.pointerEvents = 'auto';
+      const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      node.style.pointerEvents = '';
+      return node.contains(top);
+    }), true, 'nothing lies over the label');
   };
   // Every card, with a conversation or not, takes a shortcut's focus in its message box.
   const remoteInput = second.locator('.reading-composer textarea');
@@ -178,6 +185,7 @@ try {
   await page.keyboard.press('Control+Shift+ArrowRight'); await settled(true); await assertSwitch(legacy, false);
   await page.keyboard.press('Control+Shift+ArrowLeft'); await settled(true); await assertSwitch(local, false);
   await page.screenshot({ path: path.join(output, 'project-switch-expanded.png') });
+  assert.equal(await page.locator('.file-preview').count(), 1, 'the file left open in the project is open again under the label');
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
   await second.getByRole('button', { name: `${remote.name} 的更多操作`, exact: true }).click();
   await page.getByRole('menuitem', { name: '打开项目目录', exact: true }).click(); await settled(true);

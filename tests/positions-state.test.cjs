@@ -36,7 +36,8 @@ function app(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'positions-')), co
     seatsInfo: () => ({ config: choice, conductor: choice.conductor, leadAgent: 'claude', cliStates: { claude: 'ready', codex: state }, routing: { digest: 'd', state: 'trusted', notice: routing.notice },
       positions: !routing.notice && choice.conductor && choice.roles['research-lead'].enabled ? { researcher: 'research-lead', manager: 'orchestrator' } : null }),
     setRouting(_scope, id, config) { if (!saves) return { ok: false }; Object.assign(choice, config); host.leadPositions.matchSaved(id); return { ok: true }; } };
-  const host = { store, sessions, nativeSpecs, routing, fs, path, adapterOf, startupErrors: new Map(), restorePlans: new Map(), quitting: false, PromptQueue, CompletionWork, ActionLog: Log, ConversationLog: Log,
+  const host = { macShell: () => ({ kind: 'zsh', file: 'zsh' }), linuxShell: () => ({ kind: 'bash', file: 'bash' }),
+    store, sessions, nativeSpecs, routing, fs, path, adapterOf, startupErrors: new Map(), restorePlans: new Map(), quitting: false, PromptQueue, CompletionWork, ActionLog: Log, ConversationLog: Log,
     t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_all, key) => values[key]), report: error => reports.push(error.message), broadcast() {}, scheduleState() {}, send() {},
     now: () => now, Date: class extends Date { static now() { return now; } }, notifyCompletion() { alerts++; }, summarizeTask: () => '', scrubProjectSkills: async () => {},
     createNativeUsage: () => ({ apply() {}, snapshot: () => null }), app: { getVersion: () => 'test' }, getBranch: () => '', localShell: () => ({ kind: 'bash' }), dispatchedOnly: () => null, bindDispatchInbox() {}, disposeDispatchInbox() {}, dashboard: { run() {} }, AgentCalls: { forTerminal: () => null },

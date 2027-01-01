@@ -1,6 +1,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Terminal } = require('@xterm/xterm');
+// Other bytes at the start of Node's buffer pool, as a run may have left them: read as the head of the add-on's table, they make emoji narrow.
+let first;
+do first = Buffer.allocUnsafe(16); while (first.byteOffset);
+first.fill(0).writeUInt32LE(0x10000, 8);
+// The grapheme add-on reads the head of its table at the start of the memory behind a Buffer. In Node's shared pool other bytes can stand there;
+// without the pool each Buffer has its own memory. The app's page has no Buffer, so this concerns tests only.
+Buffer.poolSize = 0;
 const { setTerminalWidths } = require('../src/features/terminal/terminal-widths.ts');
 
 // The columns Windows' bundled ConPTY gives each of these.

@@ -2707,6 +2707,35 @@ test('drawn: three whole models show in every window and zoom under one scroller
   }
 });
 
+test('the owner’s name and words take the height their font draws, and no less than the rows beside them', () => {
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-owner h3', { 'min-height': '20px', 'line-height': 'normal' });
+  assertRule(css, '.seats-owner p', { 'min-height': '16px', 'line-height': 'normal' });
+  const fixed = css.blocks.filter(({ selector, properties }) => /\.seats-owner\b.*(h3|p)\b/.test(selector) && /\d/.test(properties['line-height'] ?? ''));
+  assert.deepEqual(fixed, [], 'no window size sets a fixed line again');
+});
+
+// A font far wider and taller than any system's, the same one on every platform.
+test('drawn: in a wide and tall font the owner’s name and words stay apart in every window', browserTest, async t => {
+  const font = fs.readFileSync(path.join(__dirname, '../node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2'), 'base64');
+  for (const language of ['zh', 'en']) {
+    const h = dialogHarness(t, seatsInfo(), { language, stubs: { '../team-memory/TeamMemoryTab': { TeamMemoryTab: () => null } } });
+    const page = await drawnPage(t, renderToStaticMarkup(h.render()), ['features/agents/seats-dialog.css', 'features/agents/seats-batch.css']);
+    await page.addStyleTag({ content: `@font-face { font-family: Tall; src: url(data:font/woff2;base64,${font}); size-adjust: 130%; ascent-override: 120%; descent-override: 50%; }
+      :root { --font-ui: Tall, sans-serif; }` });
+    await page.evaluate(() => document.fonts.load('14px Tall'));
+    for (const [width, height] of [[1024, 720], [900, 900], [819, 576], [683, 480], [1500, 940]]) {
+      await page.setViewportSize({ width, height });
+      const drawn = await page.evaluate(() => {
+        const range = document.createRange();
+        const [name, words] = ['h3', 'p'].map(tag => { range.selectNodeContents(document.querySelector(`.seats-owner ${tag}`)); return range.getBoundingClientRect(); });
+        return { tall: name.height > 20 && words.height > 16, apart: name.right <= words.left || name.bottom <= words.top };
+      });
+      assert.deepEqual(drawn, { tall: true, apart: true }, `${language}, ${width}×${height}`);
+    }
+  }
+});
+
 // The expanded project's views of one bridge, each on its own hooks: they meet only in the shared store.
 function routingViews(t, answer) {
   const { followTeamMode, teamMode } = require('../src/features/agents/team-mode.ts');

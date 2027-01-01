@@ -302,6 +302,7 @@
   "发送": "Send",
   " · 已暂存": " · staged",
   "{count} 个文件有更改": "Files changed: {count}",
+  "成员改动的文件：{count}": "Files changed by members: {count}",
   "麦克风访问被拒绝，请在 Windows 设置中允许桌面应用使用麦克风。": "Microphone access was denied. Allow desktop apps to use the microphone in Windows Settings.",
   "未检测到麦克风，请连接后重试。": "No microphone detected. Connect one and try again.",
   "麦克风无法使用，可能正被其他程序占用。": "The microphone is unavailable; another program may be using it.",

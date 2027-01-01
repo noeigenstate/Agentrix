@@ -123,7 +123,8 @@ async function app(t, disk = {}, play = {}) {
   let alerts = 0;
   const clis = Object.fromEntries(['claude', 'codex', 'agy'].map(agent => [agent, playedCli(agent, disk, runs, play)]));
   disk.load = agent => () => clis[agent];
-  const host = { app: { getPath: () => dir, getVersion: () => 'test', isPackaged: false }, path, fs, store, sessions, nativeSpecs: new Map(), startupErrors: new Map(), restorePlans: new Map(), quitting: false,
+  const host = { macShell: () => ({ kind: 'zsh', file: 'zsh' }), linuxShell: () => ({ kind: 'bash', file: 'bash' }),
+    app: { getPath: () => dir, getVersion: () => 'test', isPackaged: false }, path, fs, store, sessions, nativeSpecs: new Map(), startupErrors: new Map(), restorePlans: new Map(), quitting: false,
     adapterOf, randomUUID, runtimeDir, integrationDir: path.join(__dirname, '../integration'), eventServer: { address: 'none' }, READING_NOTE: '', workspaceLoaded: true,
     PromptQueue, CompletionWork, ActionLog: Log, ConversationLog: Log, AgentCalls: { forTerminal: () => null }, ...bootstrapFiles, writeSeatMap: () => 'seats',
     t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_all, key) => values[key]), report: error => reports.push(String(error?.message ?? error)), broadcast() {}, scheduleState() {}, notifyCompletion() { alerts++; },

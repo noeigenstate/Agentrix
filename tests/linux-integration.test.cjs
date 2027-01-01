@@ -141,7 +141,7 @@ process.exitCode = Number(process.env.PG_TEST_EXIT || 0);
     assert.equal(event.codexAvailable, true);
     assert.equal(event.codexHome, path.join(home, '.codex'));
   }
-  assert.match(output, /AGENTRIX/);
+  assert.match(output, /KAPELO/);
   if (loginFiles) assert.doesNotMatch(output, /default interactive shell is now zsh/);
 
   // The user's file ran, nothing of Agentrix leaks into programs started here, and the user's own prompt

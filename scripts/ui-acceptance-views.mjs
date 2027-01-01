@@ -484,11 +484,11 @@ async function otherWindows({ page, shot }) {
   await settings.waitFor({ state: 'hidden' });
   await page.locator('.home-nav button', { hasText: '工作台' }).click();
   await page.waitForFunction(() => document.querySelector('.app-shell.focus-mode') && !document.querySelector('[data-focus-motion]'));
-  await page.locator('.explorer-tabs button[aria-label="资源管理器"]').click();
-  await page.locator('.tree-row', { hasText: report.page }).click();
+  await page.locator('.explorer-tabs:visible button[aria-label="资源管理器"]').click();
+  await page.locator('.tree-row:visible', { hasText: report.page }).click();
   const preview = page.locator('.file-preview');
   await shot('file-preview', preview, [label('文件路径', '.file-preview-toolbar > span')], [await fits('文件预览', preview)]);
-  await page.locator('.explorer-tabs button[aria-label="Agent"]').click();
+  await page.locator('.explorer-tabs:visible button[aria-label="Agent"]').click();
   await page.locator('.team-config').click();
   const team = page.locator('.seats-dialog');
   await shot('team', team, [], [await fits('团队与模型', team)]);

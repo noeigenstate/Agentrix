@@ -78,6 +78,10 @@
   background: var(--bg-menu); }
 .panel-nav-hud b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-verdict); font-weight: 600; }
 .panel-nav-hud small { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-3); }
+/* A file or diff open over the project (.file-preview, z-index 5) hides the cards. The label of a switch to that project is still seen: the unseen cards lie above
+   the file, where they draw nothing and take no pointer, and the label alone shows. */
+.grid-area.is-covered { z-index: 6; visibility: hidden; }
+.grid-area.is-covered .panel-nav-hud { visibility: visible; }
 .project-switch-index { flex: none; padding: 2px 5px; border-radius: var(--radius-control); font-variant-numeric: tabular-nums; }
 
 /* The header reads in three steps: the name in the primary ink, then a state that wants something in its soft tag, and the number, the branch or host and a state at rest in greys. */
