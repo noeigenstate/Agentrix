@@ -7,7 +7,7 @@ const { agentOfModel } = require('../electron/features/cli-adapters/registry.cjs
 const STAND_IN = path.join(__dirname, 'fixtures', 'latency-codex-app-server.cjs'), MIB = 0.5;
 
 async function scratch(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-latency-'))), cwd = path.join(root, 'project');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-latency-'))), cwd = path.join(root, 'project');
   fs.mkdirSync(cwd);
   t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   return { root, cwd, ...await import('../scripts/open-latency-fixtures.mjs') };

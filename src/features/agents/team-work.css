@@ -37,19 +37,23 @@
 .team-person-state.is-bad { color: var(--danger-text); }
 .team-person-task { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .team-unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.team-foot { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); min-height: var(--h-input); white-space: nowrap; }
+.team-foot { container: team-foot / inline-size; position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); min-height: var(--h-input); white-space: nowrap; }
 .team-foot::before { content: ''; position: absolute; inset: 0 var(--space-2) auto; height: 1px; background: var(--divider); }
-.team-foot-accounts { container: team-foot / inline-size; display: flex; flex: 1; gap: var(--space-3); min-width: 0; }
+.team-foot-accounts { display: flex; flex: 1; gap: var(--space-3); min-width: 0; }
 .team-foot-accounts > span { display: flex; flex: none; align-items: center; gap: var(--space-1); }
 .team-foot-accounts svg { display: none; flex: none; }
 /* One line at every width: where that many names have no room, each account's mark stands for its name, which is still read aloud. */
-@container team-foot (max-width: 207px) {
+@container team-foot (max-width: 283px) {
   .team-foot-accounts[data-accounts="2"] > span > svg { display: block; }
   .team-foot-accounts[data-accounts="2"] .team-foot-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
-@container team-foot (max-width: 299px) {
+@container team-foot (max-width: 383px) {
   .team-foot-accounts:not([data-accounts="1"], [data-accounts="2"]) > span > svg { display: block; }
   .team-foot-accounts:not([data-accounts="1"], [data-accounts="2"]) .team-foot-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+/* At the column's narrowest the marks of three take the word's place too. */
+@container team-foot (max-width: 275px) {
+  .team-foot > span:has(+ .team-foot-accounts:not([data-accounts="1"], [data-accounts="2"])) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .team-foot b { font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
 :is(.team-foot, .team-settings-usage) b[data-level="low"] { color: var(--success-text); }

@@ -256,12 +256,29 @@
 .terminal-slot { position: relative; display: flex; min-width: 0; min-height: 0; }
 .terminal-slot > .terminal-split { flex: 1; }
 .terminal-split-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.terminal-split-tools { position: absolute; top: 6px; right: 16px; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px;
+.terminal-split-tools { position: absolute; top: 6px; right: var(--beside-column, 16px); z-index: 3; display: flex; align-items: center; gap: 2px; padding: 2px;
   border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--bg-card); box-shadow: var(--raised);
   opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) linear; }
 .focus-mode .terminal-split-tools { background: var(--bg-app); }
 .terminal-split:is([data-tools-near], .drag-source) > .terminal-split-tools, .terminal-split-tools:has(:focus-visible) { opacity: 1; pointer-events: auto; transition-duration: 0s; }
 .terminal-split-tools .icon-button { width: 24px; height: 24px; }
+/* The project's 「···」 button stands over the conversations where the right column folds, and where there is none. The tools of the split under it, the last of the first row,
+   stand beside it on its line: 4px before it, and before the sub-agent chip (up to 140px wide) where that shows. Under the manager's row (.has-positions) no split is beneath it. */
+@media (width < 1200px) { .focus-mode.has-team-column .project-panel.has-reading:not(.has-activity) .terminal-split-tools {
+  --beside-menu: calc(14.6px + 32px + 4px - var(--panel-pad)); --menu-line: calc(var(--panel-pad) + 1px); } }
+.focus-mode:not(.has-team-column) .project-panel.has-reading .terminal-split-tools { --beside-menu: calc(12px + 32px + 4px); --menu-line: calc(var(--panel-pad) + 5px); }
+@media (max-width: 1000px) { .project-panel.has-reading:not(.has-activity) > .panel-header:has(> .subagent-chip-anchor) ~ .panel-terminal-area .terminal-split-tools {
+  --beside-chip: 152px; } }
+@container style(--terminal-columns: 1) { .terminal-grid:not(.has-positions) > .terminal-slot:nth-child(1 of .terminal-slot:not([style*="display: none"])) > .terminal-split > .terminal-split-tools {
+  top: var(--menu-line, 6px); right: calc(var(--beside-menu, var(--beside-column, 16px)) + var(--beside-chip, 0px)); } }
+@container style(--terminal-columns: 2) { .terminal-grid:not(.has-positions) > .terminal-slot:nth-child(2 of .terminal-slot:not([style*="display: none"])) > .terminal-split > .terminal-split-tools {
+  top: var(--menu-line, 6px); right: calc(var(--beside-menu, var(--beside-column, 16px)) + var(--beside-chip, 0px)); } }
+@container style(--terminal-columns: 3) { .terminal-grid:not(.has-positions) > .terminal-slot:nth-child(3 of .terminal-slot:not([style*="display: none"])) > .terminal-split > .terminal-split-tools {
+  top: var(--menu-line, 6px); right: calc(var(--beside-menu, var(--beside-column, 16px)) + var(--beside-chip, 0px)); } }
+/* The column open over the conversations covers 364px of the panel: the tools of every split it reaches stand 4px before it, as long as they fit in their split. */
+.app-shell.has-team-over .project-panel.has-activity .terminal-split-tools { --beside-column: max(16px, min(364px + 4px - var(--panel-pad), 100% - 84px)); }
+@container style(--terminal-columns: 2) { .app-shell.has-team-over .project-panel.has-activity .terminal-slot:nth-child(odd of .terminal-slot:not([style*="display: none"])) .terminal-split-tools {
+  --beside-column: max(16px, 364px + 3px - var(--panel-pad) - 100%); } }
 .terminal-split-grip { display: grid; place-items: center; width: 20px; height: 24px; border-radius: var(--radius-control); color: var(--text-3); cursor: grab; touch-action: none; user-select: none; }
 .terminal-split-grip:hover { color: var(--text-1); background: var(--bg-hover); }
 .terminal-split-grip:active, .drag-source > .terminal-split-tools .terminal-split-grip { color: var(--text-1); background: var(--bg-selected); }

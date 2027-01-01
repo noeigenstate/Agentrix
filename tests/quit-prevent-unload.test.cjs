@@ -243,7 +243,7 @@ function mainStubs(env) {
     },
     './app/window-startup.cjs': {
       openMainWindow: (h, icon) => { env.windowStartup = h; return openMainWindow(h, icon); },
-      loadMainWindow: asyncNoop, registerLaunchRequests: () => ({ openInitial: noop, takeLaunchProject: () => null }),
+      startFailed: (_host, error) => env.ready.reject(error), loadMainWindow: asyncNoop, registerLaunchRequests: () => ({ openInitial: noop, takeLaunchProject: () => null }),
     },
     './app/process-lifecycle.cjs': {
       createProcessJob: () => ({ attach: () => false }),
@@ -354,7 +354,7 @@ async function mainWiringFixture(t) {
       win = this;
     }
     isDestroyed() { return destroyed; } isFullScreen() { return false; } isMinimized() { return false; } isFocused() { return true; }
-    setAppDetails() {} setTitle() {} flashFrame() {} show() {} hide() {} focus() {}
+    setAppDetails() {} setTitle() {} flashFrame() {} show() {} hide() {} focus() {} getWindowButtonPosition() { return null; } setWindowButtonPosition() {}
     close() {
       if (destroyed) return;
       const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };

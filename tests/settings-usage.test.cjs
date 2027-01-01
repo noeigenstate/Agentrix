@@ -65,7 +65,7 @@ test('the last line names each account beside its mark, and its tooltip tells th
     terminal, terminals: [terminal], info: null, open: false, onOpen() {} }));
   assert.match(html, /data-accounts="3"/); assert.match(html, /title="Claude · [^"]*\n[^"]*Antigravity · [^"]*\n[^"]*Codex · /);
   assert.deepEqual([...html.matchAll(/<svg class="[^"]*"[\s\S]*?<\/svg><span class="team-foot-name">([^<]+)<\/span> <b data-level="high">100%<\/b>/g)].map(([, name]) => name).sort(), ['Antigravity', 'Claude', 'Codex']);
-  const css = readCss('src/features/agents/team-work.css'), many = '.team-foot-accounts:not([data-accounts="1"], [data-accounts="2"])', narrow = '@container team-foot (max-width: 299px)';
+  const css = readCss('src/features/agents/team-work.css'), many = '.team-foot-accounts:not([data-accounts="1"], [data-accounts="2"])', narrow = '@container team-foot (max-width: 383px)';
   assert.equal(css.rule('.team-foot')['white-space'], 'nowrap'); assert.equal(css.rule('.team-foot-accounts svg').display, 'none');
   assert.equal(css.rule(`${many} > span > svg`, narrow).display, 'block');
   const name = css.rule(`${many} .team-foot-name`, narrow); assert.deepEqual([name.position, name.display], ['absolute', undefined], 'out of sight, not out of the words read aloud');
