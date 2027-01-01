@@ -42,6 +42,9 @@ function shell(remote, written, outputs) {
   return { sessions, session, print, resizes, log, exit: () => exits.forEach(fn => fn({ exitCode: 0 })), advance: time => { now += time; } };
 }
 
+// What a test holds up by hand, each as the call that lets it go on. The pane's cleanup lets go of all that is left.
+const heldUp = new Set();
+
 // Keep xterm's real parser, input events and answers. Only drawing needs a window.
 function pane(t, remote = false) {
   const noop = () => {}, observer = class { observe() {} disconnect() {} };
@@ -62,6 +65,16 @@ function pane(t, remote = false) {
       const deliver = () => pastes.forEach(listener => listener(packet));
       if (held) held.push(deliver); else deliver();
     } });
+  // Before stubGlobals, whose own cleanup takes the page away: a closed view still tells main how its clipboard read ended.
+  t.after(async () => {
+    t.mock.timers.reset();
+    for (const view of views.values()) view.dispose();
+    for (const letGo of heldUp) letGo();
+    heldUp.clear();
+    // xterm parses in a task of its own, which comes once every promise settled above has been followed to its end.
+    const last = new Terminal(); await parsed(last); last.dispose();
+    clearTimeout(session.flushTimer); session.gate.dispose();
+  });
   stubGlobals(t, {
     document: { documentElement: { dataset: {} } }, MutationObserver: observer,
     ResizeObserver: class extends observer { constructor(changed) { super(); hosts.push(changed); } },
@@ -79,7 +92,7 @@ function pane(t, remote = false) {
       syncTerminal: async (...args) => handlers['terminal:sync'](...args), resizeTerminal: async (...args) => handlers['terminal:resize'](...args),
       readClipboard: async () => ({ ok: true, value: 'echo 1\necho 2' }), clipboardImage: async () => ({ ok: true, value: '/tmp/picture.png' }),
     } }),
-  }, () => { for (const view of views.values()) view.dispose(); clearTimeout(session.flushTimer); session.gate.dispose(); });
+  });
   const side = () => (room.size === null ? 0 : 400);
   const element = () => ({ closest: () => null, setAttribute: noop, removeAttribute: noop, get clientWidth() { return side(); }, get clientHeight() { return side(); } });
   // changed: the panes that hear of it, all of them unless named. The others read it when they next fit.
@@ -140,7 +153,9 @@ const press = (term, code = 'KeyV') => term._core._customKeyEventHandler({ type:
 function clipboard() {
   const read = Promise.withResolvers();
   window.agentrix.readClipboard = () => read.promise;
-  return result => read.resolve(typeof result === 'string' ? { ok: true, value: result } : result);
+  const answer = result => read.resolve(typeof result === 'string' ? { ok: true, value: result } : result);
+  heldUp.add(() => answer(''));
+  return answer;
 }
 
 // Main's answers to the pastes made from here on. The view that pasted hears each before the test does.
@@ -155,7 +170,9 @@ const stop = '\x1b[z';
 function stall(term) {
   const reached = Promise.withResolvers(), resume = Promise.withResolvers();
   term.parser.registerCsiHandler({ final: 'z' }, () => { reached.resolve(); return resume.promise; });
-  return { reached: reached.promise, release: () => resume.resolve(true) };
+  const release = () => resume.resolve(true);
+  heldUp.add(release);
+  return { reached: reached.promise, release };
 }
 
 // Timers of this length wait until the returned function is called: it runs the oldest of them, or all. The rest run as ever.
@@ -170,6 +187,19 @@ function timeLimit(t, length = 2000) {
   t.mock.method(globalThis, 'clearTimeout', timer => { if (!waiting.delete(timer)) clear(timer); });
   return (count = waiting.size) => { for (const [timer, run] of [...waiting].slice(0, count)) { waiting.delete(timer); run(); } };
 }
+
+test('a clipboard read and a parser still held up as a test ends are over before its page goes', async t => {
+  const receipts = []; let parsedOn;
+  await t.test('a test that lets go of neither', async t => {
+    const { mount, close, print } = pane(t), term = mount(); await parsed(term);
+    const { reached } = stall(term); print(stop); await reached;
+    parsedOn = parsed(term);
+    window.agentrix.terminalSnapshotParsed = (_, receipt) => receipts.push(receipt.empty);
+    clipboard(); press(term); close(term);
+  });
+  assert.deepEqual(receipts, [true]);
+  await parsedOn;
+});
 
 for (const [name, chunks] of [
   ['standard', [cursor + status + device + '\x1b[4$p']],
