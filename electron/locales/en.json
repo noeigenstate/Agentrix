@@ -5229,6 +5229,7 @@
   "往上翻、加载更早的消息时，正在看的那一行不会动。": "The line you are reading stays where it is while earlier messages load.",
   "之前的 {agent} 对话没能接过来。换回 {agent} 后，可以在历史记录里打开它。": "The earlier {agent} conversation could not be taken over. Switch back to {agent} to open it from the history.",
   "总指挥没有切换 CLI，这条消息没有发出。请确认后再发一次。": "The orchestrator did not change CLI, so this message was not sent. Check it and send again.",
+  "没有切换到 {name}，这条消息没有发出。请确认后再发一次。": "The switch to {name} did not happen, so this message was not sent. Check it and send again.",
   "换总指挥接着聊": "Change the lead and carry on",
   "刚打开项目就换总指挥，原来的对话会交给新的总指挥，期间发出的消息按顺序送到它那里。": "Change the lead right after opening a project and the earlier conversation is handed to the new one. Messages sent in the meantime reach it in order.",
   "旧程序没反应也不用等": "No waiting for a silent program",

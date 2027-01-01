@@ -1809,9 +1809,10 @@ function createRouter({
   async function joinStart(id, run, automatic) {
     if (automatic && run.join) run.automatic = true;
     await run.promise;
+    const reopened = await run.reopening?.catch(() => null);
     if (automatic && (run.controller.signal.aborted || run.sessionId && !run.join)) return;
     if (run.error) throw run.error;
-    const runtimeSessionId = run.spec?.runtimeSessionId;
+    const runtimeSessionId = (reopened ?? run.spec)?.runtimeSessionId;
     current(id, runtimeSessionId);
     return { runtimeSessionId };
   }
@@ -2156,12 +2157,17 @@ function createRouter({
     })();
     try { await record.interrupting; } finally { record.interrupting = null; }
   }
-  function stopOpening(record) {
-    const id = record.spec.terminalId;
-    starting.get(id).controller.abort();
+  // A start, also one that opens the conversation once more for a seat saved meanwhile (redirectOpening).
+  const openingRun = id => starting.get(id) ?? redirecting.get(id);
+  async function stopOpening(record) {
+    const id = record.spec.terminalId, reopens = redirecting.has(id);
+    openingRun(id).controller.abort();
+    if (reopens) record.stopping = true;
+    // The program of that change is no session of the pane yet: it goes with the change.
+    const changed = reopens ? switches.forget(id) : null;
     sessions.delete(id);
     record.stream.publish('session.state', { state: 'stopped', reason: null });
-    return closeRecord(record);
+    await Promise.all([closeRecord(record), changed]);
   }
   async function start(id, options) {
     if (closed) throw new Error('session_closed');
@@ -2196,8 +2202,7 @@ function createRouter({
   }
   async function redirectOpening(id, run, record) {
     if (closed || record.disposed || record.stopping) throw new Error('session_closed');
-    const tag = {};
-    redirecting.set(id, tag);
+    redirecting.set(id, run);
     try {
       const liveRecord = () => record.roomReady && !record.releasing && !ended.has(runtimeStatus(record).state);
       const desiredRoute = () => {
@@ -2235,11 +2240,11 @@ function createRouter({
         if (current === record && !current.routing && revision(id) <= before + 1 && !(liveRecord() && sameRoute(record.spec, desired))) break;
       }
       if (closed || !current || current.disposed || current.stopping || record.stopping) throw new Error('session_closed');
-      if (redirecting.get(id) === tag) redirecting.delete(id);
+      if (redirecting.get(id) === run) redirecting.delete(id);
       settleStart(current.spec, null);
       return { runtimeSessionId: current.spec.runtimeSessionId };
     } finally {
-      if (redirecting.get(id) === tag) redirecting.delete(id);
+      if (redirecting.get(id) === run) redirecting.delete(id);
     }
   }
   function registerStart(run, lock, keptSegment) {
@@ -2317,7 +2322,7 @@ function createRouter({
         if (!superseded() && revision(id) === run.version) return await failStart(id, record, error, resume);
       }
       if (superseded()) { await closeRecord(record).catch(() => {}); throw new Error('session_closed'); }
-      if (revision(id) !== run.version) return await redirectOpening(id, run, record);
+      if (revision(id) !== run.version) return await (run.reopening = redirectOpening(id, run, record));
       opened(record, startup, resume, automatic && !isCardFocused(id));
       record.announced = false;
       failedStarts.delete(id);
@@ -2330,7 +2335,7 @@ function createRouter({
         ownerStop(record);
         routingApplied?.(spec);
       }
-      if (revision(id) !== run.version) return await redirectOpening(id, run, record);
+      if (revision(id) !== run.version) return await (run.reopening = redirectOpening(id, run, record));
       const reason = startup?.reason || decision.wire;
       publishPath(record, { previous: null, selected: wirePath(decision.path), reason });
       pathChanged(agent, decision.path, reason); run.release(); settleStart(spec, null); changed(requestedResume && remoteNative(spec) ? id : undefined);
@@ -3482,10 +3487,12 @@ function createRouter({
   function interrupt(id, runtimeSessionId, options) {
     if (options?.takeBack) return takeHeld(id, runtimeSessionId, options.takeBack);
     const record = current(id, runtimeSessionId);
+    // One that opens once more has no program to interrupt: its own has gone, and the next is no session of the pane yet.
+    const reopens = redirecting.has(id) && record.retiring, opens = starting.has(id) || reopens;
     ownerStop(record);
     record.givenAt = null;
     // A stop of the reply alone lets the owner's own words go on, so it holds nothing; one that ends a start leaves nothing to go on.
-    if (options?.keepQueue !== true || starting.has(id)) onOwnerStop?.(id, { opening: starting.has(id) });
+    if (options?.keepQueue !== true || opens) onOwnerStop?.(id, { opening: opens });
     // The orders held for a wake go back with a plain stop, and go on with one of the reply alone.
     if (options?.keepQueue !== true) {
       record.stops++;
@@ -3497,14 +3504,14 @@ function createRouter({
     }
     // Only a stop while it opens, reconnects or switches keeps the notices held for that; a round stopped later is woken by a member's end as before.
     if (startingPane(id) || reconnectingPane(id) || !settledPhase(id)) record.ownerInterrupted = true;
-    if ((record.announced || record.roomWait) && starting.has(id)) return stopOpening(record);
+    if (reopens || (record.announced || record.roomWait) && starting.has(id)) return stopOpening(record);
     // Each runtime has a default of its own: a plain stop always empties the queue.
     return record.runtime.interrupt({ keepQueue: options?.keepQueue === true });
   }
   // The stop button for a caller that knows only the pane, at work or not. A start under way ends with no session. False when nothing ran
   // and nothing was given that a turn could still begin with. byOwner: false where main gives a start up by itself, which is no stop of the owner's to remember.
   async function stopNow(id, { byOwner = true } = {}) {
-    const record = sessions.get(id), run = starting.get(id);
+    const record = sessions.get(id), run = openingRun(id);
     if (!run) {
       if (!record || !working(id) && rest(id) !== 'busy') return false;
       await interrupt(id, record.spec.runtimeSessionId);

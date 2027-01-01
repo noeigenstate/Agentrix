@@ -1476,18 +1476,23 @@ function endTakeover(deps, id, move = takenOver(deps).get(id)) {
   takenOver(deps).delete(id);
   deps.broadcast?.();
 }
-// How long the saved conversation's program may take to open it for a move. It counts from the program's start: a wait for its turn to start, for its server's
-// connection (launchRemote) or for the owner's sign-in there is not its silence. A sign-in is looked for again each SIGN_IN_MS.
-const MOVE_OPENS_MS = 20_000, SIGN_IN_MS = 1000;
+// How long the saved conversation's program may take to open it for a move. It counts from the program's last start: a wait for its turn to start, for its
+// server's connection (launchRemote) or for the owner's sign-in there is not its silence. A sign-in, or a lead chosen after that time, is looked for each LOOK_MS.
+const MOVE_OPENS_MS = 20_000, LOOK_MS = 1000;
 function signingIn(deps, id) {
   const { kind, ssh } = deps.findProject(id);
   return kind === 'ssh' && deps.sshAuth?.getPending().some(({ host }) => host === ssh?.host);
 }
 function timeTakeover(deps, id) {
-  const { clock } = takenOver(deps).get(id) ?? {};
-  if (!clock || clock.out || clock.timer) return;
+  if (!takenOver(deps).has(id)) return;
   const waits = signingIn(deps, id);
-  clock.timer = setTimeout(() => { clock.timer = null; (waits ? timeTakeover : giveUpOpening)(deps, id); }, waits ? SIGN_IN_MS : MOVE_OPENS_MS);
+  lookAfter(deps, id, waits ? LOOK_MS : MOVE_OPENS_MS, waits ? timeTakeover : giveUpOpening);
+}
+function lookAfter(deps, id, ms, look) {
+  const { clock } = takenOver(deps).get(id) ?? {};
+  if (!clock || clock.out) return;
+  clearTimeout(clock.timer);
+  clock.timer = setTimeout(() => { clock.timer = null; look(deps, id); }, ms);
   clock.timer.unref?.();
 }
 function holdTakeover(deps, id) {
@@ -1499,8 +1504,9 @@ function holdTakeover(deps, id) {
 function giveUpOpening(deps, id) {
   const move = takenOver(deps).get(id);
   if (!move || move.opened || move.clock.out) return;
-  // A lead changed back leaves nothing to move, and a sign-in to the server waits for the owner.
-  if (!movesTo(deps, id, move) || signingIn(deps, id)) return timeTakeover(deps, id);
+  // A sign-in to the server waits for the owner. A lead changed back leaves nothing to move, until the owner chooses another again.
+  if (signingIn(deps, id)) return timeTakeover(deps, id);
+  if (!movesTo(deps, id, move)) return lookAfter(deps, id, LOOK_MS, giveUpOpening);
   move.clock.out = true;
   // Should the chosen lead not start either, the saved conversation still opens with the next start of the app.
   const s = deps.sessions.get(id);

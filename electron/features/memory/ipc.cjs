@@ -5,6 +5,7 @@ const { isUtf8 } = require('node:buffer');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { stat } = require('node:fs/promises');
+const { setTimeout: pause } = require('node:timers/promises');
 const { isMainThread, parentPort, Worker, workerData } = require('node:worker_threads');
 const { retryFileOperation } = require('../../file-retry.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
@@ -22,6 +23,9 @@ const LEGACY_IMPORT_VERSION = 3;
 // The starts of the app that try a receipt again that the import could not read.
 const RECEIPT_RETRIES = 5;
 const REPLAY_INTERVAL = 1000;
+// Steps a locked record refused: how many runs and steps of a run are kept, the wait for the lock when a project closes
+// or, for all projects together, when the app quits, and the time between two looks at the quit.
+const HELD_STEP_RUNS = 64, HELD_STEPS = 600, LAST_STEPS_WAIT = 500, LAST_STEPS_LOOK = 20;
 const IDLE_CHECK_MS = 60_000;
 const ROOM_INDEX_DELAY_MS = 10_000;
 // The smallest page cache that keeps the index of the room lookups between two of them. SQLite's own is 2 MB.
@@ -496,7 +500,7 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
   const clearTimer = timers?.clearTimeout ?? clearTimeout;
   const requestSignal = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
   const spawnWorker = startWorker ?? (() => new Worker(__filename, { workerData: { memoryHost: true, userData, requestSignal } }));
-  let worker, id = 0, closing, toldGitMissing = false;
+  let worker, id = 0, closing, toldGitMissing = false, tellLater = null;
   const fail = (thread, cause) => {
     if (worker !== thread) return;
     worker = null;
@@ -514,6 +518,7 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
       const { id, result, error, warning } = message;
       if (warning) { report?.(warning); return; }
       if (message.log) { log?.(message.log); return; }
+      if (message.lateSteps) { tellLater?.(message.lateSteps); return; }
       const task = pending.get(id);
       if (!task) return;
       pending.delete(id);
@@ -622,9 +627,11 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
     return commitControlFact(() => openProjectMemory(project, 'control-fact', fact, cwd), report);
   }
   // A role's steps go to the memory thread like every other desktop write, so the main thread never opens the database
-  // for them. They are a view, not evidence: no durable queue, and a busy, closing or failed host gives null.
-  function appendRunSteps(runId, steps, { project, cwd, removed } = {}) {
+  // for them. They are a view, not evidence: no durable queue, and a closing or failed host gives null. So does a locked record,
+  // whose steps the thread keeps and writes later: `onLater` then hears `{ runId, revision, current }` once for each such write, of any run.
+  function appendRunSteps(runId, steps, { project, cwd, removed, onLater } = {}) {
     if (project?.kind !== 'local' || closing) return Promise.resolve(null);
+    tellLater = onLater ?? tellLater;
     return openProjectMemory(project, 'run-steps', { runId, steps, ...(removed?.length && { removed }) }, cwd).catch(() => null);
   }
   // Called when a project leaves the workspace: the memory thread closes its database connections and file watches after the
@@ -700,7 +707,50 @@ function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
   return restored;
 }
 
-function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report, onOpened }) {
+// The step batches a locked record refused, joined by run in arrival order, until the record takes them. They are a view of
+// the run, so they wait in memory alone and the oldest go past the limits. `onLater` hears of each write of kept steps.
+function createHeldSteps(appendRunSteps, onWritten, onLater) {
+  const held = new Map();
+  const trim = entries => { while (entries.size > HELD_STEPS) entries.delete(entries.keys().next().value); };
+  function hold(dbPath, { runId, steps, removed = [] }, place) {
+    const key = dbPath + '\0' + runId, run = held.get(key) ?? { dbPath, runId, steps: new Map(), removed: new Set() };
+    if (!held.has(key) && held.size >= HELD_STEP_RUNS) held.delete(held.keys().next().value);
+    held.set(key, Object.assign(run, { place }));
+    for (const step of steps) { run.steps.set(step.id, step); run.removed.delete(step.id); }
+    for (const id of removed) { run.steps.delete(id); run.removed.add(id); }
+    trim(run.steps);
+    trim(run.removed);
+  }
+  // False while the record still refuses them.
+  function flush(db) {
+    for (const [key, run] of held) {
+      if (run.dbPath !== db.dbPath) continue;
+      let result;
+      try { result = appendRunSteps(db, run.runId, [...run.steps.values()], [...run.removed]); }
+      catch { held.delete(key); continue; } // Refused for its content, as it would be each time.
+      if (!result) return false;
+      held.delete(key);
+      onWritten(run.dbPath);
+      onLater?.({ runId: run.runId, ...result });
+    }
+    return true;
+  }
+  return {
+    flush,
+    has: dbPath => [...held.values()].some(run => run.dbPath === dbPath),
+    // Where the kept steps belong, also once their project left the workspace.
+    places: () => [...held.values()].map(run => run.place),
+    write(db, data, keep, place) {
+      // Behind refused steps a batch is only checked, and waits with them.
+      const result = appendRunSteps(flush(db) ? db : null, data.runId, data.steps, data.removed);
+      if (result) onWritten(db.dbPath);
+      else if (keep) hold(db.dbPath, data, place);
+      return result;
+    },
+  };
+}
+
+function createMemoryScopeResolver({ userData, storage, dbs, backups, heldSteps, rebuildFromBackup, legacySources, applySpoolOperation, report, onOpened }) {
   const locations = createLocationCache(256), verified = new Map(), active = new Map(), warned = new Map(), touched = new Set(), retrying = new Set();
   // Worktrees and subdirectories share the same database. Even a project using only direct reads keeps it open.
   const projectKey = scope => scope.projectId ?? (scope.remote ? scope.folder : scope.cwd);
@@ -802,6 +852,8 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   }
 
   function replay({ db, spoolDir }) {
+    // A run's refused steps go in before its queued end.
+    if (!heldSteps.flush(db)) return { applied: 0, failed: 1 };
     const result = storage.drainSpool(db, spoolDir, applySpoolOperation.bind(null, db));
     if (result.corrupt || result.replaced) Object.assign(db, { available: false, reason: result.corrupt ? 'memory_db_corrupt' : 'memory_db_replaced' });
     if (result.applied) backups.markDirty(db.dbPath);
@@ -825,25 +877,42 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     for (const dbPath of candidates()) {
       const { spoolDir, busy, recovering } = active.get(dbPath);
       if (!busy && !recovering && !recovery.waiting(dbPath) && dbs.get(dbPath)?.available !== false
-        && !storage.hasQueuedWrites(spoolDir)) retrying.delete(dbPath);
+        && !heldSteps.has(dbPath) && !storage.hasQueuedWrites(spoolDir)) retrying.delete(dbPath);
     }
     return retrying.size > 0;
   }
 
-  // Exit sweeps every project once; a retry tick only the candidates.
-  function sweep(onOpen, everyProject = false) {
-    for (const dbPath of everyProject ? [...active.keys()] : candidates()) {
-      const entry = active.get(dbPath);
-      if (entry.lastWriter == null || !entry.users.size || recovery.waiting(dbPath)) continue;
-      const { scope, location } = currentProject(entry), { spoolDir, busy, recovering } = entry;
-      const queued = storage.hasQueuedWrites(spoolDir);
-      if (!queued && !busy && !recovering && dbs.get(location.dbPath)?.available !== false) continue;
-      try {
-        const opened = open(scope, location);
-        if (queued && opened.db.available) replay(opened);
-        recoverHandbacks(opened);
-        if (opened.fresh && opened.db.available) onOpen?.(opened.db, scope, location);
-      } catch { /* The files remain available for another attempt. */ }
+  function retryProject(dbPath, onOpen, quitting = false) {
+    const entry = active.get(dbPath);
+    if (entry?.lastWriter == null || !entry.users.size || recovery.waiting(dbPath)) return;
+    const { scope, location } = currentProject(entry), { spoolDir, busy, recovering } = entry;
+    const queued = storage.hasQueuedWrites(spoolDir), held = heldSteps.has(dbPath);
+    if (!queued && !held && !busy && !recovering && dbs.get(location.dbPath)?.available !== false) return;
+    try {
+      const opened = open(scope, location);
+      // Throws at once while the record is locked: a batch would wait for the lock, and every other project with it.
+      if (quitting && held && opened.db.available) storage.runInTx(opened.db, () => {});
+      if (opened.db.available) queued ? replay(opened) : heldSteps.flush(opened.db);
+      recoverHandbacks(opened);
+      if (opened.fresh && opened.db.available) onOpen?.(opened.db, scope, location);
+    } catch { /* The files remain available for another attempt. */ }
+  }
+  function sweep(onOpen) {
+    for (const dbPath of candidates()) retryProject(dbPath, onOpen);
+  }
+  // At the quit every project is tried once, then those whose record still refuses kept steps, in turns until the one deadline.
+  // A project that left the workspace with kept steps is opened again for them, unless its record is gone.
+  async function lastSweep(deadline) {
+    for (const { scope, location } of heldSteps.places()) {
+      if (active.get(location.dbPath)?.users.size || !fs.existsSync(location.dbPath)) continue;
+      remember(scope, location).lastWriter = projectKey(scope);
+    }
+    let left = [...active.keys()];
+    for (;;) {
+      for (const dbPath of left) retryProject(dbPath, undefined, true);
+      left = left.filter(dbPath => heldSteps.has(dbPath) && !recovery.waiting(dbPath));
+      if (!left.length || performance.now() >= deadline) return;
+      await pause(LAST_STEPS_LOOK);
     }
   }
   // Where a database's run liveness is read: the team board beside a local project, never for an SSH copy.
@@ -865,10 +934,15 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     recoverHandbacks(opened);
     return opened.db;
   }
-  // A write queued without opening a project here (the idle check's own failed write) makes it a candidate again.
+  // Whether a database that did not open was only locked or is being rebuilt.
+  function opensLater(dbPath) {
+    const entry = active.get(dbPath);
+    return Boolean(entry?.busy || entry?.recovering);
+  }
+  // A write queued without opening a project here (the idle check's own failed write) makes it a candidate again, as refused steps do.
   function markQueued(dbPath) {
     const entry = active.get(dbPath);
-    if (!entry || !storage.hasQueuedWrites(entry.spoolDir)) return false;
+    if (!entry || !heldSteps.has(dbPath) && !storage.hasQueuedWrites(entry.spoolDir)) return false;
     touched.add(dbPath);
     return true;
   }
@@ -881,7 +955,8 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, leavesWith, detach, abandoned, forget };
+  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, lastSweep, needsRetry, placeOf, idleConnection,
+    opensLater, markQueued, remember, leavesWith, detach, abandoned, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -1379,6 +1454,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     roleRunning, getDb: key => resolver.idleConnection(key), hasIncoming: options.hasIncoming,
     idleMs: options.idleMs, warn: options.warn, clock: options.clock, onTick: options.onTick,
   });
+  const heldSteps = createHeldSteps(appendRunSteps, dbPath => idle.track(dbPath, { written: true }), options.onLateSteps);
   const gitSync = createGitSync(backups, dbPath => resolver.abandoned(dbPath));
   const imports = createLegacyImports(userData, modules, backups);
   const clock = { ...systemClock, ...options.clock };
@@ -1387,7 +1463,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     getDb: key => dbs.get(key), hasIncoming: options.hasIncoming, delayMs: options.roomIndexDelayMs, clock,
   });
   const resolver = createMemoryScopeResolver({
-    userData, storage, dbs, backups, legacySources: imports.sources, applySpoolOperation, report, onOpened: roomIndex.add,
+    userData, storage, dbs, backups, heldSteps, legacySources: imports.sources, applySpoolOperation, report, onOpened: roomIndex.add,
     async rebuildFromBackup(dbPath, ...args) {
       reads.drop(dbPath);
       const writer = dbs.get(dbPath);
@@ -1402,7 +1478,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       } finally { done(); }
     },
   });
-  const { open, replay, recoverHandbacks, sweep, needsRetry } = resolver;
+  const { open, replay, recoverHandbacks, sweep, lastSweep, needsRetry } = resolver;
   // The requests that hold each database's connection across an await. A release closes the connection only once none does.
   const holds = new Map();
   const pendingUses = dbPath => [...(holds.get(dbPath) ?? []), ...imports.pending(dbPath)];
@@ -1491,12 +1567,12 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
     if (!opened) return withoutPlace(op, data);
-    if (opened.db.reason === 'memory_db_recovering' && op !== 'write') return recovering(op);
+    if (opened.db.reason === 'memory_db_recovering' && op !== 'write' && op !== 'run-steps') return recovering(op);
     const done = hold(opened.db.dbPath);
     try { return await serve(op, data, scope, opened, waits); }
     finally {
       done();
-      if (queue.queued(opened.spoolDir)) markQueued(opened.db.dbPath);
+      if (heldSteps.has(opened.db.dbPath) || queue.queued(opened.spoolDir)) markQueued(opened.db.dbPath);
     }
   }
 
@@ -1515,6 +1591,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     // Opening a project closes the runs whose helper is gone, so start-up and every reader see them ended.
     if (fresh && db.available && !db.readOnly) {
       const now = Date.now();
+      heldSteps.flush(db);
       try { roleRunLive(db, placeOf(db.dbPath), now, liveDeps, now - process.uptime() * 1000); } catch {}
     }
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening, !!readRun) : null;
@@ -1526,13 +1603,9 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       }
       return result;
     }
-    if (!db.available) return unavailable(op);
     // Messages are taken in arrival order and this runs without awaiting, so one run's batches are written in order.
-    if (op === 'run-steps') {
-      const result = appendRunSteps(db, data.runId, data.steps, data.removed);
-      if (result) idle.track(db.dbPath, { written: true });
-      return result;
-    }
+    if (op === 'run-steps') return heldSteps.write(db, data, db.available || resolver.opensLater(db.dbPath), { scope, location });
+    if (!db.available) return unavailable(op);
     if (op === 'control-fact') {
       // null asks the worker to consume the already durable queue entry. A fact asks for a direct SQLite fallback.
       const result = data === null ? replay(opened) : createMemoryWriter(db, { spoolDir: null }).run_fact(data);
@@ -1651,13 +1724,15 @@ function createMemoryOperations(userData, modules, report, options = {}) {
           if (state.users.size && dbs.get(dbPath)?.available) void backups.watch(dbPath);
           continue;
         }
-        // No request can take the connection between the last check and close.
+        // No request can take the connection between the last check and close. Steps still refused wait for the next opening or the quit.
+        const db = dbs.get(dbPath);
+        if (db?.available && db.isOpen && heldSteps.has(dbPath)) storage.waitForMemoryWrite(db, () => heldSteps.flush(db), LAST_STEPS_WAIT);
         idle.forget(dbPath);
         backupErrors.forget(dbPath);
         resolver.forget(dbPath);
         queue.forget(state.spoolDir);
         reads.drop(dbPath);
-        try { dbs.get(dbPath)?.close(); } catch { /* Already closed. */ }
+        try { db?.close(); } catch { /* Already closed. */ }
         dbs.delete(dbPath);
         retry.sync();
         return true;
@@ -1676,12 +1751,13 @@ function createMemoryOperations(userData, modules, report, options = {}) {
 
   return async function operate(op, data, scope) {
     if (op === 'flush') {
+      const deadline = performance.now() + LAST_STEPS_WAIT;
       idle.dispose();
       retry.dispose();
       roomIndex.dispose();
       try {
         await imports.flush();
-        sweep(undefined, true);
+        await lastSweep(deadline);
         await backups.flushAll(data);
       } finally { backups.dispose(); backupErrors.clear(); reads.dispose(); }
       return true;
@@ -1704,6 +1780,7 @@ if (!isMainThread && workerData?.memoryHost) {
     ...require('./legacy-files.cjs'), ...require('./legacy-cleanup.cjs') },
     warning => parentPort.postMessage({ warning }), {
       idleMs: workerData.idleCheckMs, log: line => parentPort.postMessage({ log: line }),
+      onLateSteps: lateSteps => parentPort.postMessage({ lateSteps }),
       onTick: workerData.notifyIdleTick ? info => parentPort.postMessage({ type: 'memory_idle_tick', ...info }) : null,
       hasIncoming: () => Boolean(signal && Atomics.load(signal, 0) > seenRequests),
     });

@@ -65,7 +65,7 @@ import type { Position } from '../../shared/position-panes.ts';
 import { DecisionWord, requestWait, WAIT_WORDS } from '../../shared/wait-words.ts';
 import { joinButton, relayBar, relayed, researcherHints, stopAsked, watchStops } from '../../shared/position-bar.ts';
 import { answerTold, consoleCheck, cutOffWords, endedWords, errorWords, keptReason, knownCause, moveTarget, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalReason, refusalWords,
-  leftBehindWords, returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
+  keptFor, leftBehindWords, meantLead, returnedWords, switchLine, toldBy, turnFacts, turnFailed, unexplained } from './native-words';
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
 // Both are skipped while their props stay the same: typing in the box or the session's own news redraws neither.
@@ -390,7 +390,6 @@ function useDrafts(terminalId: string, handoff: Handoff) {
 // What the owner sends while this conversation opens only to move to the lead they chose since (native-store.ts LeadMove). It waits whole among the unsent drafts as
 // a pane's first message does, and goes in order from that lead's own view once that one takes messages, its access shown (openFirst). Where the move fails or none
 // begins it is the owner's again with the reason, and this lead gets none of it. ended: why this session is over, left out while it is not.
-const NOT_MOVED = '总指挥没有切换 CLI，这条消息没有发出。请确认后再发一次。';
 // Those drafts by terminal, with when each was sent. A lead that begins without this conversation has another one in the room (CONVERSATION_LEFT), where no draft goes by
 // itself any more: these were sent for that lead, so they wait for it again.
 const leadDrafts = new Map<string, Map<string, number>>();
@@ -419,7 +418,8 @@ function useLeadWords(terminalId: string, kind: AgentProvider, move: LeadMove | 
   useLayoutEffect(() => {
     if (!move || to || !away && ended === undefined) return;
     const state = change ?? move.change, failed = state?.phase === 'stable' && state.outcome !== 'switched' ? state.reason : ended;
-    giveBackFirst(terminalId, keptReason(failed) || NOT_MOVED); endLeadMove(terminalId);
+    const lead = state?.phase === 'stable' && state.outcome !== 'switched' && state.toAgent || move.to;
+    giveBackFirst(terminalId, keptFor(lead, keptReason(failed) || 'lead_not_moved')); endLeadMove(terminalId);
   }, [move, to, away, ended]);
   return { to, hold };
 }
@@ -431,6 +431,7 @@ function giveBackFirst(terminalId: string, reason: string) {
     .map(({ waits: _, first: __, stands: ___, ...draft }) => ({ ...draft, kept: true, why: { ...draft.why, [LEAD]: reason } })));
 }
 
+const agentLabel = (agent: AgentProvider) => adapterOf(agent)?.manifest.label ?? agent;
 // The lead's way is empty, so a draft marked for the lead alone still differs from one with no mark.
 const seatsOf = ({ targets }: Draft) => JSON.stringify(targets.map(wayOf));
 // A draft a mark was put on and taken back from is the message it was before again, with the send it came back from and why, as long as nothing else of it
@@ -530,9 +531,27 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const writable = (locked || canSend(model)) && !actions.renewing && !toManager;
   // While the session moves to another CLI a message goes to main, which holds it for the CLI and access the line at the box names (move.to).
   const move = locked && !actions.renewing && !toManager ? moveTarget(change) : null, sendable = accepts || !!move?.to, moveId = `native-move-${terminalId}`;
-  const working = !over && (isWorking(model) || model.compacting || !!waitingFor), waiting = model.session?.state === 'waiting';
+  const inTurn = isWorking(model) || model.compacting, working = !over && (inTurn || !!waitingFor), waiting = model.session?.state === 'waiting';
+  // The lead the owner's words wait for while this conversation only opens for its move, or its silent program is being ended: the stop calls that lead's start off.
+  const awaited = entry.leadMove?.about && !locked && !toManager && (over || !inTurn) ? leadWords.to : null;
+  // That stop, with main's answer to it. As the session ends the pane is the owner's box again at once (terminal/LeadStart): what waited is back with why, the typing goes
+  // on, and nothing starts there by itself. One that left the session open, or moving, is over.
+  const [calledOff, callOff] = useState<{ lead: AgentProvider; answer: Promise<unknown> } | null>(null);
+  const giveBack = (lead: AgentProvider) => giveBackFirst(terminalId, keptFor(lead, 'interrupted'));
+  useLayoutEffect(() => {
+    if (!calledOff) return;
+    if (!over || locked) { if (open || locked) callOff(null); return; }
+    giveBack(calledOff.lead); endLeadMove(terminalId);
+    if (input.current?.closest('.reading-view')?.contains(document.activeElement)) input.current.focus();
+    leaveEnded(calledOff.answer);
+  }, [calledOff, over, open, locked]);
+  // The ended view goes, and the pane is a box without a conversation. stopped: main's answer to the stop that ended it, which also holds the pane's own start.
+  const leaveEnded = (stopped?: Promise<unknown>) => {
+    window.dispatchEvent(new CustomEvent('agentrix:start-called-off', { detail: { terminalId, stopped } }));
+    leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId);
+  };
   // Background work can wait for the owner after the turn has ended: it is stopped as a turn is.
-  const stoppable = working || waiting;
+  const stoppable = working || waiting || !!awaited, canStop = accepts || !!awaited;
   // The round the owner stopped, until it ends: the stop is told the moment it is asked, and can be pressed again as long as the round goes on.
   // A stop main has not answered in STOP_MS is told no more. newestStop: the only one whose answer counts; none once the work ended, so a round without a
   // number hands none on to the next.
@@ -691,7 +710,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Main may have released this session's process: it is woken as the owner turns to the card, once for a visit to the box and at once for what is done
   // outside it (a picture dropped, a dictation, the card opened). Never by a drawing, the pointer or a scroll.
   const inBox = useRef(false), wakeUp = () => { if (!inBox.current) { retried(); warmSession(terminalId); } };
-  const enter = () => { wakeUp(); inBox.current = true; boxFocused(terminalId, true); }, leave = () => { inBox.current = false; boxFocused(terminalId, false); };
+  const enter = () => { if (writable) wakeUp(); inBox.current = true; boxFocused(terminalId, true); }, leave = () => { inBox.current = false; boxFocused(terminalId, false); };
   useEffect(() => { if (autoFocus && !toManager) wakeUp(); }, [autoFocus]);
   // A box taken off the page loses the focus without a word of it.
   useLayoutEffect(() => () => boxFocused(terminalId, false), [terminalId]);
@@ -731,7 +750,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     // One held for a move waits among the unsent ones, not in the conversation it leaves.
     if (!sending.move) setSent(list => [...list, { id, text: value, images: pictures.length ? pictures : undefined, at: Date.now() }]);
     const result = await bridge.send(terminalId, sessionId, id, value, pictures.length ? pictures : undefined, ...(sending.move ? [sending.move] as const : [])).catch(failure);
-    const problem = refusalWords(result, agent);
+    const problem = refusalWords(result, sending.move ? agentLabel(sending.move.agent) : agent);
     if (problem !== null) setSent(list => list.filter(message => message.id !== id));
     const told = answerTold(result);
     answerSend(sending, LEAD, told, problem === null ? undefined : refusalReason(result));
@@ -926,19 +945,27 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const interrupt = async (options?: { keepQueue: true }) => {
     const ask: StopAsk = newestStop.current = { round: roundKey }, background = !working;
     setStopAsk(ask);
-    const bridge = nativeBridge(), result = await (options ? bridge?.interrupt(terminalId, sessionId, options) : bridge?.interrupt(terminalId, sessionId))?.catch(failure);
+    // At once: main lets the session go before it answers, and this view with it.
+    if (awaited) giveBack(awaited);
+    const bridge = nativeBridge(), answer = (options ? bridge?.interrupt(terminalId, sessionId, options) : bridge?.interrupt(terminalId, sessionId))?.catch(failure);
+    if (awaited) callOff({ lead: awaited, answer: Promise.resolve(answer) });
+    const result = await answer;
+    // With what was sent since, where the session goes on. A program slow to exit is a refusal too, though the stop has ended its session and this view goes.
+    const ended = !!awaited && isOver(last.current.model);
+    if (awaited && !ended) { if (result?.ok) giveBack(awaited); else callOff(null); }
     const newest = newestStop.current === ask;
     if (newest) setStopAsk(current => current && result?.ok ? { ...current, answered: true } : null);
     // The stop takes back the request before main answers, which ends the wait: that background work was not stopped is told all the same.
-    if ((newest || background) && result && !result.ok) setError(errorWords(result.error));
+    if ((newest || background) && result && !result.ok) (ended ? onError : setError)(errorWords(result.error));
   };
   const stop = () => interrupt();
   const keyed = useSteady((event: KeyboardEvent<HTMLTextAreaElement>) => {
     pressAt.current = event.timeStamp;
     if (event.nativeEvent.isComposing) return;
+    if (!writable) { if (event.key === 'Escape' && canStop && stoppable) { event.preventDefault(); void stop(); } return; }
     if (mentions.keys(event) || palette.keys(event)) return;
     if (!palette.open) {
-      if (event.key === 'Escape') { if (stoppable && accepts) { event.preventDefault(); void stop(); } return; }
+      if (event.key === 'Escape') { if (stoppable && canStop) { event.preventDefault(); void stop(); } return; }
       if (recall.keys(event)) return;
     }
     if (event.key !== 'Enter' || event.shiftKey) return;
@@ -959,9 +986,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const selected = useSteady(() => { if (textNow().includes('@')) mentions.trackCaret(); }), dictating = useSteady(() => { wakeUp(); dictated.current = holdBox(terminalId); });
   const aria = composerAria(palette, mentions), listener = useMemo(() => <DictationStart terminalId={terminalId} onStart={dictating} />, [terminalId, dictating]);
   const words = useMemo(() => <BoxWords terminalId={terminalId} walked={walked} input={input} onTyped={heard}>
-    <textarea ref={input} rows={1} value={text} disabled={!writable} aria-label={t('给 {name} 发消息', { name: agent })} {...aria} placeholder={hint}
+    <textarea ref={input} rows={1} value={text} disabled={!writable && !awaited} readOnly={!writable} aria-label={t('给 {name} 发消息', { name: agent })} {...aria} placeholder={hint}
       {...fullHint} onChange={changed} onFocus={focused} onBlur={blurred} onKeyDown={pressed} onSelect={selected} onPaste={pasted} />
-  </BoxWords>, [terminalId, walked, text, writable, agent, hint, currentLanguage(), JSON.stringify([aria, fullHint])]); // eslint-disable-line react-hooks/exhaustive-deps -- by value
+  </BoxWords>, [terminalId, walked, text, writable, !!awaited, agent, hint, currentLanguage(), JSON.stringify([aria, fullHint])]); // eslint-disable-line react-hooks/exhaustive-deps -- by value
   // An unsent draft returns to the box whole, by the owner's click; what the box holds then takes its place among the unsent ones.
   const take = (id: string) => { takeUnsent(terminalId, id); settle(); };
 
@@ -1074,16 +1101,18 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const boxNotes = [mayHaveArrived(shown) && maybe, picturesLost(shown, t), readsLost(shown, t),
     leftOut?.id === shown.id && t('找不到 {names}，没有带回。', { names: leftOut.names })].filter(Boolean);
   // A reason is never left out: words told in full above the list are pointed to.
-  const unsentWords: UnsentWords = { t, lead: speaker.name, alerts: true, wayOf, unsure, labelOf: target => memberLabel(target, t),
+  // A message that came back names the lead it was for, whoever leads by now.
+  const wordsFor = (item: Draft, meant = meantLead(item), tool = meant ?? agent): UnsentWords => ({ t, lead: meant ?? speaker.name,
+    alerts: true, wayOf, unsure, labelOf: target => memberLabel(target, t),
     missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
     reasonOf: (kept, { name, lead, unknown }) => {
-      const words = returnedWords(kept, lead ? agent : name);
-      return unknown ? words : toldAtEnd(words) || !words && lead && startLine ? t('原因见上方提示。') : words ?? unexplained(lead ? agent : '');
-    } };
-  const about = (item: Draft) => [aboutUnsent(item, unsentWords), attachedWords(item, t)].filter(Boolean).join(' · ');
+      const words = returnedWords(kept, lead ? tool : name);
+      return unknown ? words : toldAtEnd(words) || !words && lead && startLine ? t('原因见上方提示。') : words ?? unexplained(lead ? tool : '');
+    } });
+  const about = (item: Draft) => [aboutUnsent(item, wordsFor(item)), attachedWords(item, t)].filter(Boolean).join(' · ');
   const rows = unsent.map((item): UnsentRow => ({ id: item.id, words: item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), about: about(item),
-    waiting: waitsFor(item, t, leadWords.to ? t('等切换到 {agent} 后自动发送。', { agent: adapterOf(leadWords.to)!.manifest.label }) : t('正在启动 {name}…', { name: agent })),
-      unread: item.unread && savedWords(item.unread, t), why: whyUnsent(item, unsentWords), take: writable ? () => take(item.id) : undefined }));
+    waiting: waitsFor(item, t, leadWords.to ? t('等切换到 {agent} 后自动发送。', { agent: agentLabel(leadWords.to) }) : t('正在启动 {name}…', { name: agent })),
+      unread: item.unread && savedWords(item.unread, t), why: whyUnsent(item, wordsFor(item)), take: writable ? () => take(item.id) : undefined }));
   const takeMoved = async (sending: Sent) => {
     const result = await nativeBridge()?.interrupt(terminalId, sessionId, { takeBack: sending.messageId }).catch(failure);
     if (result?.ok && (result.value as { takenBack?: boolean } | null)?.takenBack) { takeHeld(sending); settle(); input.current?.focus(); }
@@ -1092,10 +1121,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   rows.push(...heldSends(terminalId).map((sending): UnsentRow => {
     const { draft, messageId, move: to } = sending, lead = draft.targets.filter(target => target.lead);
     return { id: messageId, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, speaker.lead, speaker.members), about: about({ ...draft, targets: lead }),
-      waiting: t('等切换到 {agent} 后自动发送。', { agent: adapterOf(to!.agent)?.manifest.label ?? to!.agent }), why: '', take: () => void takeMoved(sending) };
+      waiting: t('等切换到 {agent} 后自动发送。', { agent: agentLabel(to!.agent) }), why: '', take: () => void takeMoved(sending) };
   }));
   const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing || actions.reopening}
-    onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
+    onClick={() => leaveEnded()}>{t('开始新的对话')}</button>;
   // A Researcher that does not run leaves the owner nobody to write to.
   const join = position === 'researcher' && joinButton(t, projectId, onError);
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}${mentions.open ? ' is-listing' : ''}`} data-agent={kind} data-native-session={sessionId} {...area}>
@@ -1143,7 +1172,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={16} disabled={!writable} onError={setError} />
       {listener}
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
-      {stoppable && <button type="button" className="icon-button" disabled={!accepts} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
+      {stoppable && <button type="button" className="icon-button" disabled={!canStop} title={stopping ? t('正在停止') : t('中断（Esc）')} aria-label={t('中断（Esc）')}
         aria-busy={stopping} onClick={() => void stop()}>{stopping ? <CircleNotch size={16} className="loading-spinner" /> : <Stop size={16} weight="fill" />}</button>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} aria-describedby={move ? moveId : undefined} 
         disabled={!sendable || !(text.trim() || carried.length || clip || files.length)}

@@ -282,6 +282,61 @@ test('a lead changed back while its silent program ends opens the saved conversa
   assert.deepEqual([m.opened, m.left(), m.told()], [[['codex', SAVED], ['codex', SAVED]], null, null]);
 });
 
+// The lead is changed back while the program is silent: the seat's model reaches the pane, which opens the conversation in a second program.
+async function openedAgain(t, begins, options) {
+  const m = await silent(t, begins, { found: ALL, ...options });
+  m.pass(10); m.r.choose(CODEX);
+  void m.deps.nativeSessions.applyRouting('p', { ...CODEX, fast: false });
+  await m.until(() => m.runs.length > 2, 'the conversation opens once more');
+  assert.deepEqual(m.runs, ['codex starts', 'codex gone', 'codex starts']);
+  return m;
+}
+const AGAIN = ['codex starts', 'codex gone', 'codex starts'];
+
+test('a lead changed back and on again takes over 20 seconds after the last program start, whoever began it', async t => {
+  for (const begins of [CLICK, RESTORE, [RESTORE, CLICK], [CLICK, RESTORE]]) for (const [to, seat] of [['claude', CLAUDE], ['agy', AGY]]) for (const inTime of [true, false]) {
+    const m = await openedAgain(t, begins);
+    m.r.choose(seat);
+    m.pass(inTime ? 19.9 : 20);
+    if (inTime) m.gate.resolve();
+    await m.start;
+    assert.deepEqual([m.runs, m.left()], inTime ? [AGAIN, null] : [[...AGAIN, 'codex gone', `${to} starts`], 'codex']);
+    if (inTime) assert.ok(m.moves.length > 0);
+    else assert.deepEqual([m.opened.at(-1), m.told(), m.deps.startupErrors.size], [[to, null], null, 0]);
+  }
+});
+
+test('a lead chosen again once the 20 seconds are over takes over at once, and none while it stays changed back', async t => {
+  const m = await openedAgain(t, CLICK);
+  m.pass(30);
+  assert.deepEqual(m.runs, AGAIN);
+  m.r.choose(CLAUDE); m.pass(1); await m.start;
+  assert.deepEqual([m.runs, m.left()], [[...AGAIN, 'codex gone', 'claude starts'], 'codex']);
+});
+
+test('the window’s Stop while the second program is silent ends it, and no other program starts', async t => {
+  for (const channel of ['native:interrupt', 'native:stop']) {
+    const m = await openedAgain(t, CLICK), { runtimeSessionId } = m.deps.nativeSessions.snapshot('p');
+    m.r.choose(CLAUDE);
+    const stopped = m.handlers.get(channel)('p', runtimeSessionId);
+    await assert.rejects(m.start, /session_closed/);
+    await stopped; m.pass(60);
+    assert.deepEqual([m.runs, m.told()], [[...AGAIN, 'codex gone'], null], channel);
+  }
+});
+
+test('the window’s Stop while the second silent program ends is taken as well', async t => {
+  const ends = Promise.withResolvers();
+  let ending = null;
+  const m = await openedAgain(t, CLICK, { ends: { then: (...on) => Promise.resolve(ending).then(...on) } });
+  const { runtimeSessionId } = m.deps.nativeSessions.snapshot('p');
+  ending = ends.promise; m.r.choose(CLAUDE); m.pass(20);
+  const stopped = m.handlers.get('native:stop')('p', runtimeSessionId); void Promise.resolve(stopped).catch(() => {});
+  ends.resolve(); await stopped;
+  await assert.rejects(m.start, /session_closed/);
+  assert.deepEqual(m.runs, [...AGAIN, 'codex gone']);
+});
+
 test('the window’s Stop while the silent program ends is taken, and no other program starts', async t => {
   for (const channel of ['native:interrupt', 'native:stop']) {
     const ends = Promise.withResolvers(), m = await silent(t, CLICK, { ends: ends.promise }), { runtimeSessionId } = m.deps.nativeSessions.snapshot('p');

@@ -8,14 +8,15 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { appendRunSteps, createMemoryWriter } = require('../electron/features/memory/write.cjs');
-const { createMainMemory, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
+const { createMainMemory, createMemoryOperations, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
 const { foldSteps, progressOf } = require('../electron/features/run-steps/run-steps.mjs');
 const { stepRedactor } = require('../electron/features/run-steps/redact.cjs');
 
-function location(t) {
+function location(t, close) {
   const base = fs.realpathSync.native(os.tmpdir());
   const dir = fs.mkdtempSync(path.join(base, 'agentrix-run-steps-'));
-  t.after(() => {
+  t.after(async () => {
+    await close?.();
     assert.equal(path.dirname(path.resolve(dir)), base);
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -326,4 +327,83 @@ test('the window reads a run through the main memory host; an SSH project answer
   assert.deepEqual((await read('local', 'run-g')).steps.map(item => item.id), ['a', 'b']);
   assert.ok(await memory.appendRunSteps('run-g', [], { project: projects.local, cwd, removed: ['b'] }));
   assert.deepEqual((await read('local', 'run-g')).steps.map(item => item.id), ['a']);
+});
+
+// The memory thread's operations on one project, with another connection that can lock its record and the one-second retry driven by hand.
+// `written` lists in order what reached the record: the step ids of each accepted batch and the ends of runs.
+function lockable(t) {
+  const opened = [], real = require('../electron/features/memory/db.cjs'), write = require('../electron/features/memory/write.cjs');
+  const { dir } = location(t, async () => { await quit(); for (const db of [other, ...opened]) if (db.isOpen) db.close(); });
+  const storage = { ...real, openMemoryDb(...args) { const db = real.openMemoryDb(...args); opened.push(db); return db; } };
+  const { dbPath } = storage.resolveDbPath(dir, { create: true }), written = [], scope = { projectId: 'p', cwd: dir, folder: dir, remote: false };
+  const other = openMemoryDb(dbPath);
+  startRun(other, 'run-l');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const operate = createMemoryOperations(path.join(dir, 'app'), { storage, ...write,
+    appendRunSteps(db, runId, steps, removed) {
+      const result = write.appendRunSteps(db, runId, steps, removed);
+      if (result) written.push(steps.map(item => item.id).join());
+      return result;
+    },
+    applySpoolOperation(db, op, payload) { const result = write.applySpoolOperation(db, op, payload); written.push(op); return result; },
+    ...require('../electron/features/memory/query.cjs'), ...require('../electron/features/memory/backup.cjs'),
+    ...require('../electron/features/memory/import-legacy.cjs'), ...require('../electron/features/memory/legacy-files.cjs'),
+    ...require('../electron/features/memory/legacy-cleanup.cjs') }, () => {});
+  let ended;
+  const quit = () => ended ??= operate('flush', 1000);
+  return { dbPath, operate, scope, written, quit, lock: () => other.exec('BEGIN IMMEDIATE'), unlock: () => other.exec('ROLLBACK'),
+    view: () => createMemoryReader(other).runView('run-l'),
+    add: (steps, removed) => operate('run-steps', { runId: 'run-l', steps, removed }, scope) };
+}
+const read = (id, at, extra) => step(id, T + at, 'read', 'learn', extra);
+
+test('steps a locked record refused are written once, in order, before the next batch of their run', async t => {
+  const f = lockable(t);
+  await f.add([read('a', 1)]);
+  f.lock();
+  assert.equal(await f.add([read('b', 2), read('gone', 3)]), null);
+  assert.equal(await f.add([read('b', 2, { count: 2 })], ['gone']), null);
+  await assert.rejects(f.add([{ ...read('bad', 4), act: 'unknown' }]), { code: 'memory.invalid_input' });
+  f.unlock();
+  assert.deepEqual(await f.add([read('c', 5)]), { revision: 3, current: 'learn' });
+  assert.deepEqual([f.written, f.view().steps.map(item => [item.id, item.count])], [['a', 'b', 'c'], [['a', 1], ['b', 2], ['c', 1]]]);
+});
+
+test('the one-second retry writes refused steps without another batch, also when the record was locked at its opening', async t => {
+  const f = lockable(t);
+  f.lock();
+  assert.equal(await f.add([read('a', 1)]), null, 'refused at the opening');
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.written, []);
+  f.unlock();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.view().steps.map(item => item.id), ['a']);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(f.written, ['a'], 'nothing is written twice');
+});
+
+test('refused steps are written before the queued end of their run', async t => {
+  const f = lockable(t);
+  await f.add([read('a', 1)]);
+  const helper = openMemoryDb(f.dbPath, { drain: false, waitForLock: false });
+  try {
+    f.lock();
+    await f.add([read('b', 2)]);
+    assert.equal(createMemoryWriter(helper).finalizeRun({ run_id: 'run-l', reason: 'exit', answer_text: 'Done.', ended_at: T + 9 }).spooled, true);
+  } finally { f.unlock(); helper.close(); }
+  const { view } = await f.operate('run-view', { runId: 'run-l' }, f.scope);
+  assert.deepEqual([view.endedAt, view.steps.map(item => item.id), f.written], [T + 9, ['a', 'b'], ['a', 'b', 'finalizeRun']]);
+});
+
+for (const op of ['quit', 'release']) test(`refused steps are written at ${op}, and no more than 600 of a run are kept`, async t => {
+  const f = lockable(t);
+  await f.add([read('a', 1)]);
+  f.lock();
+  for (let from = 0; from < 900; from += 300) {
+    await f.add(Array.from({ length: 300 }, (_, index) => step('s' + (from + index), T + 10 + from + index, 'run', 'command', { status: 'ok' })));
+  }
+  f.unlock();
+  await (op === 'quit' ? f.quit() : f.operate('release', null, f.scope));
+  const { steps, omitted } = f.view();
+  assert.deepEqual([steps.length, steps.at(-1).id, omitted], [300, 's899', 301]);
 });

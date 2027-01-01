@@ -7,19 +7,19 @@ import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
 import { followSeats } from '../../shared/routing-store.ts';
 import { draftOf, heldFirstMessage, keepDraft, watchFirstMessage } from '../../shared/first-message.ts';
-import { terminalGone } from '../../shared/workspace-gone.ts';
+import { onWorkspaceGone, terminalGone } from '../../shared/workspace-gone.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
-import { attachedWords, draftsOf, firstDraft, firstGoes, fitsPane, hasFirst, holdPane, inPane, isReading, isUnsure, leaveTyping, mayHaveArrived, moveBox, readPane, returnFirst, sendFirst, settlePane, startFirst, takeInPane,
+import { attachedWords, draftsOf, firstDraft, firstGoes, fitsPane, goOnTyping, hasFirst, holdPane, inPane, isReading, isUnsure, leaveTyping, mayHaveArrived, moveBox, readPane, returnFirst, sendFirst, settlePane, startFirst, takeInPane,
   together, typedOf, watchDrafts, wayOf, type Draft } from '../native-session/draft-handoff.ts';
 import { useAttaching } from '../native-session/FileChips';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
 import { settleClicks } from '../native-session/NativeRequestCard';
 import { PlacedWords } from '../native-session/composer-text.ts';
-import { asksSignIn, knownCause, returnedWords, unexplained } from '../native-session/native-words.ts';
+import { asksSignIn, knownCause, meantLead, returnedWords, unexplained } from '../native-session/native-words.ts';
 import { aboutUnsent, picturesLost, readsLost, unsentList, waitsFor, whyUnsent, type UnsentRow, type UnsentWords } from '../native-session/unsent-list.ts';
 import { adapterOf, agentIds, agentOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
@@ -213,14 +213,28 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
   </div>;
 }
 
+// The panes whose lead the owner stopped before it began, each with main's answer to that stop: nothing starts there until the owner asks, and then once main has
+// answered. The conversation's view tells of it as it goes (NativeSessionView); one that goes without such a stop lets the pane start by itself again.
+// The box's own start that the stop ended is no start of the pane any more: what main still says of it is no news.
+const calledOff = new Map<string, Promise<unknown>>(), onTheirWay = new Set<LeadStartRun>();
+globalThis.window?.addEventListener?.('agentrix:start-called-off', event => {
+  const { terminalId, stopped } = (event as CustomEvent<{ terminalId: string; stopped?: Promise<unknown> }>).detail;
+  if (!stopped) { calledOff.delete(terminalId); return; }
+  calledOff.set(terminalId, stopped);
+  for (const run of onTheirWay) if (run.state.pane === terminalId) { endLeadStart(run, null); dropEndedStart(terminalId); }
+});
+onWorkspaceGone(({ terminalIds }) => terminalIds.forEach(id => calledOff.delete(id)));
+
 const unsure = () => t('送达状态未知，重发可能重复');
-// The messages of the pane that came back, as an open conversation lists them (NativeSessionView): agent is its CLI by name, lead what its conversation is called.
+// The messages of the pane that came back, as an open conversation lists them (NativeSessionView): agent is its CLI by name, lead what its conversation is called. One
+// that was for another lead names that one.
 function returnedRows(terminalId: string, unsent: readonly Draft[], agent: string, lead: string, take: (id: string) => void) {
-  const words: UnsentWords = { t, lead, wayOf, labelOf: target => memberLabel(target, t), unsure: draft => isUnsure(terminalId, draft) && unsure(),
+  const wordsFor = (item: Draft, meant = meantLead(item), tool = meant ?? agent): UnsentWords => ({ t, lead: meant ?? lead, wayOf,
+    labelOf: target => memberLabel(target, t), unsure: draft => isUnsure(terminalId, draft) && unsure(),
     missed: (name, seat, unknown, reason) => missedWords([{ name, seat, status: unknown ? 'unknown' : 'failed', reason }]),
-    reasonOf: (kept, to) => returnedWords(kept, to.lead ? agent : to.name) ?? (to.unknown ? null : unexplained(to.lead ? agent : '')) };
+    reasonOf: (kept, to) => returnedWords(kept, to.lead ? tool : to.name) ?? (to.unknown ? null : unexplained(to.lead ? tool : '')) });
   return unsent.map((draft): UnsentRow => ({ id: draft.id, words: draft.text || draft.quote && markedWords(draft.quote.excerpt, null),
-    about: [aboutUnsent(draft, words), attachedWords(draft, t)].filter(Boolean).join(' · '), why: whyUnsent(draft, words),
+    about: [aboutUnsent(draft, wordsFor(draft)), attachedWords(draft, t)].filter(Boolean).join(' · '), why: whyUnsent(draft, wordsFor(draft)),
     waiting: waitsFor(draft, t) || !fitsPane(draft) && t('对话开始后可以取回'), take: fitsPane(draft) ? () => take(draft.id) : undefined }));
 }
 
@@ -302,10 +316,14 @@ export function LeadStart({
   }, [terminalId]);
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   // The conversation that opens in its place goes on with the words and the typing, also in a split the start added that this box was not handed yet.
-  useLayoutEffect(() => () => {
-    const from = pane.current, to = goesOnIn(from, drawn);
-    if (to !== from) moveBox(from, to);
-    leaveTyping(to, box.current);
+  // So does this box with the typing in a conversation it takes the place of.
+  useLayoutEffect(() => {
+    goOnTyping(terminalId, box.current);
+    return () => {
+      const from = pane.current, to = goesOnIn(from, drawn);
+      if (to !== from) moveBox(from, to);
+      leaveTyping(to, box.current);
+    };
   }, []);
   // The history's questions and team changes answer as they do in the conversation: only a button that has stood still takes a press.
   useLayoutEffect(() => scroller.current ? settleClicks(scroller.current) : undefined, []);
@@ -317,9 +335,12 @@ export function LeadStart({
   const begin = (current: AgentProvider, withWords: boolean) => {
     setWanted(false);
     if (withWords) startFirst(terminalId);
-    const run = beginLeadStart(terminalId);
-    if (run) void startLead(run, projectId, current, remote, split, onAction, withWords, !!position)
-      .catch((error): Notice => ({ text: failedWords(refusal(error).error, local), retry: true })).then(notice => endLeadStart(run, notice));
+    const run = beginLeadStart(terminalId), stopped = calledOff.get(terminalId);
+    if (!run) return;
+    calledOff.delete(terminalId); onTheirWay.add(run);
+    const go = () => startLead(run, projectId, current, remote, split, onAction, withWords, !!position);
+    void (stopped ? stopped.then(go) : go())
+      .catch((error): Notice => ({ text: failedWords(refusal(error).error, local), retry: true })).then(notice => { onTheirWay.delete(run); endLeadStart(run, notice); });
   };
   // Known whether the CLI can start: the queued message goes with the start, or comes back to the box, where the reason stands.
   const known = block !== undefined;
@@ -336,7 +357,7 @@ export function LeadStart({
   }, [failedInMain, terminalId]);
   // A 重试 that meets a CLI that cannot start is answered by the reason: what is installed later starts nothing on its account.
   useEffect(() => { if (wanted && block) setWanted(false); }, [wanted, !!block]);
-  const ready = (armed || wanted) && !!agent && block === null && !start && !queued && !halted && !told;
+  const ready = (armed && !calledOff.has(terminalId) || wanted) && !!agent && block === null && !start && !queued && !halted && !told;
   useEffect(() => {
     if (ready && agent) begin(agent, false);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- one start per arming

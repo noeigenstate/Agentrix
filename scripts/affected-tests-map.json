@@ -718,14 +718,14 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "17bb6d6fc7a4f6427294530e5df54f87922d49de981dc1c0f7da659547ffb7fe"
+      "digest": "43016e121acb48f21c914fd2f33b54a76eee77a2321c7bdd8cc86ff52b4a9c45"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "b14b3fbadc45141ba4b6599ab2c57d0671f5e3f15e7c90369511b2b3e31dae89"
+      "digest": "6f5743db238b22b1cb32c6ccee58e73221c1745559fd5ad7df88d5b0089b8771"
     },
     "electron/features/agy-acp/messages.cjs": {
       "targets": [

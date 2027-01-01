@@ -28,7 +28,8 @@ test('an accepted unread Codex steer resumes the same thread once before helper 
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
   const project = { id: 'p', kind: 'local', path: root };
   const memoryErrors = [], memory = createMainMemory({ userData: work, report: reason => memoryErrors.push(reason) });
-  const facts = createRunFacts({ memory, projectOf: () => project });
+  // The record is what this test reads, however slow the machine: only the test's own time limit ends the wait.
+  const facts = createRunFacts({ memory, projectOf: () => project, wait: 2 ** 31 - 1 });
   lifetime.defer('flush project memory', () => memory.flush());
   fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, controlCapability: 'offline-capability', sessionKey: 'offline-key', projectId: 'p', pipeName: 'offline-absent-events' }));
   const started = Promise.withResolvers(), peers = [];

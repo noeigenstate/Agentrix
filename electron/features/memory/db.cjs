@@ -1092,10 +1092,10 @@ function setLockWait(db, waitForLock) {
   db.waitForLock = waitForLock;
 }
 
-function waitForMemoryWrite(db, action) {
+function waitForMemoryWrite(db, action, limit = BUSY_TIMEOUT) {
   if (db.waitForLock !== false) return action();
   // Give these synchronous operations SQLite's bounded wait without changing the shared connection's retry policy.
-  db.exec('PRAGMA busy_timeout = ' + BUSY_TIMEOUT);
+  db.exec('PRAGMA busy_timeout = ' + limit);
   try { return action(); }
   finally { db.exec('PRAGMA busy_timeout = 0'); }
 }

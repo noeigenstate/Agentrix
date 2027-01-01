@@ -1413,9 +1413,9 @@ function recordRunFact(db, fact) {
 }
 
 // A run's steps, as run-steps.mjs folds them (already redacted there). They are a view of the run, not evidence: a busy
-// or unavailable database drops a batch instead of queuing it, and the role keeps working.
+// or unavailable database refuses a batch instead of queuing it, and the role keeps working.
 const STEP_LIMIT = 300;
-// Wait briefly for another writer, then drop the batch; the desktop writes from its memory thread, never the main one.
+// Wait briefly for another writer, then refuse the batch; the desktop's memory thread keeps it and writes it later (ipc.cjs).
 const STEP_WAIT_MS = 50;
 const STEP_TEXT = 1000;
 const STEP_ITEMS = 20;
@@ -1560,7 +1560,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
   if (!Array.isArray(steps) || !Array.isArray(removed)) fail('invalid_input', 'Steps and removed ids must be lists');
   const rows = steps.map(step => stepRow(runId, step)), gone = removed.map(id => text(id, 'Removed step id'));
   if (isUnavailable(db) || db.readOnly || !db.isOpen) return null;
-  const waiting = db.waitForLock === false;
+  const { timeout } = rowStatement(db, 'PRAGMA busy_timeout').get(), waiting = db.waitForLock === false && timeout < STEP_WAIT_MS;
   try {
     if (waiting) db.exec('PRAGMA busy_timeout = ' + STEP_WAIT_MS);
     return runInTx(db, () => storeRunSteps(db, runId, rows, gone));
@@ -1570,7 +1570,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
     if (error.code === 'memory.db_replaced') Object.assign(db, { available: false, reason: 'memory_db_replaced', error });
     return null;
   } finally {
-    if (waiting && db.isOpen) db.exec('PRAGMA busy_timeout = 0');
+    if (waiting && db.isOpen) db.exec('PRAGMA busy_timeout = ' + timeout);
   }
 }
 
@@ -1596,10 +1596,23 @@ function applySpoolOperation(db, op, payload) {
   return operations[op](db, payload, ...payload.args);
 }
 
+const HELD_FILE = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const waitCell = new Int32Array(new SharedArrayBuffer(4));
+// The rule of file-retry.cjs, which the dispatch helper does not carry beside this file (ssh-runtime.cjs).
+function retryHeldFile(action) {
+  for (let attempt = 0; ; attempt++) {
+    try { return action(); }
+    catch (error) {
+      if (attempt >= 4 || process.platform !== 'win32' || !HELD_FILE.has(error.code)) throw error;
+      Atomics.wait(waitCell, 0, 0, (attempt + 1) * 10);
+    }
+  }
+}
+
 function buffered(dir, op, payload, db, error, onWarning) {
   try {
     if (!dir) throw memoryError('memory.no_spool_directory', 'Memory has no spool directory');
-    const file = spoolWrite(dir, op, payload, payload.id);
+    const file = retryHeldFile(() => spoolWrite(dir, op, payload, payload.id));
     try { onWarning?.({ code: 'memory_write_spooled', op, file }); } catch {}
     const task = op === 'createRun' ? { task_id: shape(payload.args[0]).task_id ?? payload.id } : {};
     return { available: false, reason: db?.reason ?? (isCorruption(error) ? 'memory_db_corrupt' : 'memory_write_spooled'), spooled: true, file, ...task };

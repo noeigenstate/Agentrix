@@ -1,5 +1,7 @@
 // The member window reads a run of a local project outside Git, wherever in the project it works, as it reads one in Git.
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+// With a ceiling only Git can say where a repository ends, and a slow start of Git loses the place of the record. These folders are in none.
+delete process.env.GIT_CEILING_DIRECTORIES;
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');

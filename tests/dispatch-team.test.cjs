@@ -410,13 +410,15 @@ test('signals during board registration, brief, snapshot and log-open prevent la
 test('a signal between the launch check and spawn stops the new worker', async t => {
   const f = await lab(t), prepared = await start(f);
   await output(prepared);
-  let pid;
+  let child;
   const result = await invoke(prepared, { launch: (file, args, config) => {
     process.emit('SIGTERM');
-    const child = spawn(file, args, config); pid = child.pid; return child;
+    return child = spawn(file, args, config);
   } });
-  assert.ok(pid); assert.match(result.stdout, /reason (?:killed|unconfirmed)/);
-  assert.throws(() => process.kill(pid, 0));
+  assert.ok(child.pid); assert.match(result.stdout, /reason (?:killed|unconfirmed)/);
+  // An unconfirmed stop answers before the killed worker is gone.
+  if (child.exitCode === null && child.signalCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(10_000) });
+  assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
   assert.deepEqual(projectTeam(f.repo).live(), []);
 });
 

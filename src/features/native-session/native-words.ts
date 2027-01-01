@@ -15,7 +15,7 @@ import type { ClaudeFound, Result } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
 import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, ShownTarget, SwitchState } from './native-bridge.ts';
 import { givenWords, type LimitNotice, type NativeItem, type Payload, type TurnEnd } from './native-model.ts';
-import type { Told } from './draft-handoff.ts';
+import type { Draft, Told } from './draft-handoff.ts';
 
 const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 const list = (value: unknown): Payload[] => (Array.isArray(value) ? value.filter(entry => entry && typeof entry === 'object') as Payload[] : []);
@@ -172,7 +172,7 @@ export const errorWords = (error: string) => reasonWords(error) ?? (SEVERAL.test
 // The codes that say only of a message why it was not taken, with what to do next. name: the tool it was for.
 const SEND_WORDS: Record<string, string> = {
   input_rejected: '{name} 没有收下这条消息，请再发一次。', worker_ended: '{name} 在收到这条消息前就结束了，请再发一次。',
-  taken_back: '你取回了这条消息，它没有发出。',
+  taken_back: '你取回了这条消息，它没有发出。', lead_not_moved: '没有切换到 {name}，这条消息没有发出。请确认后再发一次。',
   interrupted: '本轮已停止，这条消息没有发出。需要的话，请再发一次。', sdk_failed: 'Claude Code 的连接已断开，这条消息没有送达。请重新连接后再发一次。',
   wake_failed: '{name} 没能重新启动。请再发一次；仍不行时，请在终端确认它能正常启动。',
   approval_policy_mismatch: 'Codex 没有采用要求的审批设置，这条消息没有发出。请重新开始对话后再发一次。',
@@ -187,9 +187,20 @@ export function refusalReason(result: Result<unknown>) {
   if (result.ok) return keptReason((result.value as Partial<Receipt> | null | undefined)?.reason);
   return SEVERAL.test(result.error) ? keptReason(result.error) : result.error;
 }
+// The reason of a message that waited for a lead this conversation never moved to is kept with that lead before it, on a line of its own: whoever leads later, or
+// after a restart, the message was not for them.
+export const keptFor = (agent: NativeAgent, reason: string) => `${agent}\n${reason}`;
+function meant(kept: string) {
+  const end = kept.indexOf('\n'), lead = end > 0 ? adapterOf(kept.slice(0, end))?.manifest.label : undefined;
+  return lead ? { lead, reason: kept.slice(end + 1) } : { lead: null, reason: kept };
+}
+// The lead a message that came back was for, by name; null for the one that leads.
+export const meantLead = ({ from, why }: Pick<Draft, 'from' | 'why'>) => (from?.send.move ? agentWord(from.send.move.agent) : why?.[''] ? meant(why['']).lead : null);
 // A kept reason in words, null for none; and what is said then (name: the tool; none for a member, whom the line names already).
-export const returnedWords = (kept: string, name: string) => (SEVERAL.test(kept) || Object.hasOwn(SEND_WORDS, kept) ? sendCause(kept, name)
-  : kept ? reasonWords(sourceSentence(kept)) ?? kept : null);
+export function returnedWords(kept: string, name: string) {
+  const { lead, reason } = meant(kept);
+  return SEVERAL.test(reason) || Object.hasOwn(SEND_WORDS, reason) ? sendCause(reason, lead ?? name) : reason ? reasonWords(sourceSentence(reason)) ?? reason : null;
+}
 export const unexplained = (name = '') => (name ? t('{name} 没有说明原因，请再发一次。', { name }) : t('没有说明原因，请再发一次。'));
 
 // Why main did not take a message, null when it did: the error of a call that failed, or the reason of one it answered with a rejected receipt.

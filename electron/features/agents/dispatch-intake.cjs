@@ -337,19 +337,20 @@ function createDispatchIntake(deps) {
     if (channel.exited) brokerImages.clear(terminalId);
   }
 
+  function publishRunSteps({ runId, revision, current }) {
+    if (Number.isSafeInteger(revision)) deps.send?.('run-steps:changed', { runId, revision, current: current ?? null });
+  }
   function recordRunSteps(s, project, call, steps, removed, origin) {
     const gone = Array.isArray(removed) ? removed : [];
     if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length && !gone.length) return false;
     const stale = !(belongsToLead(s, project, origin) && belongsToLead(s, project, owners.get(call)));
     if (!stale) deps.roleWaits?.observeSteps({ terminalId: s.terminalId, project, call, steps, ...(gone.length && { removed: gone }) });
     const runId = call.key, cwd = call.cwd || project.path;
-    const publish = result => {
-      if (!result || result.available === false || !Number.isSafeInteger(result.revision)) return;
-      deps.send?.('run-steps:changed', { runId, revision: result.revision, current: result.current ?? null });
-    };
+    const publish = result => { if (result && result.available !== false) publishRunSteps({ ...result, runId }); };
     // The app shell's memory host writes them on its own thread; the main thread never opens the database for steps.
+    // A batch it could not write yet answers null, and `onLater` hears of it once it is written.
     try {
-      const result = deps.appendRunSteps?.(runId, steps, { project, cwd, ...(gone.length && { removed: gone }) });
+      const result = deps.appendRunSteps?.(runId, steps, { project, cwd, onLater: publishRunSteps, ...(gone.length && { removed: gone }) });
       if (result?.then) void result.then(publish, () => {});
       else publish(result);
     } catch {}
