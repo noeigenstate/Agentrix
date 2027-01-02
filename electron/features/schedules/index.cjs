@@ -13,6 +13,7 @@ const LOOK_MS = 60_000, WAIT_MS = 2000;
 const SETTLE_MS = 5 * 60_000;
 const REPEATED = 'It may have been handled already where it was due while the app was closed or its notice is uncertain: first check what cannot be done twice, such as a release or a sent message.';
 
+const newKey = () => `schedule:${randomUUID()}`;
 const refuse = words => { throw Object.assign(new Error(words), { refusal: words }); };
 const sooner = (left, right) => left === null ? right : right === null ? left : Math.min(left, right);
 
@@ -78,8 +79,8 @@ function createSchedules({ folder, store, rest, wakeLead, isStopped = () => fals
     const at = now(), sent = underWay.get(pane);
     if (sent && Math.abs(at - sent.at) < SETTLE_MS) return LOOK_MS;
     underWay.delete(pane);
-    const own = jobsOf(project, pane), read = own.find(({ notice }) => notice && hasNotice(pane, notice.key));
-    if (read) { settle(project.id, pane, read.notice.key); return 1; }
+    const own = jobsOf(project, pane), read = own.find(({ notice }) => notice && hasNotice(notice.pane ?? pane, notice.key))?.notice;
+    if (read) { settle(project.id, read.pane ?? pane, read.key); return 1; }
     const { stopped } = book.read(project.id), jobs = own.filter(job => !stopped.includes(pane) && !stopped.includes(job.pane));
     const open = jobs.find(isOpen)?.notice.key, told = open ? jobs.filter(job => isOpen(job) && job.notice.key === open).map(job => ({ job, due: { last: job.notice.due, unsure: true } }))
       : jobs.map(job => ({ job, due: dueOf(job, at) })).filter(({ due }) => due);
@@ -95,14 +96,23 @@ function createSchedules({ folder, store, rest, wakeLead, isStopped = () => fals
     const due = dueBy(job, at);
     return due && { first: due.first.at, last: due.last.at, times: due, closed: due.first.at < startedAt, isOver: due.last.at >= startedAt };
   }
+  // The key under which the pane is told an open notice again. Where a join or a split has parted its jobs, those that left the conversation it went to get a key of
+  // their own: read there, the first one would settle them too.
+  function keyAgain(project, pane, open) {
+    const { jobs } = book.read(project.id), isIn = ({ notice }) => notice?.key === open, isHere = job => paneOf(project, job) === pane, own = jobs.filter(isIn);
+    if (own.every(isHere)) return open;
+    const stays = (own[0].notice.pane ?? pane) === pane, key = newKey();
+    book.write(project.id, { jobs: jobs.map(job => isIn(job) && isHere(job) !== stays ? { ...job, notice: { ...job.notice, key } } : job) });
+    return stays ? open : key;
+  }
   function tell(project, pane, told, open) {
-    const key = open ?? `schedule:${randomUUID()}`, due = new Map(told.map(({ job, due }) => [job.id, due]));
-    const sent = { key, at: now(), projectId: project.id, jobs: new Map(told.map(({ job }) => [job.id, job])), writings: 0, isVoid: false };
-    book.write(project.id, { jobs: book.read(project.id).jobs.map(job => {
+    const key = open ? keyAgain(project, pane, open) : newKey(), due = new Map(told.map(({ job, due }) => [job.id, due])), { jobs } = book.read(project.id);
+    const sent = { key, at: now(), projectId: project.id, jobs: new Map(jobs.filter(({ id }) => due.has(id)).map(job => [job.id, job])), writings: 0, isVoid: false };
+    book.write(project.id, { jobs: jobs.map(job => {
       if (!due.has(job.id)) return job;
-      if (open) return { ...job, notice: { ...job.notice, tries: 2, ...(job.notice.tries === 2 && { final: true }) } };
+      if (open) return { ...job, notice: { ...job.notice, pane, tries: 2, ...(job.notice.tries === 2 && { final: true }) } };
       const { last, times } = due.get(job.id);
-      return { ...withTold(job, times), notice: { key, due: last, tries: 1 } };
+      return { ...withTold(job, times), notice: { key, pane, due: last, tries: 1 } };
     }) });
     if (open) toldAgain.add(key);
     refusedAt.delete(pane);

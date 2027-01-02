@@ -466,6 +466,7 @@ function createCoalescedStream(spec, onEvent, now, scheduler) {
 
 function createRouter({
   settings, resolveSpec, emit, changed = () => {}, now = Date.now,
+  ownerTime = now, onOwnerRead = () => {},
   saveSession = () => {}, saveModelOptions = () => {}, invalidateSession = () => {}, saveInterrupted = () => {}, readHistory = async (_, { agent }) => ({ [agent]: null }),
   earlierConversations = async () => [], listEarlier = async () => ({ sessions: [], nextCursor: null }),
   readCommands = async () => [],
@@ -536,8 +537,8 @@ function createRouter({
   // unsure: its CLI was given it and may have read it. One the session gave back it has not.
   const isUnsure = ({ taken, said }) => !taken && ['delivered', 'unknown'].includes(said);
   const rowOf = item => {
-    const { id, command = false, message: { clientMessageId, text, images } } = item;
-    return { terminalId: id, command, ...(isUnsure(item) && { unsure: true }), message: { clientMessageId, text, images } };
+    const { id, command = false, at, message: { clientMessageId, text, images } } = item;
+    return { terminalId: id, command, ...(at && { at }), ...(isUnsure(item) && { unsure: true }), message: { clientMessageId, text, images } };
   };
   function keepOver(item) {
     if (!pause) return;
@@ -564,6 +565,7 @@ function createRouter({
       if (!written.has(wireId(item))) return true;
       item.said = 'consumed'; unread.delete(item.message.clientMessageId);
       recordInputStatus(record, item.message.clientMessageId, 'consumed');
+      tellRead(item);
       return false;
     });
   }
@@ -571,15 +573,16 @@ function createRouter({
   heldMessages?.readWaiting?.(waitsIn);
   // The owner's messages nobody can tell the arrival of, by pane, as this start of the app heard it; those of the last start are heldMessages'.
   const doubted = new Map();
-  function doubt({ spec: { terminalId: id } }, clientMessageId) {
-    const ids = doubted.get(id) ?? new Set();
-    doubted.set(id, ids.add(clientMessageId));
-    if (ids.size > MAX_DOUBTS) ids.delete(ids.values().next().value);
+  function doubt({ spec: { terminalId } }, { id, source, at, told, message: { clientMessageId } }) {
+    const items = doubted.get(terminalId) ?? new Map();
+    doubted.set(terminalId, items.set(clientMessageId, { id, source, at, told }));
+    if (items.size > MAX_DOUBTS) items.delete(items.keys().next().value);
   }
-  const doubtsIn = id => new Set([...doubted.get(id) ?? [], ...heldMessages?.unsure?.(id) ?? []]);
+  const doubtsIn = id => new Set([...doubted.get(id)?.keys() ?? [], ...heldMessages?.unsure?.(id) ?? []]);
   // It is in the agent's own saved conversation, so it arrived: off the disk first, and then the window is told. It belongs to no turn of this session.
   function arrived(record, clientMessageId) {
     const { terminalId: id } = record.spec;
+    tellRead(doubted.get(id)?.get(clientMessageId));
     doubted.get(id)?.delete(clientMessageId); heldMessages?.arrived?.(id, clientMessageId);
     recordInputStatus(record, clientMessageId, 'consumed');
     record.stream.turn(null);
@@ -1474,6 +1477,23 @@ function createRouter({
     writeLeadTurn(spec.bootstrapFile, record);
     if (turn && record.leadTurn?.id !== turn) void leadTurnEnded(spec, turn);
   }
+  // Tells main, once, that the CLI has read a message of the owner's, with when they sent it.
+  function tellRead(item) {
+    if (item?.source !== 'owner' || item.told) return;
+    item.told = true;
+    onOwnerRead(item.id, item.at);
+  }
+  // A message is read once its receipt says so, or once the agent puts out anything in the turn that began with it: until then the CLI may still refuse it,
+  // and Antigravity's receipt comes only as the turn ends.
+  function followRead(record, event) {
+    const { type, payload, replay } = event;
+    if (replay) return;
+    if (turnBoundary(event)) record.begunWith = payload.clientMessageId;
+    const isOutput = type === 'item.delta' || type === 'item.upsert' && payload.kind !== 'user-message';
+    const isTaken = type === 'input.receipt'
+      && (payload.status === 'consumed' || payload.status === 'delivered' && record.nativePolicy.steersTurn === true);
+    if (isOutput || isTaken) tellRead(record.unread?.get(isTaken ? payload.clientMessageId : record.begunWith));
+  }
   function followTurn(record, event) {
     if (!turnBoundary(event) || ofPastTurn(event)) return;
     if (event.type === 'turn.started') {
@@ -1546,6 +1566,7 @@ function createRouter({
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
     if (closed || !active || record.reconnecting || record.retiring) { droppedReceipt(record, event); return; }
     followLeadTurn(record, event);
+    followRead(record, event);
     if (turnBoundary(event) && !ofPastTurn(event)) record.turnRevision = (record.turnRevision || 0) + 1;
     trackStoppedWork(record, event);
     if (event.provider === agent) roomEvent(record, event);
@@ -2675,7 +2696,7 @@ function createRouter({
     if (['consumed', 'rejected', 'unknown'].includes(status)) record.unread?.delete(clientMessageId);
     if (['rejected', 'unknown'].includes(status)) record.givenAt = null;
     if (!replay && status === 'delivered') locate(record, providerId(record));
-    if (!replay && status === 'unknown' && item) { doubt(record, clientMessageId); void settleDoubts(record); }
+    if (!replay && status === 'unknown' && item) { doubt(record, item); void settleDoubts(record); }
     if (status === 'rejected') clearPendingInternal(record, clientMessageId);
     if (!replay) {
       messages?.end(record.spec.terminalId, clientMessageId, status, { reason }, record);
@@ -3167,13 +3188,13 @@ function createRouter({
     }
   }
   // A message whose send() returned long ago has only its events left to say what became of it.
-  function tellLost({ message, handed }, record, error) {
-    const { clientMessageId } = message;
+  function tellLost(item, record, error) {
+    const { message, handed } = item, { clientMessageId } = message;
     if (!handed) unsent(record, message, ownReason(error, record, 'input_rejected'), error?.code);
     else if (inputStatus(record.inputs.get(clientMessageId), 'unknown', true) === 'unknown') {
       recordInputStatus(record, clientMessageId, 'unknown');
       record.stream.publish('input.receipt', answered(record, clientMessageId));
-      doubt(record, clientMessageId); void settleDoubts(record);
+      doubt(record, item); void settleDoubts(record);
     }
   }
   // For the diagnostic log, which hears of each outcome once: what a message came to, whoever is still told of it.
@@ -3401,8 +3422,9 @@ function createRouter({
     }
   }
   // onlyIdle: a system message that begins a turn of its own and joins none. It comes back as `working` where one runs or is about to.
-  async function send(id, runtimeSessionId, { shown, onlyIdle = false, ...message }, source = 'unknown') {
-    const item = { id, runtimeSessionId, message, shown, onlyIdle, source, automatic: source === 'system', before: revision(id), order: ++sendOrder };
+  // at: when the owner sent it, earlier than now for one kept over an update.
+  async function send(id, runtimeSessionId, { shown, onlyIdle = false, ...message }, source = 'unknown', at = ownerTime()) {
+    const item = { id, runtimeSessionId, message, shown, onlyIdle, source, at, automatic: source === 'system', before: revision(id), order: ++sendOrder };
     if (item.automatic) return deliver(item);
     keepOver(item);
     const pane = paneOf(id), lead = sessions.get(id) ?? starting.get(id);
@@ -3590,11 +3612,12 @@ function createRouter({
     keptFor: id => !!heldMessages?.keptFor(id),
     // For a message the last start of the app kept: whether its pane has its conversation open, and the message to it. threadId: the one it was written to.
     takesKept: id => !pause && canFlushRecord(id, sessions.get(id)) && settledPhase(id),
-    async sendKept({ terminalId: id, threadId, command, message }) {
+    // at: when the owner wrote it; 0, as the oldest, for one an earlier version kept without.
+    async sendKept({ terminalId: id, threadId, command, message, at = 0 }) {
       const record = sessions.get(id), { runtimeSessionId } = record.spec;
       if (threadId && providerId(record) !== threadId) return unsent(record, message, MOVED_ON);
       try {
-        return command ? await this.shell(id, runtimeSessionId, message.clientMessageId, message.text) : await send(id, runtimeSessionId, message, 'owner');
+        return command ? await this.shell(id, runtimeSessionId, message.clientMessageId, message.text) : await send(id, runtimeSessionId, message, 'owner', at);
       } catch (error) {
         if (closed || sessions.get(id) !== record || record.inputs.has(message.clientMessageId)) throw error;
         return unsent(record, message, ownReason(error, record, 'input_rejected'), error.code);
@@ -3813,7 +3836,10 @@ function createRouter({
       const record = current(id, runtimeSessionId);
       if (!settledPhase(id) || record.retiring || record.cancelledRequests?.has(requestId)) return { accepted: false };
       touchRecord(record);
-      return record.runtime.answer(requestId, answer);
+      const at = ownerTime(), result = record.runtime.answer(requestId, answer);
+      // Words of the owner's the CLI has from here on. An approval is none.
+      if (answer.answers && result?.accepted !== false) onOwnerRead(id, at);
+      return result;
     },
     async stop(id, runtimeSessionId) {
       const record = current(id, runtimeSessionId);

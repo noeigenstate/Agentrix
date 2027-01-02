@@ -181,11 +181,18 @@ function localShell(deps, shellCache, fresh = false) {
 // nobody chose moves none: the conversation goes on with its own program (`savedLeads`).
 function reconcileSavedLead(deps, id, project, saved) {
   if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
+  if (movesToLead(deps, id, project, saved)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
+}
+function movesToLead(deps, id, project, saved) {
   // The Researcher runs on a seat of its own.
   const pane = positionOf(project, id) === 'researcher' ? [id] : [];
   const seats = (saved?.nativeTransport || saved?.threadId) && deps.routing?.seatsInfo?.(project?.id, ...pane), seat = seats?.leadAgent;
-  if (seat && !seats.savedLeads?.[id] && seat !== (saved.agent || deps.legacyRestoreAgent)) void deps.nativeSessions?.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
+  return !!seat && !seats.savedLeads?.[id] && seat !== (saved.agent || deps.legacyRestoreAgent);
 }
+// Whether a turn that was cut off is continued here. The notice of the app's end (carry-on.cjs) does that where there is one, but for a conversation that
+// moves to another lead: the notice goes only to the one that was cut off.
+const isContinued = (deps, id, project, saved) => saved?.interrupted === true
+  && (!deps.carryOn?.hasNotice(id) || !!saved.pendingLeadSwitch || movesToLead(deps, id, project, saved));
 
 function startSaved(deps, id, project, saved) {
   const agent = saved.agent || deps.legacyRestoreAgent;
@@ -221,13 +228,13 @@ function restoreTerminal(deps, id) {
     // A cancelled sign-in waits for the owner, without a second prompt from the scheduled restore.
     if (deps.nativeSessions?.startupBlocked?.(id)) return void deps.restorePlans.delete(id);
     const threadId = saved?.threadId;
-    const allowContinue = threadId && saved.interrupted === true && deps.store.settings?.restoreSessions === true
+    const allowContinue = threadId && isContinued(deps, id, found.project, saved) && deps.store.settings?.restoreSessions === true
       ? () => deps.store.settings.restoreSessions === true && deps.store.findTerminal(id)?.record.restore?.threadId === threadId : undefined;
     return void deps.startTerminal(id, { allowContinue });
   }
   // A saved conversation (an older terminal one included) reopens as a native session; anything else was a plain shell.
   if (saved?.codex || saved?.nativeTransport) {
-    const interrupted = saved.interrupted === true;
+    const interrupted = isContinued(deps, id, found.project, saved);
     return startSaved(deps, id, found.project, saved).catch(error => {
       deps.startupErrors.set(id, errorReason(deps, error)); deps.broadcast();
     }).then(async opened => {

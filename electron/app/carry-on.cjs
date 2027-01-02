@@ -20,7 +20,8 @@ const SAVE_AGAIN_MS = 30_000;
 const GOES_ON_MS = 24 * 60 * 60_000;
 // One conversation of the record: how: how the app ended, 'quit', 'crash' or 'update' (absent in older records, where `roles` marks a crash); held: why it waits for
 // the owner, 'quit' or 'late', absent for one that goes on by itself; telling: the id of its notice, from just before that is sent until it is known to be read.
-const isWhole = saved => ['projectId', 'terminalId', 'threadId', 'version'].every(key => typeof saved?.[key] === 'string' && saved[key]);
+// threadId: null for one nobody had written to yet: its program may keep nothing of it and open another, so the record means whatever its pane holds.
+const isWhole = saved => ['projectId', 'terminalId', 'threadId', 'version'].every(key => typeof saved?.[key] === 'string' && saved[key] || key === 'threadId' && saved?.threadId === null);
 // The file is the first conversation, with the others as its `also`, each whole in itself. 1.7.6 wrote one there alone, as an object without the fields both share,
 // the time of the end among them. In a list a row without a time has none (takeOver): the first may have waited for days.
 function conversationsOf(record) {
@@ -71,6 +72,17 @@ const asks = s => !!s?.needsInput || s?.nativeState === 'waiting';
 // The input an event belongs to: a message's or a `!` command's receipt, or the card of a command, which one that was cut off has alone.
 const inputOf = ({ type, itemId, payload }) => type === 'input.receipt' ? payload.clientMessageId : itemId?.startsWith('shell:') ? itemId.slice('shell:'.length) : null;
 
+const receiptOf = (events, id) => events.findLast(({ type, payload }) => type === 'input.receipt' && payload.clientMessageId === id)?.payload;
+// Whether a conversation's program has read this message: null while nothing tells. That its turn was announced proves nothing: Antigravity's is before its
+// program has the message (agy-acp/turns.cjs). What the program puts out in that turn does, and so does its good end.
+function isRead(events, id) {
+  const turn = events.find(({ type, payload }) => type === 'turn.started' && payload.clientMessageId === id)?.turnId;
+  const answers = ({ type, turnId, payload }) => turnId === turn && (type === 'item.upsert' ? payload.kind !== 'user-message' : type === 'turn.completed' && payload.status === 'completed');
+  if (turn && events.some(answers)) return true;
+  const status = receiptOf(events, id)?.status;
+  return status === 'consumed' || (status === 'rejected' ? false : null);
+}
+
 // `--update-failed=<code>` says why the update the app closed for was not installed; the code comes from outside, so only a short plain word is passed on.
 const FAILED_FLAG = '--update-failed=';
 function failureReason(argv) {
@@ -83,7 +95,8 @@ function failureReason(argv) {
 function createCarryOn({ host, heldMessages, file, version, keeps = false, ended = false, closedAt, argv = process.argv, report = error => console.error('Carry on:', error),
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   // pending: the conversations of the record, by pane. kept: the ids of what the owner sent there, which goes first; null for nothing. The record stays on the
-  // disk until the notice is read, so an app that ends before tells it at its next start. passing: its notice is being sent, given: the session took it. failed: it broke off once.
+  // disk until the notice is read, so an app that ends before tells it at its next start. passing: its notice is being sent, given: the session took it. failed: it broke off,
+  // or was refused by the program, once.
   // click: the owner's click that waits for its answer. owned: why it was held, once words or a task of the owner's let it go on. turn: the pane's last turn then.
   // heard: the messages that went to a conversation in this start.
   const keptFile = path.join(path.dirname(file), 'held-messages.json'), heard = new Set(), pending = new Map();
@@ -201,16 +214,20 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   // busy: cut off at work, where the app ends now.
   function workOf(s, how, busy) {
     const found = host.store.findTerminal(s.terminalId), restore = found?.record.restore;
-    if (!restore?.terminal || !restore.threadId || isLeftOut(s, how)) return null;
+    // A letter that waits is shown there, and is not in the conversation yet.
+    const isNew = !s.activitySnapshot && !host.nativeSessions.snapshot(s.terminalId)?.events.some(({ type, payload }) => type === 'item.upsert' && payload.kind !== 'letter');
+    if (!found || !isNew && !(restore?.terminal && restore.threadId) || isLeftOut(s, how)) return null;
     const letters = host.leadPositions?.carried(s.terminalId) ?? [], roles = cutOff(s.calls);
-    return { projectId: found.project.id, terminalId: s.terminalId, threadId: restore.threadId, version, how, ...((how !== 'update' || roles.length) && { roles }),
+    return { projectId: found.project.id, terminalId: s.terminalId, threadId: isNew ? null : restore.threadId, version, how, ...((how !== 'update' || roles.length) && { roles }),
       ...(asks(s) && { asked: true }), ...(letters.length && { letters }), ...(how === 'crash' && busy && { busy }), ...(how === 'quit' && { held: 'quit' }) };
   }
   // What is to go on: every conversation at work. Where none is, the one that worked last, but for a quit. how: how the app ends.
   function worksAt(how) {
-    const busy = new Map([...host.sessions.values()].filter(s => s.nativeStructured && s.activitySnapshot)
-      .map(s => [s, atWork(s) || how === 'quit' && hasLetter(s.terminalId)]));
-    const latest = [...busy.keys()].sort((a, b) => busy.get(b) - busy.get(a) || b.activitySnapshot.updatedAt - a.activitySnapshot.updatedAt);
+    // One that had no turn yet has no snapshot: only a letter can wait there.
+    const letterWaits = s => how === 'quit' && hasLetter(s.terminalId), endedAt = s => s.activitySnapshot?.updatedAt ?? 0;
+    const busy = new Map([...host.sessions.values()].filter(s => s.nativeStructured && (s.activitySnapshot || letterWaits(s)))
+      .map(s => [s, atWork(s) || letterWaits(s)]));
+    const latest = [...busy.keys()].sort((a, b) => busy.get(b) - busy.get(a) || endedAt(b) - endedAt(a));
     return latest.filter((s, index) => busy.get(s) || how !== 'quit' && !index).map(s => workOf(s, how, busy.get(s))).filter(Boolean);
   }
   const closedNow = works => works.map(saved => ({ ...saved, closedAt: now() }));
@@ -292,7 +309,7 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   // One whose pane is gone, or holds another conversation by now, or none: a project's first pane stays in the workspace after it was closed.
   function isGone({ projectId, terminalId, threadId }) {
     const found = host.store.findTerminal(terminalId);
-    return host.workspaceLoaded !== false && (found?.project.id !== projectId || found.record.restore?.threadId !== threadId);
+    return host.workspaceLoaded !== false && (found?.project.id !== projectId || threadId !== null && found.record.restore?.threadId !== threadId);
   }
   // A message of the owner's that stands there as not sent may say to stop. After the owner's own click or words it is theirs to send.
   const mayNotGoOn = (one, s) => !one.saved.held && !one.owned && (hasCard(one.saved.terminalId) || asks(s) || host.nativeSessions?.standsUnsent(one.saved.terminalId));
@@ -303,12 +320,12 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     if (isGone(one.saved)) return forget(one);
     const s = host.sessions.get(id);
     if (mayNotGoOn(one, s)) return forget(one);
-    if (!s?.nativeStructured || !s.cliActive || nativeSessions?.providerSessionId(id) !== threadId) {
+    if (!s?.nativeStructured || !s.cliActive || threadId !== null && nativeSessions?.providerSessionId(id) !== threadId) {
       one.passing = one.given = false;
       return wait(one);
     }
-    if (one.given) return s.activitySnapshot?.turnId !== one.turn || now() >= one.until ? finish(one) : later(one);
     const events = nativeSessions.snapshot(id)?.events ?? [], byOwner = isOwners(one);
+    if (one.given) return lookGiven(one, s, events);
     if (!byOwner && events.some(isUnheard(kept))) return forget(one);
     // A question to the owner out of the turn their words began is theirs to answer first.
     if (nativeSessions.atWork(id) || one.owned && hasCard(id)) {
@@ -325,12 +342,30 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     // One that is held was only looked at for what became of its notice.
     if (!one.saved.held || one.click) return tell(one, host.store.findTerminal(id).project ?? host.findProject(projectId), s);
   }
-  // Whether the notice sent before, by this start or the last one, never reached the conversation. Else that is settled here: it is told, or where the saved
+  // The session took the notice: it is told once the program has read it, or its turn is over without a word of that.
+  function lookGiven(one, s, events) {
+    const { terminalId: id, telling } = one.saved, read = isRead(events, telling);
+    if (read === false) return refused(one, receiptOf(events, telling).reason);
+    const isOver = !host.nativeSessions.atWork(id) && (s.activitySnapshot?.turnId !== one.turn || now() >= one.until);
+    return read || isOver ? finish(one) : later(one);
+  }
+  // The program refused what its session had taken: it is told once more, and then the owner decides.
+  function refused(one, reason) {
+    // The turn that failed is the notice's own: what the owner had sent before it is over.
+    for (const input of one.kept ?? []) heard.add(input);
+    Object.assign(one, { passing: false, given: false, kept: null });
+    untell(one);
+    if (!one.failed) { one.failed = true; return wait(one); }
+    answer(one, host.t(reason ?? '没有启动成功。'));
+    if (one.saved.held) host.broadcast?.(); else late(one);
+  }
+  // Whether the notice sent before, by this start or the last one, is still to be told. Else that is settled here: it is told, or where the saved
   // conversation proves nothing (host.savedInput answers null) the owner decides.
   async function isUntold(one, events) {
     const { terminalId: id, telling } = one.saved;
-    const began = events.some(({ type, payload }) => type === 'turn.started' && payload.clientMessageId === telling);
-    const told = began || await host.savedInput(id, telling);
+    // The last start sent it, and a turn of its conversation was cut off: told or not, the work does not go on without it (hasNotice).
+    const isCut = !one.failed && !!host.store.findTerminal(id)?.record.restore?.interrupted;
+    const told = isCut ? false : isRead(events, telling) ?? await host.savedInput(id, telling);
     if (pending.get(id) !== one) return false;
     if (told) { finish(one); return false; }
     if (told === null && !one.click) { late(one); return false; }
@@ -365,6 +400,8 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     const armed = project.completionArmed || positionOf(project, id) === 'manager', what = untold(one, project);
     const reason = what.how === 'update' && from === version ? failureReason(argv) : null;
     Object.assign(one, { passing: true, turn: activitySnapshot?.turnId });
+    // Its receipt is none of the owner's words (isUnheard).
+    heard.add(telling);
     if (!armed) host.store.expectCompletion(project.id);
     const receipt = await host.nativeSessions.send(id, nativeRuntimeSessionId,
       { clientMessageId: telling, text: noticeText({ ...what, id: telling, from, to: version, reason, asked, letters }) }, 'system')
@@ -403,9 +440,11 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
 
   // The owner's words, or a task of theirs, let a held conversation go on: they go first and alone, and the notice follows once their turn has ended by itself.
   function release(one, input) {
+    // Also once the notice was refused, which ended what went first before.
+    if (!one.kept) Object.assign(one, { kept: new Set(), turn: host.sessions.get(one.saved.terminalId)?.activitySnapshot?.turnId, until: now() + OPEN_MS });
     if (!one.owned) {
       const { held, ...saved } = one.saved;
-      Object.assign(one, { saved, owned: held, kept: new Set(), turn: host.sessions.get(saved.terminalId)?.activitySnapshot?.turnId, until: now() + OPEN_MS });
+      Object.assign(one, { saved, owned: held });
       put();
       answer(one, null);
       freed(one);
@@ -461,6 +500,8 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     goesOn,
     // Whether the pane's conversation waits for the owner: nothing else wakes it (native-session/host.cjs).
     holds: id => !!heldAt(id),
+    // Whether its conversation is to hear of the end of the app from here: then nothing else tells it to go on (terminal-lifecycle.cjs).
+    hasNotice: id => pending.has(id) && !isGone(pending.get(id).saved),
     // Whether the one message the owner lets out names this member: until then its end waits, and then it needs no notice of its own (finish).
     tells(id, runId) { const one = pending.get(id); return !!one && isOwners(one) && (one.saved.roles ?? []).some(role => runOf(role) === runId); },
     // A task of the owner's goes to a conversation that is held: the same as the click.
@@ -485,7 +526,8 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
       return Object.assign(sessions, {
         interrupt(id, runtimeSessionId, options) {
           const turn = turnOf(id), answer = interrupt.call(sessions, id, runtimeSessionId, options);
-          if (!options?.takeBack) hearStop(id, runtimeSessionId, turn);
+          // A message taken back is no stop, nor is a waiting one sent now: that only ends the reply in hand.
+          if (options?.keepQueue) keepOn(true); else if (!options?.takeBack) hearStop(id, runtimeSessionId, turn);
           return answer;
         },
         stop(id, runtimeSessionId) {

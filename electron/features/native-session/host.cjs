@@ -1268,7 +1268,8 @@ async function openControl(deps, state) {
   const { resolveRegistration } = deps.loadDispatchRegistration();
   const letters = deps.letters && createLetterDesk({ letters: deps.letters, report: deps.report,
     deliverLetters: projectId => deps.deliverLetters(projectId, { handedOver: true }),
-    stopPosition: (...args) => deps.stopPosition(...args), whyNotRunning: projectId => managerFailure(deps, projectId) });
+    stopPosition: (projectId, position) => deps.stopPosition(projectId, position, { byResearcher: true }), isBeforeStop: projectId => deps.isBeforeStop(projectId),
+    whyNotRunning: projectId => managerFailure(deps, projectId) });
   // Bind each lead request to the admitted session, even if the pane changes before the request arrives.
   const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch, letters, schedules: () => deps.schedules,
     async resolveRun(registration) {
@@ -2217,6 +2218,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       positions?.ownerSpoke(id);
     },
     onOwnerStop: (id, options) => positions?.ownerStopped(id, options),
+    ...(positions && { ownerTime: positions.ownerTime, onOwnerRead: positions.ownerRead }),
     programStarts: id => timeTakeover(deps, id),
     staysStopped: id => positions?.isStopped(id) === true || isHeld(deps, id),
     keptLetters: spec => positions?.keptLetters(spec) ?? [],
@@ -2466,13 +2468,50 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     } };
 }
 
-// Whether a letter brings work the owner asked for, or resumes it.
-const isOwnersWork = ({ kind, owner, resumes }) => !!resumes || ['task', 'change'].includes(kind) && owner?.length > 0;
+// Whether a letter to the manager is a task or change from after its last stop, or resumes one. Without the mark (`stale` of letters.cjs) one in the owner's words is.
+const isNewWork = ({ kind, owner, resumes, stale = !owner?.length }) => !!resumes || ['task', 'change'].includes(kind) && !stale;
+
+// Whether work is from before the last stop of the manager, by one time for each Researcher, by its pane: that of the stop, kept over an app restart, and 0 once
+// the Researcher has read something the owner sent later. isPaused: whether the manager is stopped or has a paused task.
+function createStopTimes(deps, projectAt, isPaused) {
+  const times = new Map();
+  let last = 0;
+  // No two are alike, so that what was sent and a stop always have an order.
+  const ownerTime = () => last = Math.max(last + 1, Date.now());
+  const began = ownerTime(), paneOf = project => positionPanes(project)?.researcher;
+  const fileOf = id => { const directory = roleInputDirectory(deps, id); return directory && path.join(directory, 'manager-stop'); };
+  function timeOf(project) {
+    const id = paneOf(project);
+    if (!id) return 0;
+    if (!times.has(id)) {
+      let saved = null;
+      try { saved = fileOf(id) && readJson(fileOf(id), null); } catch (error) { deps.report(error); }
+      // A stop of an earlier version, or of before a new split, has no time here: only what the owner sends in this run of the app is later.
+      times.set(id, Number.isFinite(saved?.at) ? saved.at : isPaused(project) ? began : 0);
+    }
+    return times.get(id);
+  }
+  // False where the disk did not take it: it holds in this run of the app alone.
+  function set(project, at) {
+    const id = paneOf(project), file = id && fileOf(id);
+    if (!id || times.get(id) === at) return true;
+    times.set(id, at);
+    try { if (file) retryFileOperation(() => writeJson(file, { at })); return true; } catch (error) { deps.report(error); return false; }
+  }
+  return { ownerTime, timeOf, set,
+    managerStopped: project => set(project, ownerTime()),
+    ownerRead(id, at) {
+      const project = projectAt(id);
+      if (positionOf(project, id) !== 'researcher') return;
+      try { const stop = timeOf(project); if (stop && at > stop) set(project, 0); } catch (error) { deps.report(error); }
+    },
+  };
+}
 
 // The positions the owner stopped, kept over an app restart with the letters that waited then: those wake it no more. `opening`: the stop
 // ended its start, so it has no conversation to wake. `manager`: it was the Engineering Manager's, whose members stop with it.
 // `paused`: its tasks are paused on the disk (letters.cjs). owed: the panes that go on and have not been given what was held for them yet.
-function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMembers, tellCutOff }) {
+function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMembers, tellCutOff, managerStopped }) {
   const stops = new Map(), owed = new Set();
   const stopFile = id => { const directory = roleInputDirectory(deps, id); return directory && path.join(directory, 'stopped'); };
   function savedStop(id) {
@@ -2506,8 +2545,9 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
   }
   function keepOwnerStop(id, { opening = false } = {}) {
     const project = projectAt(id), position = positionOf(project, id), manager = position === 'manager';
+    const isTimed = !manager || managerStopped(project);
     return !position || keepStop(id, { letters: waiting(project, position).map(letter => letter.id), opening: opening || stopOf(id)?.opening === true,
-      manager, ...(manager && { paused: pauseTasks(project) }) });
+      manager, ...(manager && { paused: pauseTasks(project) }) }) && isTimed;
   }
   // The manager's members stop with it, whichever way the owner stopped it.
   function ownerStopped(id, options) {
@@ -2526,13 +2566,13 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
     const start = { agent: agent ?? positionSeat(deps, id, project).seats()?.leadAgent, resume: !!threadId };
     Promise.resolve(deps.nativeSessions.start(id, start)).catch(deps.report);
   }
-  // Whether letters, none of a paused task among them, may wake the pane: a stopped one only for work the owner asked for or resumed since, and one that
-  // waits for the owner after a quit (app/carry-on.cjs) only for such work of this run of the app.
+  // Whether letters, none of a paused task among them, may wake the pane: a stopped one only for work handed over since words of the owner's from after the stop, or
+  // resumed, and one that waits for the owner after a quit (app/carry-on.cjs) only for such work in words of theirs from this run of the app.
   const began = Date.now();
   function wakeable(project, id, letters) {
     const stop = stopOf(id), held = isHeld(deps, id);
     if (!stop && !held) return true;
-    const isAsked = letter => isOwnersWork(letter) && !stop?.letters.includes(letter.id) && (!held || letter.at >= began);
+    const isAsked = letter => isNewWork(letter) && !stop?.letters.includes(letter.id) && (!held || letter.at >= began && (letter.resumes || letter.owner?.length > 0));
     if (!letters.some(isAsked)) return false;
     if (stop) letGo(project, id);
     if (held) deps.carryOn.letGo(id);
@@ -2756,9 +2796,10 @@ function createPositions(deps, delivery, cutOffs) {
     return lead ? [['manager', lead]] : [];
   }
 
+  const stopTimes = createStopTimes(deps, projectAt, project => isStopped(positionPanes(project).manager) || !!deps.letters?.paused?.(project.id).length);
   const { stopMembers, failure, owesNotice, tellCutOff, back } = createMemberStops(deps, delivery, cutOffs, projectAt, isPausedRun);
   const { owed, savedStop, stopOf, isStopped, keepStop, keepOwnerStop, ownerStopped, letGo, wakeable, handBack } = createOwnerStops(deps, delivery,
-    { waiting, projectAt, rest, stopMembers, tellCutOff });
+    { waiting, projectAt, rest, stopMembers, tellCutOff, managerStopped: stopTimes.managerStopped });
   const isOwed = id => owed.has(id) || !savedStop(id) && owesNotice(id);
   const show = createLetterFeed(deps, receivers), opening = createManagerOpening(deps, projectOf);
   const stalls = createStalls(deps, delivery, { isStopped: id => isStopped(id) || isHeld(deps, id), rest, ready });
@@ -2845,7 +2886,7 @@ function createPositions(deps, delivery, cutOffs) {
       expired: () => !!stopOf(id) || !going.every(letter => ready(project, position).some(other => letterName(other) === letterName(letter))),
       sent(_s, clientMessageId) {
         carried.set(id, { clientMessageId, project, letters: going });
-        if (positionOf(project, id) === 'manager' && going.some(isOwnersWork)) deps.schedules?.hearTask(id);
+        if (positionOf(project, id) === 'manager' && going.some(isNewWork)) deps.schedules?.hearTask(id);
         // The session is idle and stays so: nothing else would bring them up again.
         return status => { if (status === 'rejected') lookAgain(project.id); };
       },
@@ -2896,28 +2937,35 @@ function createPositions(deps, delivery, cutOffs) {
   const NOTHING = { stopped: false, members: 0, failed: [], kept: true, turnFailed: false };
   // As the stop button, at once, also while the position starts, and the manager's members with it. stopped: whether a turn or a start was; members: how many were
   // asked to stop; failed: the titles of those that run on; kept: whether the stop is on the disk; turnFailed: its turn could not be stopped.
-  async function stopPane(id, position) {
-    const failed = [], kept = keepOwnerStop(id);
+  async function stopPane(id, position, { byResearcher = false } = {}) {
+    const project = projectAt(id), before = byResearcher ? stopTimes.timeOf(project) : 0, failed = [], kept = keepOwnerStop(id);
     let answered = false;
     const hear = (title, heard) => { if (!answered) failed.push(title); else if (!heard) deps.report(new Error(failure([title]))); };
     const members = position === 'manager' ? stopMembers(id, { again: true, joins: true, failed: hear }) : 0;
     let stopped = false, turnFailed = false;
-    try { stopped = await deps.nativeSessions?.stopNow(id) === true; } catch (error) { deps.report(error); turnFailed = true; }
+    try {
+      const stopping = deps.nativeSessions?.stopNow(id);
+      // Within that call the router tells of a stop at the pane, as of the owner's own. What the Researcher read last made it call this one, so this stop has no
+      // time of its own; one of the owner's that still has its time is later than all it read, and stands.
+      if (byResearcher) stopTimes.set(project, before);
+      stopped = await stopping === true;
+    } catch (error) { deps.report(error); turnFailed = true; }
     const asked = await members;
     answered = true;
     return { stopped, members: asked, failed, kept, turnFailed };
   }
   // A stop that comes before the one before it has answered finds less at work, as that one ended it: it tells what both stopped.
-  async function stopPosition(projectId, position) {
+  async function stopPosition(projectId, position, by) {
     const id = positionPanes(projectOf(projectId))?.[position];
     if (!id) return NOTHING;
-    const before = answering.get(id), own = stopPane(id, position);
+    const before = answering.get(id), own = stopPane(id, position, by);
     const answer = Promise.all([own, before]).then(([now, first]) => first ? { ...now, stopped: now.stopped || first.stopped, members: Math.max(now.members, first.members) } : now);
     answering.set(id, answer);
     try { return await answer; } finally { if (answering.get(id) === answer) answering.delete(id); }
   }
   return {
-    ownerStopped, isStopped, isPausedRun, stopPosition,
+    ownerStopped, isStopped, isPausedRun, stopPosition, ownerTime: stopTimes.ownerTime, ownerRead: stopTimes.ownerRead,
+    isBeforeStop: projectId => stopTimes.timeOf(projectOf(projectId)) > 0,
     // For the page: { ok: true }, or what did not stop in the owner's words.
     async stopManager(projectId) {
       const { t } = deps, project = projectOf(projectId);
@@ -3047,7 +3095,7 @@ function createNativeHost(deps) {
       return (await deps.nativeSessions.savedInputs(id, [clientMessageId]))?.has(clientMessageId) ?? null;
     },
     cutOffEnd: cutOffs.endOf, memberStarted: positions.memberStarted, stopManager: positions.stopManager, resumeTask: positions.resumeTask,
-    deliverLetters: positions.deliverLetters, stopPosition: positions.stopPosition, positionStopped: positions.isStopped,
+    deliverLetters: positions.deliverLetters, stopPosition: positions.stopPosition, isBeforeStop: positions.isBeforeStop, positionStopped: positions.isStopped,
     renewPosition: positions.renewPosition, startPosition: positions.startPosition,
     tellMode: tellMode.bind(null, deps, trackSystemInput),
     tellRemoteRouting: tellRemoteRouting.bind(null, deps, trackSystemInput),

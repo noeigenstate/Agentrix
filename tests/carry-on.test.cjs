@@ -58,9 +58,16 @@ function provider(app) {
           const refusal = app.answer?.();
           if (refusal) return { clientMessageId, ...refusal };
           app.sent.push({ id: spec.terminalId, thread, text, internal });
+          // app.refuses: its turn is announced before its program has the message, which then refuses it (refuse).
+          const early = app.refuses?.();
+          if (early) stream.publish('input.receipt', { clientMessageId, status: 'queued' });
           stream.turn(turn = randomUUID());
           stream.publish('turn.started', { origin: internal ? 'automatic' : 'user', clientMessageId });
           become('running');
+          if (early) {
+            cli.refuse = () => { stream.publish('input.receipt', { clientMessageId, status: 'rejected', reason: 'over the limit' }); cli.finish('failed'); };
+            return { clientMessageId, status: 'queued' };
+          }
           stream.publish('input.receipt', { clientMessageId, status: 'consumed' });
           return { clientMessageId, status: 'consumed' };
         },
@@ -70,6 +77,7 @@ function provider(app) {
           return { nextCursor: null, events: [...named, ...app.saved ? [app.record(), ...app.record().also ?? []].map(({ telling }) => telling).filter(id => id && app.saved(id)) : []]
             .map(clientMessageId => ({ type: 'item.upsert', payload: { kind: 'user-message', content: { clientMessageId } } })) }; },
         ask: () => become('waiting'),
+        canContinueInterrupted: async () => !turn,
         // As a real one: a card while it runs, and a receipt once it is done. app.running: what it waits for.
         async shell(clientMessageId, command) {
           const card = status => stream.publish('item.upsert', { kind: 'command', status, content: { command } }, { itemId: `shell:${clientMessageId}` });
@@ -109,7 +117,7 @@ function hostOf(app, directory, { agent, conductor }) {
 }
 
 // One start of the app on a folder. Leaving it without quit() is a crash.
-async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [], keeps = false, ended: died = false, closedAt, more = 0 } = {}) {
+async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [], keeps = false, ended: died = false, closedAt, more = 0, cli: made = provider } = {}) {
   let time = Date.now(), wall = 0, timers = [];
   const app = { clock: () => ++time, opening, sent: [], clis: new Map(), alerts: [], reports: [], store: new WorkspaceStore(path.join(directory, 'workspace.json')) };
   const { store } = app, file = path.join(directory, 'carry-on.json');
@@ -123,7 +131,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
   const setTimer = (run, ms) => { const timer = { run, at: wall + ms }; timers.push(timer); return timer; };
   const heldMessages = createHeldMessages({ file: path.join(directory, 'held-messages.json'), has: id => !!store.findTerminal(id), threadOf: id => store.findTerminal(id)?.record.restore?.threadId ?? null,
     report: error => app.reports.push(error), setTimer });
-  const host = hostOf(app, directory, { agent, conductor }), cli = provider(app);
+  const host = hostOf(app, directory, { agent, conductor }), cli = made(app);
   const carryOn = createCarryOn({ host, heldMessages, file, version, argv, keeps, ended: died, closedAt, now: () => wall,
     report: error => app.reports.push(error), setTimer,
     clearTimer: timer => { timers = timers.filter(item => item !== timer); } });
@@ -863,4 +871,4 @@ test('the record of a crash stays on the disk while its successor cannot be writ
   }
 });
 
-module.exports = { MINUTE, HOUR, SECOND, atWork, folder, held, roleOf, startApp, textsTo };
+module.exports = { MINUTE, HOUR, SECOND, atWork, folder, held, provider, roleOf, startApp, textsTo };

@@ -82,7 +82,7 @@ test('joining gives the one lead what waited for the Researcher, and finished ta
   letters.handOver('p');
   assert.deepEqual([letters.waiting('p', 'researcher').length, letters.waiting('p', 'manager').map(letter => letter.kind)], [0, ['report', 'word']]);
   letters.started('p', letters.waiting('p', 'manager').map(letter => letter.id));
-  for (let no = 2; no <= 13; no++) for (const letter of [task(), report(no)]) letters.started('p', [letters.add('p', letter).id]);
+  for (let no = 2; no <= 13; no++) for (const letter of [task(), report(no)]) { const ids = [letters.add('p', letter).id]; letters.started('p', ids); letters.dealt('p', ids); }
   letters.add('p', task('Last'));
   assert.deepEqual(letters.tasks('p').map(row => row.no), [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 });

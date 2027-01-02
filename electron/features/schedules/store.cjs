@@ -14,7 +14,7 @@ const SAVE_MS = 1000, SHARING = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const text = value => typeof value === 'string' && !!value.trim();
 const moment = value => Number.isSafeInteger(value);
 const optional = (value, test) => value === undefined || test(value);
-const validNotice = notice => text(notice?.key) && moment(notice.due) && [1, 2].includes(notice.tries);
+const validNotice = notice => text(notice?.key) && moment(notice.due) && [1, 2].includes(notice.tries) && optional(notice.pane, text);
 const validLast = (last, when) => optional(last, () => moment(last?.at) && (!(when.daily || when.weekly) || text(last.day)));
 const validJob = job => text(job?.id) && text(job.text) && validWhen(job.when) && text(job.pane) && moment(job.since)
   && optional(job.position, position => POSITIONS.includes(position)) && optional(job.notice, validNotice)
@@ -35,9 +35,9 @@ function save(file, state) {
 }
 
 // A state: { jobs, stopped }. A job: { id, text, when, pane, position, since, last, from, courses, notice }, see due.cjs for all of its times. pane, position: the
-// conversation that added it. notice: the one it was last told in, until it is known as read: { key, due, tries, final }, final: told a third and last time (not
-// tries 3, which an earlier version would take for a damaged file). stopped: the panes the owner stopped, with those whose
-// jobs they had: a job waits with the pane that added it, whoever has it after a join or a split.
+// conversation that added it. notice: the one it was last told in, until it is known as read: { key, pane, due, tries, final }, pane: where it went last, which
+// an earlier version left out; final: told a third and last time (not tries 3, which an earlier version would take for a damaged file). stopped: the panes the
+// owner stopped, with those whose jobs they had: a job waits with the pane that added it, whoever has it after a join or a split.
 function createScheduleStore({ folder, now = Date.now, report = () => {} }) {
   const states = new Map();
   const fileOf = projectId => {

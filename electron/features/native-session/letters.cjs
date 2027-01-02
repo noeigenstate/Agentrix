@@ -13,7 +13,8 @@ const ROUTES = {
 };
 const ENDS = ['done', 'failed'], ASKS = ['question', 'objection'];
 // Finished tasks and loose words kept. Whatever waits or belongs to an open task always stays.
-const KEPT_TASKS = 10, KEPT_WORDS = 50;
+// So does what the Researcher has not dealt with and its task, the newest KEPT_UNDEALT letters of it.
+const KEPT_TASKS = 10, KEPT_WORDS = 50, KEPT_UNDEALT = 100;
 const LETTER_LIMIT = 32 * 1024 * 1024;
 // What one message to a CLI may carry, as for the owner's own (validate.cjs).
 const PICTURE_LIMIT = 8;
@@ -26,7 +27,7 @@ const validWords = input => typeof input?.text === 'string' && Array.isArray(inp
 const validLetter = letter => typeof letter?.id === 'string' && count(letter.no) && ROUTES[letter.from]?.kinds.includes(letter.kind)
   && Object.hasOwn(ROUTES, letter.to) && typeof letter.title === 'string' && typeof letter.text === 'string' && count(letter.at)
   && ['waiting', 'delivered'].includes(letter.state) && (letter.task === undefined || count(letter.task))
-  && (letter.paused === undefined || count(letter.paused))
+  && (letter.paused === undefined || count(letter.paused)) && [undefined, true, false].includes(letter.stale)
   && (letter.owner === undefined || Array.isArray(letter.owner) && letter.owner.every(validWords));
 const validState = state => state?.format === FORMAT && state.version === 1 && [state.tasks, state.others, state.order].every(count)
   && Array.isArray(state.letters) && state.letters.every(validLetter);
@@ -36,6 +37,9 @@ const validState = state => state?.format === FORMAT && state.version === 1 && [
 const isCutOff = letter => letter.to === 'researcher' && letter.state === 'delivered' && letter.dealt === false;
 const waitsAgain = ({ dealt: _dealt, ...letter }) => ({ ...letter, state: 'waiting', again: randomUUID().slice(0, 8) });
 const withDealt = ({ dealt: _dealt, ...letter }) => letter;
+// A task or change handed over before the Researcher has read a word of the owner's from after the last stop of the manager (`stale`) wakes nobody, resumes
+// nothing and is paused as it is written. Whether a letter that waits in a file of an earlier version is one is not known, so it wakes nobody.
+const withStale = letter => letter.owner && letter.stale === undefined && waitsForManager(letter) ? { ...letter, stale: true } : letter;
 const letterName = ({ id, again }) => again ? `${id}~${again}` : id;
 // How the ids of letters dealt with stand among those taken (the file beside the project's).
 const dealtMark = id => `dealt:${id}`;
@@ -49,6 +53,10 @@ function isPausedIn(letters) {
   const pauses = pausesOf(letters);
   return ({ to, task, paused }) => to === 'manager' && pauses.size > 0 && (task === undefined ? !!paused : pauses.has(task));
 }
+
+// Whether the manager may work on it: not paused, and begun and not over, or with work on it that waits. Older words on such a task go along.
+const goesOn = (letters, task) => !pausesOf(letters).has(task) && (tasksOf(letters).some(({ no, state }) => no === task && !ENDS.includes(state))
+  || letters.some(letter => waitsForManager(letter) && letter.task === task && (letter.kind !== 'word' || letter.resumes)));
 
 // Each task with where it stands. A letter to the manager counts from the moment it was delivered, one of the manager's from its writing: one on its
 // way leaves the task where it was, and a change that waits while the manager reports the task done opens it again once it is there. `waiting`: never
@@ -76,9 +84,10 @@ function withPauses(letters) {
 }
 
 function pruned(letters) {
-  const waits = new Set(letters.filter(letter => letter.state === 'waiting').map(letter => letter.task));
+  const open = new Set([...letters.filter(letter => letter.state === 'waiting'), ...letters.filter(isCutOff).slice(-KEPT_UNDEALT)]);
+  const waits = new Set([...open].map(letter => letter.task));
   const over = new Set(tasksOf(letters).filter(task => ENDS.includes(task.state) && !waits.has(task.no)).slice(0, -KEPT_TASKS).map(task => task.no));
-  const loose = new Set(letters.filter(letter => letter.task === undefined && letter.state === 'delivered').slice(0, -KEPT_WORDS));
+  const loose = new Set(letters.filter(letter => letter.task === undefined && !open.has(letter)).slice(0, -KEPT_WORDS));
   return letters.filter(letter => !over.has(letter.task) && !loose.has(letter));
 }
 
@@ -153,7 +162,7 @@ function createLetters({ folder, now = Date.now, report = () => {} }) {
     }
     // No turn of the last start goes on. The file says the same of these until the next save, and a letter on its way then goes anew as well.
     const loaded = states.get(projectId), isOpen = letter => isCutOff(letter) || letter.to === 'researcher' && letter.state === 'waiting';
-    states.set(projectId, { ...loaded, letters: loaded.letters.map(letter => isOpen(letter) ? waitsAgain(letter) : letter) });
+    states.set(projectId, { ...loaded, letters: loaded.letters.map(letter => isOpen(letter) ? waitsAgain(letter) : withStale(letter)) });
     return states.get(projectId);
   }
   function store(projectId, state) {
@@ -217,6 +226,7 @@ function createLetters({ folder, now = Date.now, report = () => {} }) {
   return {
     add(projectId, letter) {
       const state = load(projectId), { from, to, kind, title, text = '', owner = [], first, result } = letter, opens = kind === 'task';
+      const stale = letter.stale ?? (owner.length ? false : undefined);
       check(letter, state.letters);
       if (!Array.isArray(owner) || !owner.every(validWords)) throw new Error('Invalid owner words');
       const size = owner.reduce((sum, input) => sum + input.text.length + input.images.reduce((all, image) => all + image.length, 0), text.length);
@@ -224,14 +234,16 @@ function createLetters({ folder, now = Date.now, report = () => {} }) {
       const tasks = state.tasks + (opens ? 1 : 0), others = state.others + (opens ? 0 : 1), task = opens ? tasks : letter.task;
       const about = oneLine(title) || state.letters.find(other => other.kind === 'task' && other.no === task)?.title || '';
       if (opens && !about) refuse('A task needs a title.');
-      // The owner's words on a paused task, or their Continue, resume it; any other letter on it waits with it.
-      const resumes = pausesOf(state.letters).has(task) && (letter.resumes === true || kind === 'change' && owner.length > 0);
+      // A change handed over since words of the owner's from after the Stop, or their Continue, resumes a paused task; any other letter on it waits with it.
+      const resumes = pausesOf(state.letters).has(task) && (letter.resumes === true || kind === 'change' && stale === false);
       const isOver = kind === 'report' && !state.letters.some(other => waitsForManager(other) && other.task === task);
       const frees = other => (resumes || isOver) && other.kind === 'task' && other.no === task || resumes && other.task === undefined;
-      const before = state.letters.map(other => other.paused && frees(other) ? withoutPause(other) : other);
+      const at = now(), pauses = stale && ['task', 'change'].includes(kind) && !goesOn(state.letters, task);
+      const stops = other => pauses && !other.paused && other.kind === 'task' && other.no === task;
+      const before = state.letters.map(other => other.paused && frees(other) ? withoutPause(other) : stops(other) ? { ...other, paused: at } : other);
       const added = { id: randomUUID(), no: opens ? tasks : others, from, to, kind, ...(task !== undefined && { task }), title: about, text,
-        ...(owner.length && { owner: owner.map(input => ({ text: input.text, images: [...input.images] })) }), ...(first === true && { first }), ...(resumes && { resumes }),
-        at: now(), state: 'waiting', ...(result && { result }), ...(from === 'manager' && { order: state.order }) };
+        ...(owner.length && { owner: owner.map(input => ({ text: input.text, images: [...input.images] })) }), ...(stale !== undefined && { stale }), ...(first === true && { first }), ...(resumes && { resumes }),
+        ...(opens && pauses && { paused: at }), at, state: 'waiting', ...(result && { result }), ...(from === 'manager' && { order: state.order }) };
       try { store(projectId, { ...state, tasks, others, order: state.order + 1, letters: pruned([...before, added]) }); }
       catch (error) {
         report(error);
@@ -355,8 +367,9 @@ const joinedText = (id, tasks) => `[Agentrix] Role wait ${id}: the Researcher an
 
 // Main's answers to the letter tools. `lead` is the conversation the control connection is bound to (dispatch-registration.cjs):
 // its position decides, never a field of the request. `report` hears what failed; the tool hears it in words. whyNotRunning: by project id, why its manager
-// has no conversation, null while it has one or nothing failed.
-function createLetterDesk({ letters, deliverLetters, stopPosition, whyNotRunning = () => null, report = () => {} }) {
+// has no conversation, null while it has one or nothing failed. isBeforeStop: whether the Researcher has read no word of the owner's from after the last stop
+// of the manager.
+function createLetterDesk({ letters, deliverLetters, stopPosition, isBeforeStop = () => false, whyNotRunning = () => null, report = () => {} }) {
   const deliver = async projectId => { try { await deliverLetters(projectId); } catch (error) { report(error); } };
   const kept = projectId => {
     const file = letters.damaged(projectId);
@@ -384,9 +397,12 @@ function createLetterDesk({ letters, deliverLetters, stopPosition, whyNotRunning
       // An automatic turn still names the owner's latest message, which an earlier letter may have carried.
       const owner = current?.state === 'owner' ? current.inputs : [];
       if (!text.trim() && !owner.length) refuse(hands ? 'This turn has no words of the owner: write the task in note.' : 'A letter needs a text.');
-      const letter = letters.add(projectId, { from: position, to: ROUTES[position].to, kind, title, text, task, first, result, owner });
+      const letter = letters.add(projectId, { from: position, to: ROUTES[position].to, kind, title, text, task, first, result, owner,
+        ...(hands && { stale: isBeforeStop(projectId) }) });
+      const waits = hands && letters.paused(projectId).some(({ no }) => no === letter.task);
       void deliver(projectId);
       return { saved: true, ...(letter.task !== undefined && { task: letter.task }), ...(letter.resumes && { resumed: true }),
+        ...(waits && { waits: `Nobody works on it: no word of the owner since the last stop asks for task ${letter.task}, so it waits, paused. Tell the owner.` }),
         ...(position === 'researcher' && paused(projectId)), ...kept(projectId) };
     }),
     stop: answer(async (_lead, { reason }, projectId) => {

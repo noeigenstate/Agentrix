@@ -101,6 +101,28 @@ test('the note is on the disk, an older file counts as read, and a full disk kee
   assert.equal(waits(open()), 0, 'as versions before the note left it');
 });
 
+test('what the Researcher has not dealt with stays however much comes after it, a hundred letters at most, and waits at the next start', t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-letters-')), letters = createLetters({ folder });
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const add = (letter, read = true) => { const { id } = letters.add('p', letter); letters.started('p', [id]); if (read) letters.dealt('p', [id]); return id; };
+  const report = (task, text) => ({ from: 'manager', to: 'researcher', kind: 'report', result: 'done', task, text });
+  const finish = (text, read) => {
+    const { id, no } = letters.add('p', { from: 'researcher', to: 'manager', kind: 'task', title: text });
+    letters.started('p', [id]);
+    return add(report(no, text), read);
+  };
+  const work = letters => letters.tasks('p').map(({ title }) => title), waits = () => createLetters({ folder }).waiting('p', 'researcher').map(({ text }) => text);
+  const lost = [finish('Blue', false), add(report(undefined, 'Loose'), false)];
+  for (let no = 0; no < 12; no++) finish(`Later ${no}`);
+  for (let no = 0; no < 52; no++) add(report(undefined, `Word ${no}`));
+  assert.deepEqual([waits(), work(letters).length, work(letters)[0]], [['Blue', 'Loose'], 11, 'Blue']);
+  letters.dealt('p', lost);
+  add(report(undefined, 'Last'));
+  assert.deepEqual([waits(), work(letters).includes('Blue'), letters.all('p').some(({ text }) => text === 'Loose')], [[], false, false]);
+  for (let no = 0; no < 160; no++) add(report(undefined, `Unread ${no}`), false);
+  assert.deepEqual([waits().length >= 100, waits().length <= 151, waits().at(-1)], [true, true, 'Unread 159']);
+});
+
 for (const [name, end, reason] of [['ends its turn', run => run.finish(), null],
   ['is out of quota', run => run.fail('Usage limit reached.\nTry later'), 'Usage limit reached. Try later'],
   ['crashes', run => run.crash('Claude Code ended'), 'Claude Code ended']]) {

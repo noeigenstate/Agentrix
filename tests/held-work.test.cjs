@@ -303,3 +303,55 @@ test('a new task of the owner\'s lets the manager that waits go on: the task goe
   a.live(a.manager).finish(); await settled(a);
   assert.deepEqual([all().filter(text => text.includes('closed by the owner')).length, a.host.carryOn.heldWork(a.project.id)], [1, null]);
 });
+
+test('a manager without a turn whose letter waits as the owner quits is held too: the work goes out only with the click', async t => {
+  const { split, handOver, settled, waitFor, app } = joined, opened = await split(t, {}, { carries: {} });
+  await opened.quit();
+  const before = await app(t, opened.disk, { carries: {}, fault: text => text.startsWith('[Agentrix] From the') ? 'reject' : null });
+  await handOver(before, 'make it blue', 'Blue');
+  await waitFor(() => before.letterOf(before.manager).length, 'the refused letter');
+  assert.ok(!before.host.sessions.get(before.manager).activitySnapshot, 'it had no turn');
+  await before.quit();
+  const a = await app(t, opened.disk, { carries: {} }), all = () => a.live(a.manager).sent.map(({ text }) => text);
+  await settled(a);
+  assert.deepEqual([all(), a.host.carryOn.heldWork(a.project.id)?.reason], [[], 'quit']);
+  assert.deepEqual(await a.host.carryOn.goOn(a.project.id), OK);
+  await waitFor(() => { a.live(a.manager).finish(); return a.letterOf(a.manager).length; }, 'the letter');
+});
+
+test('so is a manager nobody ever wrote to, whose program keeps no conversation yet and opens another one at the next start', async t => {
+  const { handOver, settled, waitFor, app } = joined, before = await app(t, {}, { carries: {}, fault: text => text.startsWith('[Agentrix] From the') ? 'reject' : null });
+  assert.deepEqual(before.host.leadPositions.split(before.project.id), OK);
+  await before.ready(before.researcher);
+  await before.native.start(before.manager, { agent: 'claude' }).catch(() => {});
+  await before.ready(before.manager);
+  await handOver(before, 'make it blue', 'Blue');
+  await waitFor(() => before.letterOf(before.manager).length, 'the refused letter');
+  await before.quit();
+  before.host.store.setRestore(before.manager, { threadId: null });
+  const a = await app(t, before.disk, { carries: {}, closed: true }), all = () => a.live(a.manager).sent.map(({ text }) => text);
+  await a.host.startPosition(a.project.id, a.manager);
+  await a.ready(a.manager);
+  await settled(a);
+  assert.deepEqual([all(), a.host.carryOn.heldWork(a.project.id)?.reason], [[], 'quit']);
+  assert.deepEqual(await a.host.carryOn.goOn(a.project.id), OK);
+  await waitFor(() => { a.live(a.manager).finish(); return a.letterOf(a.manager).length; }, 'the letter');
+});
+
+test('Send now is no Stop: what waited goes on after a crash, and a conversation that is held stays so', async t => {
+  const directory = folder(t), before = await startApp(t, directory, { keeps: true }), { second } = before;
+  await before.say(second);
+  await before.stop(second, { keepQueue: true });
+  // The message that waited has been heard of before: its turn begins by itself.
+  await before.clis.get(second).send({ clientMessageId: randomUUID(), text: 'it waited' });
+  await before.pass();
+  const app = await startApp(t, directory, { keeps: true, ended: true });
+  await app.pass();
+  assert.deepEqual(app.sent.map(({ id }) => id), [second]);
+
+  const { next, one } = await quit(t), again = await next();
+  await again.stop(one, { keepQueue: true });
+  assert.equal(again.carryOn.heldWork(one)?.reason, 'quit');
+  await again.stop(one);
+  assert.equal(again.carryOn.heldWork(one), null);
+});

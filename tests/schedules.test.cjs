@@ -27,7 +27,7 @@ function profile(t, start = '2027-01-04T08:00') {
         const found = h.projects.find(({ id: own, terminals = [] }) => own === id || terminals.some(pane => pane.id === id));
         return found ? { project: found } : null;
       } },
-      rest: () => host.rest, isStopped: id => host.stopped.has(id), hasNotice: (_id, key) => host.read.has(key),
+      rest: id => host.busy === id ? 'turn' : host.rest, isStopped: id => host.stopped.has(id), hasNotice: (id, key) => host.read.has(key) || host.read.has(`${id} ${key}`),
       wakeLead(pane, owner, notice) {
         if (h.deliver) return h.deliver(pane, owner, notice);
         host.notices.push({ pane, ...notice, saved: fs.readFileSync(path.join(folder, `${owner.id}.json`), 'utf8') });
@@ -282,6 +282,66 @@ test('a Stop holds the jobs over a join and a split, until the owner’s next wo
     h.app.hearTask('p1');
     h.until(MINUTE);
     assert.deepEqual(told(), [['p1', 'Of lead.']]);
+  }
+});
+
+// Two jobs told in one notice to the one lead, unread as the app ends; then the lead is split again, with a new conversation for the Researcher.
+async function toldJoined(t, order) {
+  const h = profile(t), leads = { researcher: { projectId: 't2', position: 'researcher' }, manager: { position: 'manager' } };
+  h.host.reads = false;
+  h.project.positions = { researcher: 't2', manager: 'p1' };
+  for (const position of order) await h.ask({ action: 'add', text: `Of ${position}.`, at: '2027-01-04 09:00' }, leads[position]);
+  Object.assign(h.project, { positions: undefined, terminals: [] });
+  h.until('2027-01-04T09:01');
+  const [{ pane, key, text }, ...more] = h.host.notices.splice(0);
+  assert.deepEqual([pane, more.length, text.match(/^Of \w+\.$/gm).length], ['p1', 0, 2]);
+  h.close();
+  Object.assign(h.project, { positions: { researcher: 't3', manager: 'p1' }, terminals: [{ id: 't3' }] });
+  h.told = ms => { h.until(ms); return h.host.notices.splice(0).sort((left, right) => left.pane.localeCompare(right.pane)); };
+  h.left = async () => [...await h.jobs({ projectId: 't3' }), ...await h.jobs()].map(job => job.text);
+  return { h, key };
+}
+const ORDERS = [['researcher', 'manager'], ['manager', 'researcher']];
+const shownOf = notices => notices.map(({ pane, text }) => [pane, ...text.match(/^Of \w+\.$/gm), /uncertain whether/.test(text)]);
+
+test('two jobs of one notice that a split parts are each over only once their own conversation has read them', async t => {
+  for (const order of ORDERS) for (const first of [0, 1]) {
+    const { h, key } = await toldJoined(t, order);
+    h.open();
+    const both = h.told(MINUTE), texts = ['Of manager.', 'Of researcher.'];
+    assert.deepEqual(shownOf(both), [['p1', 'Of manager.', true], ['t3', 'Of researcher.', true]]);
+    assert.equal(both[0].key, key, 'the conversation that may have read it is asked under its first key');
+    both[first].taken();
+    assert.deepEqual(await h.left(), [texts[1 - first]]);
+    assert.deepEqual(h.told(HOUR), []);
+    h.close();
+    h.open();
+    const [last, ...more] = h.told(HOUR);
+    assert.deepEqual([shownOf([last]), more.length], [[[both[1 - first].pane, texts[1 - first], true]], 0], 'the last telling stays');
+    last.taken();
+    assert.deepEqual(await h.left(), []);
+  }
+});
+
+test('a notice read whole before the split settles all of its jobs, and one read after it none of the job that had left', async t => {
+  for (const order of ORDERS) {
+    const whole = await toldJoined(t, order);
+    whole.h.host.read.add(`p1 ${whole.key}`);
+    whole.h.open();
+    assert.deepEqual([whole.h.told(HOUR), await whole.h.left()], [[], []]);
+
+    for (const refuses of [false, true]) {
+      const { h } = await toldJoined(t, order);
+      if (!refuses) h.host.busy = 't3';
+      h.open();
+      const [manager, researcher] = h.told(MINUTE);
+      h.host.read.add(`p1 ${manager.key}`);
+      if (refuses) { researcher.sent(); researcher.returned(); }
+      h.close();
+      h.host.busy = null;
+      h.open();
+      assert.deepEqual(shownOf(h.told(HOUR)), [['t3', 'Of researcher.', true]]);
+    }
   }
 });
 
