@@ -85,23 +85,47 @@ function useQuote(quote: MessageQuoteAction | undefined) {
 // The rail runs from an agent's step down to the next one in its column, so the column's last step and one before your message draw none. They are
 // marked here whenever the column's children change, in place of a later-sibling selector the style engine checks again for every step on each change
 // of a long conversation. An attribute, not a class: React rewrites a step's class names whenever its own change, and would drop the mark.
-function useRailEnd(column: RefObject<HTMLDivElement | null>) {
+// From a lead's answer it goes on through the members it started to the last of them (data-rail), which stand under it as items of the room. started: their items' keys.
+function useRailEnd(column: RefObject<HTMLDivElement | null>, started: ReadonlySet<string>) {
+  const members = [...started].join('\n');
   useLayoutEffect(() => {
     const node = column.current;
     if (!node || typeof MutationObserver === 'undefined') return;
-    let ends = new Set<Element>();
+    let ends = new Set<Element>(), joined = new Set<Element>();
     const mark = () => {
       const steps = [...node.querySelectorAll(':scope > .reading-step')], last = steps.at(-1);
       const now = new Set(steps.filter(step => step === last || step.nextElementSibling?.matches('.reading-step.is-user')));
       for (const step of ends) if (!now.has(step)) step.removeAttribute('data-rail-end');
       for (const step of now) if (!ends.has(step)) step.setAttribute('data-rail-end', '');
       ends = now;
+      const on = new Set(started.size ? steps.flatMap(step => toLastMember(step, started)) : []);
+      for (const part of joined) if (!on.has(part)) part.removeAttribute('data-rail');
+      for (const part of on) if (!joined.has(part)) part.setAttribute('data-rail', '');
+      joined = on;
     };
     mark();
     const observer = new MutationObserver(mark);
     observer.observe(node, { childList: true });
-    return () => observer.disconnect();
-  }, [column]);
+    // With other members it is all marked anew: a mark left behind would lead the line on past its end.
+    return () => {
+      observer.disconnect();
+      for (const step of ends) step.removeAttribute('data-rail-end');
+      for (const part of joined) part.removeAttribute('data-rail');
+    };
+  }, [column, members]);
+}
+// The parts the line goes on from: the answer and what stands between it and the last member it started, none without one. A member another answer started ends the
+// search: on the line it would read as started here.
+function toLastMember(answer: Element, started: ReadonlySet<string>) {
+  const parts = [answer];
+  let last = 0;
+  for (let next = answer.nextElementSibling; next?.matches('.room-live'); next = next.nextElementSibling) {
+    const key = (next as HTMLElement).dataset.roomEntry ?? '', ours = started.has(key);
+    if (!ours && key.startsWith('run:')) break;
+    if (ours && next.querySelector(':scope > .reading-step')) last = parts.length;
+    parts.push(next);
+  }
+  return parts.slice(0, last);
 }
 
 // Where a generated picture's copy in the project is, as a path a click shows in the file tree (a modifier click previews
@@ -611,7 +635,8 @@ function toldOf(turns: Turns, insert: FeedInsert) {
   return turns.findIndex(turn => turn.kind === 'agent' && !!turn.told && named.test(turn.told));
 }
 // running: the lead still works on what began at roundStart (null: none began), its round or what a message main sent that joined it set going. turns: the
-// turns as they are drawn, cut only where an item stands. below: how many items under the last turn the working line goes after (0: it stays in the
+// turns as they are drawn, cut only where an item stands.
+// under: the runs that stand right under the turn that sent them. below: how many items under the last turn the working line goes after (0: it stays in the
 // turn). arrival: which inserts entered, handed to the step each draws with no box of its own (InsertEnter).
 function placeInserts(whole: Turns, inserts: readonly FeedInsert[], earlier: boolean, running: boolean, roundStart: number | null, cut: ReturnType<typeof cutAtWakes>) {
   const turns = cut.parts, times = turns.map(turn => turn.kind === 'agent' ? turn.from ?? turn.at : turn.entry.at), first = times.find(at => at != null);
@@ -619,7 +644,7 @@ function placeInserts(whole: Turns, inserts: readonly FeedInsert[], earlier: boo
   const current = turns.reduce((found, turn, index) => turn.kind === 'agent' && (roundStart == null || openedAt(turn) >= roundStart) ? index : found, -1);
   const thisRound = (insert: FeedInsert) => insert.dispatchedAt != null && (roundStart != null && insert.dispatchedAt >= roundStart
     || !!insert.runId && current >= 0 && !!started.get(current)?.has(insert.runId));
-  const placed = new Map<number, FeedInsert[]>(), after: FeedInsert[] = [];
+  const placed = new Map<number, FeedInsert[]>(), after: FeedInsert[] = [], under = new Set<string>();
   const sorted = [...inserts].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
   const waiting = new Set(earlier && first == null ? sorted.filter(insert => !insert.keep).slice(0, -UNTIMED_INSERTS) : []);
   for (const insert of sorted) {
@@ -631,6 +656,7 @@ function placeInserts(whole: Turns, inserts: readonly FeedInsert[], earlier: boo
     let index = byTime < 0 ? -1 : Math.max(byTime, sender + 1);
     // A run's line comes before the turn its end opened (main told the lead of it), whatever the clocks of a replay say.
     if (caused > sender && (index < 0 || index > caused)) index = caused;
+    if (insert.runId && sender >= 0 && sender + 1 === (index < 0 ? turns.length : index)) under.add(insert.key);
     if (index < 0 || index >= turns.length) after.push(insert); else placed.set(index, [...placed.get(index) ?? [], insert]);
   }
   const { turns: shown, before } = joinParts(whole, cut, placed);
@@ -640,7 +666,7 @@ function placeInserts(whole: Turns, inserts: readonly FeedInsert[], earlier: boo
     <InsertEnter.Provider key={`insert:${insert.key}`} value={insertEnter(arrival, insert.key)}>{insert.node}</InsertEnter.Provider></InsertLatest.Provider>);
   // The room's items under the last turn come above the working line; a message still waiting for the lead stays under it.
   const below = after.reduce((last, insert, index) => insert.room ? index + 1 : last, 0);
-  return { turns: shown, below, interleave: (arrival: ArrivalState, nodes: ReactNode[], status?: ReactNode) => [
+  return { turns: shown, below, under, interleave: (arrival: ArrivalState, nodes: ReactNode[], status?: ReactNode) => [
     ...nodes.flatMap((node, index) => [...drawn(arrival, before.get(index), index > newest), node]),
     ...drawn(arrival, after.slice(0, below)), ...status ? [<Fragment key="insert:working">{status}</Fragment>] : [], ...drawn(arrival, after.slice(below))] };
 }
@@ -729,7 +755,6 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   // The turns take these under one identity, so a new error handler or a new picture copy redraws no finished turn; a link reads the copies when clicked.
   const pathOf = useSteady((target: string) => replyLinkPath(projectId, target, copies)), report = useSteady(onError);
   const quote = useQuote(decorations?.quote);
-  useRailEnd(pathLinks.ref);
   const team = useTeam(projectId, terminalId), lead = leadName(team, t), members = useMemo(() => memberNames(team, t), [team, lead]);
   const cli = adapterOf(kind)!.manifest.label, speaking = role === undefined ? lead : role;
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
@@ -739,6 +764,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   const heldFrom = roundStart != null && wakes.last != null ? Math.max(roundStart, wakes.last) : roundStart, anchored = decorations?.anchor;
   const cut = useMemo(() => cutAtWakes(whole, wakes.before, anchored), [whole, wakes, anchored]);
   const placed = useMemo(() => placeInserts(whole, inserts ?? NO_INSERTS, earlier, running, heldFrom, cut), [whole, inserts, earlier, running, heldFrom, cut]);
+  useRailEnd(pathLinks.ref, placed.under);
   const { turns } = placed, models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
   // The main conversation is live while a reader shows it; a split while its agent runs.
   const arrival = useArrival(main || live, !!decorations?.restoring || paused, turns, inserts ?? NO_INSERTS);

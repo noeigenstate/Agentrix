@@ -7,9 +7,12 @@ import { isStart, knowRuns, mergeWords, perPerson, personOf, samePerson, seatOf,
   type RoomEntry, type RoomSpeaker, type RoomTarget, type RoomTold, type TeamChangeBlock } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { SEAT_OF } from '../../shared/position-panes.ts';
+import { baseSeatId } from '../../shared/role-steps.ts';
 import type { AgentCall, DiscussionRef, Workspace } from '../../shared/types';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
+// What a run that has not ended does, by main's workspace (run-waits.ts); waiting: for the owner.
+export type RunDoing = 'waiting' | 'stuck' | 'running';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
 export type LiveBlock =
   // speaker: the role sent (older records have none; the view then names it by its seat).
@@ -32,12 +35,12 @@ type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 // mentionsOwner: main marked the entry as calling the owner (@主人); the view marks that paragraph.
 type Said<K extends LiveBlock['kind']> = { block: Of<K>; speaker: RoomAgentSpeaker | null; at: number | null; mentionsOwner: boolean };
 // others: the role's other runs in progress, drawn on this one item; current: the newest item in progress, the one a small card shows; stop: the run was
-// stopped midway, a change of task with nothing handed back; decision: the question main recorded for the lead with a handback that leaves decisions
+// stopped midway, a change of task with nothing handed back; stuck: main found it stuck (withDoing); decision: the question main recorded for the lead with a handback that leaves decisions
 // (its first decision's words), said in the report rather than as a question; mine: a message of the owner's started it; behind: the others
 // themselves, for the conversation that says each of them (ownerItems).
 export type RunItem = { kind: 'run'; key: string; at: number | null; runId: string; seat: string | null; dispatch: Of<'dispatch'> | null; lead: RoomAgentSpeaker | null;
   question: Said<'role-question'> | null; handback: Said<'handback'> | null; decision: Said<'role-question'> | null; stop: Of<'run-stop'> | null;
-  speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true; behind?: RunItem[] };
+  speaker: RoomAgentSpeaker | null; others: number; current: boolean; mine?: true; stuck?: true; behind?: RunItem[] };
 // to: the seats the owner's message went to (null for a run main named whose seat is not in the room's entries); deliveries: main's receipt for each,
 // by the same seat; images: the previews the record keeps, imageCount: how many pictures the message had, imagesOmitted: no preview of them was kept.
 export type SayItem = { kind: 'say'; key: string; at: number | null; speaker: RoomSpeaker; text: string; replyTo: { entryId: string; excerpt: string; at: number | null } | null;
@@ -184,21 +187,22 @@ export const inProgress = (run: RunItem) => run.dispatch ? IN_PROGRESS.has(run.d
 export const discussing = ({ runs }: DiscussionItem) => runs.some(inProgress);
 const topicOf = (run: RunItem) => run.dispatch?.discussion;
 const startOf = (run: RunItem) => run.dispatch?.startedAt ?? run.at ?? Infinity;
-// Only room history saved by older versions holds an owner question.
-const awaitsOwner = (run: RunItem) => run.question?.block.awaiting === 'owner' ? 1 : 0;
+// A run that waits on the owner; only room history saved by older versions holds the question it asks.
+const awaitsOwner = (run: RunItem) => inProgress(run) && (run.question ? run.question.block.awaiting === 'owner' : run.dispatch?.state === 'waiting');
+// How much a run at work is the owner's to see to: one that waits on them, then a stuck one.
+export const pressing = (run: RunItem) => awaitsOwner(run) ? 2 : run.stuck ? 1 : 0;
+const pressingFirst = (a: RunItem, b: RunItem) => pressing(b) - pressing(a) || (b.at ?? 0) - (a.at ?? 0);
 
-// Each role keeps one item in progress: the run that waits on the owner, else its newest; the others are counted on it.
+// Each role keeps one item in progress, the most pressing run and then the newest, with those at work counted on it. A run that is the owner's to see to is
+// never one of those: it has an item of its own.
 function onePerRole(runs: RunItem[]): RunItem[] {
-  const kept = new Map<string, RunItem>(), dropped = new Set<RunItem>();
-  for (const run of runs.filter(inProgress)) {
-    const seat = run.seat ?? run.runId, held = kept.get(seat);
-    if (!held) { kept.set(seat, run); continue; }
-    const owner = awaitsOwner(run) - awaitsOwner(held), prefer = owner ? owner > 0 : (run.at ?? 0) > (held.at ?? 0);
-    const [keep, drop] = prefer ? [run, held] : [held, run];
-    keep.others = held.others + 1; drop.others = 0;
-    keep.behind = [...held.behind ?? [], drop];
-    delete drop.behind;
-    kept.set(seat, keep); dropped.add(drop);
+  const seats = new Map<string, RunItem[]>(), dropped = new Set<RunItem>();
+  for (const run of runs.filter(inProgress)) { const seat = run.seat ?? run.runId; seats.set(seat, [...seats.get(seat) ?? [], run]); }
+  for (const going of seats.values()) {
+    const [first, ...rest] = going.sort(pressingFirst), behind = rest.filter(run => !pressing(run));
+    if (!behind.length) continue;
+    Object.assign(first, { others: behind.length, behind });
+    behind.forEach(run => dropped.add(run));
   }
   return runs.filter(run => !dropped.has(run));
 }
@@ -214,11 +218,29 @@ function discussionItems(runs: readonly RunItem[]): DiscussionItem[] {
   });
 }
 
-// The newest item at work, in a list in time order, is the one a small card shows.
+// The newest item at work, in a list in time order, is the one a small card shows; where a run of the same member, a copy of it included, is the owner's to see
+// to, that one is.
 function withCurrent(items: LiveItem[]): LiveItem[] {
   const newest = items.filter(item => item.kind === 'run' ? inProgress(item) : item.kind === 'discussion' && discussing(item)).at(-1);
-  if (newest?.kind === 'run' || newest?.kind === 'discussion') newest.current = true;
+  if (newest?.kind === 'discussion') newest.current = true;
+  if (newest?.kind !== 'run') return items;
+  const member = baseSeatId(newest.seat), own = items.filter((item): item is RunItem => item.kind === 'run' && inProgress(item) && !!member && baseSeatId(item.seat) === member);
+  [newest, ...own].sort(pressingFirst)[0].current = true;
   return items;
+}
+
+// A pane's items with what main's workspace says of their runs at work, which the room's records hear nothing of: who waits for the owner and who is stuck. A run
+// the workspace does not have stays as its record says.
+export function withDoing(items: readonly LiveItem[], doing: Readonly<Record<string, RunDoing>>): LiveItem[] {
+  const now = ({ behind: _, stuck: _stuck, ...run }: RunItem): RunItem => {
+    const does = run.dispatch && IN_PROGRESS.has(run.dispatch.state) ? doing[run.runId] : undefined, fresh = { ...run, others: 0, current: false };
+    if (!does) return fresh;
+    const waiting = does === 'waiting';
+    return { ...fresh, dispatch: { ...run.dispatch!, state: waiting ? does : 'running' }, question: waiting ? run.question : null, ...(does === 'stuck' && { stuck: true }) };
+  };
+  const runs = items.flatMap(item => item.kind === 'run' ? [...item.behind ?? [], item].map(now) : []);
+  const rest = items.flatMap((item): LiveItem[] => item.kind === 'run' ? [] : [item.kind === 'discussion' ? { ...item, runs: item.runs.map(now), current: false } : item]);
+  return withCurrent([...onePerRole(runs), ...rest].sort(byTime));
 }
 
 // The title of each side's run, when its seat had another role at work at the talk's time (a run of the seat begun and not yet ended then, or the other
@@ -327,7 +349,7 @@ export function liveItems(entries: Iterable<LiveEntry>, mine?: ReadonlySet<strin
 // words and reports that call or answer the owner, a run that waits for the owner's word, and one that failed. Any other run the Researcher sent is one line
 // (isLone). The rest is in the member's window. A discussion is the Researcher's own.
 const needed = (run: RunItem) => run.dispatch?.state === 'failed' || run.dispatch?.state === 'waiting' || !!run.handback && (run.handback.mentionsOwner || run.dispatch?.toOwner === true)
-  || !!run.question && (run.question.mentionsOwner || awaitsOwner(run) > 0);
+  || !!run.question && (run.question.mentionsOwner || awaitsOwner(run));
 export const isLone = (run: RunItem) => run.lead?.seatId === SEAT_OF.researcher && !needed(run);
 export function ownerItems(items: readonly LiveItem[]): LiveItem[] {
   const kept = items.flatMap((item): LiveItem[] => item.kind === 'say' ? item.speaker.kind === 'owner' || item.mentionsOwner || item.replyTo ? [item] : []

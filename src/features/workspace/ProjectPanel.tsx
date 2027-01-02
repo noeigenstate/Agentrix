@@ -25,6 +25,7 @@ import { projectState, resourceWords, type ProjectState } from '../../shared/pro
 import { askingPanes, decisionWait, holdsRound, TaskMessages, taskMessages, WAIT_WORDS } from '../../shared/wait-words.ts';
 import { askQuestion } from '../owner-questions/question-list.ts';
 import { POSITION_NAMES, positionPanes } from '../../../electron/shared/positions.mjs';
+import { atTable, followTables, stepBack } from '../roundtable/roundtable-store.ts';
 import { pressingPosition, type Pressing } from './position-badge.ts';
 
 const api = window.agentrix;
@@ -170,7 +171,7 @@ function MenuButton({ label, open, onClick }: { label: string; open: boolean; on
 
 // What stands open over the page and takes an Esc or a click before the column under it.
 const LAYERS = 'dialog:modal, [aria-modal="true"]:not(dialog), [role="menu"], [role="listbox"], .tour-layer';
-const layerOpen = () => [...document.querySelectorAll(LAYERS)].some(node => node.checkVisibility());
+export const layerOpen = () => [...document.querySelectorAll(LAYERS)].some(node => node.checkVisibility());
 const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
 
 // The right column over the conversation goes with an Esc or a click outside it, and as the keyboard takes the focus to what it may cover. Heard before the page:
@@ -218,6 +219,24 @@ export function ColumnDismiss({ projectId }: { projectId: string }) {
       document.removeEventListener('focusin', focused, true);
     };
   }, [over]);
+  return null;
+}
+
+// The roundtable goes with an Esc, its open answer first. Heard before the message box, where the Esc would stop the lead; what is open over the page or in the
+// conversation's own window has it first, and the left column's fields keep theirs.
+export function TableDismiss({ projectId }: { projectId: string }) {
+  const read = () => atTable(projectId), seated = useSyncExternalStore(followTables, read, read);
+  useEffect(() => {
+    if (!seated) return;
+    const keyed = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || layerOpen() || document.querySelector('.native-panel')
+        || (event.target as Element).closest('.focus-sidebar, dialog')) return;
+      event.preventDefault(); event.stopPropagation();
+      stepBack(projectId);
+    };
+    document.addEventListener('keydown', keyed, true);
+    return () => document.removeEventListener('keydown', keyed, true);
+  }, [seated, projectId]);
   return null;
 }
 
@@ -354,7 +373,9 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const reading = useNativeValue(all => project.terminals.some(({ id, sessionId, ownerShell }) =>
     !sessionId && (!ownerShell || all.has(id) && nativeShown(all.get(id)))));
   // The lead's pane, where it shows a session and main can go back to an earlier conversation: the menu opens the list of them in it.
-  const lead = leadInUse(project.terminals, activeTerminalId);
+  // With the owner's own split shell in use it is the one of before, as on the left (AgentSidebar.tsx).
+  const lastLead = useRef<string | null>(null), lead = leadInUse(project.terminals, activeTerminalId, lastLead.current);
+  if (lead && !lead.ownerShell) lastLead.current = lead.id;
   const talking = useNativeValue(all => { const native = lead && !lead.sessionId ? all.get(lead.id) : undefined; return !!native && nativeShown(native); });
   // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
   const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
@@ -386,8 +407,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         ? <button type="button" className={`${badgeClass} status-button`} title={status} onClick={() => onFocus(project.id, null)} aria-label={t('查看 {name} 的完成结果', { name: project.name })}>{badge}</button>
         : <span className={badgeClass} title={statusTitle}>{badge}</span>)}
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
-      {focused && currentTerminal && !positionPanes(project) && <WithoutTeam projectId={project.id}>
-        <SubagentChip terminal={currentTerminal} terminals={project.terminals} /></WithoutTeam>}
+      {focused && lead && !positionPanes(project) && <WithoutTeam projectId={project.id}>
+        <SubagentChip terminal={lead} terminals={project.terminals} /></WithoutTeam>}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={reconnect || t('重新启动')}
         onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{reconnect || t('重启')}</span></button>}
       <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
@@ -410,12 +431,12 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
         </div>}
       </div>
     </header>
-    {focused && <ColumnDismiss projectId={project.id} />}
+    {focused && <><ColumnDismiss projectId={project.id} /><TableDismiss projectId={project.id} /></>}
     {imageHost && createPortal(<ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />, imageHost)}
     <TaskMessages.Provider value={taskMessages(project.work)}><ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id, null)} onAction={onAction}
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} /></TaskMessages.Provider>
-    {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id} work={project.work}
+    {showActivity && <ActivityPaneLater terminal={lead} terminals={project.terminals} projectId={project.id} work={project.work}
       installations={project.kind === 'ssh' ? undefined : installations} />}
     {error && !told && <div className="panel-error"><Info size={12} /><span>{t(error)}</span></div>}
   </article>;

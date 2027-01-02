@@ -99,6 +99,19 @@ test('onWait comes once for each reason', async t => {
   assert.deepEqual(start.waits.map(wait => wait.reason), ['memory', 'cpu']);
 });
 
+test('each change of what a start waits for is told once: its place in the queue, memory, the processor, its turn', async t => {
+  const f = fixture(t), told = { first: [], second: [] }; f.free(GB);
+  const hear = list => ({ onReason: ({ why, at }) => list.push([why, at]) });
+  f.start('other', hear(told.first)); await f.settled();
+  f.start('other', hear(told.second)); await f.settled(); await f.pass(4000);
+  assert.deepEqual([told.first, told.second], [[['memory', 1000]], [['queue', 1000]]]);
+  f.free(8 * GB); f.machine.cpu = { free: 0.05, cores: 100 }; await f.pass(2000);
+  assert.deepEqual([told.first.at(-1), told.second.length], [['cpu', 7000], 1]);
+  f.machine.cpu = { free: 0.15, cores: 100 }; f.free(2 * GB); await f.pass(2000);
+  assert.equal(f.budget.state().running, 1);
+  assert.deepEqual(told.second.at(-1), ['turn', 9000], 'the second now waits for the first to settle');
+});
+
 test('an abort rejects a waiting start as interrupted and lets the next one be checked', async t => {
   const f = fixture(t); f.free(GB + 250 * MB);
   const control = new AbortController(), large = f.start('claude', { signal: control.signal }), small = f.start(); await f.settled();

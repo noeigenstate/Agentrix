@@ -130,7 +130,13 @@ function createProcessBudget({ reserve = 0.1, readMemory = createMemoryReader(),
   }
   function tell(short) {
     let news = false;
-    for (const entry of [...queue]) {
+    for (const [place, entry] of [...queue].entries()) {
+      // Only the first in line lacks room or its turn; the others wait behind it.
+      const why = place ? 'queue' : short.paced ? 'turn' : short.reason;
+      if (entry.why !== why) {
+        entry.why = why;
+        try { entry.onReason?.({ why, at: now() }); } catch (error) { report(error); }
+      }
       news ||= entry.short?.reason !== short.reason || entry.short.freePercent !== short.freePercent;
       entry.short = short;
       const kind = short.paced ? 'turn' : short.reason;
@@ -170,11 +176,12 @@ function createProcessBudget({ reserve = 0.1, readMemory = createMemoryReader(),
   const recheck = () => (queue.length ? look() : arm());
 
   return {
-    acquire(kind, { owner = false, signal, onWait } = {}) {
+    // onWait: once for each shortage, for the one who waits. onReason: each change of what the start waits for, from its first real wait.
+    acquire(kind, { owner = false, signal, onWait, onReason } = {}) {
       if (closed || signal?.aborted) return Promise.reject(interrupted());
       const { promise, resolve, reject } = Promise.withResolvers();
-      const entry = { kind: Object.hasOwn(MEMORY, kind) ? kind : 'other', owner, signal, onWait, resolve, reject,
-        since: now(), told: new Set(), short: null, timer: null };
+      const entry = { kind: Object.hasOwn(MEMORY, kind) ? kind : 'other', owner, signal, onWait, onReason, resolve, reject,
+        since: now(), told: new Set(), why: null, short: null, timer: null };
       entry.abort = () => { refuse(entry); recheck(); };
       // A conversation its owner waits for goes ahead of the starts that run in the background.
       const background = owner ? queue.findIndex(waiting => !waiting.owner) : -1;

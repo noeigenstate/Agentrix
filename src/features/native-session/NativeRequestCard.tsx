@@ -1,11 +1,14 @@
 // What the agent waits for you to decide: allow a command, a file change or a permission once, start its plan, answer its questions or visit a page. Nothing is allowed by
 // itself — a card stays until you answer or the main process resolves it (stop and session end deny it there). The answer goes to the main
 // process by the request's id; a secret answer lives only in this card's work until sent.
-import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Check } from '@phosphor-icons/react';
+import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { ArrowLeft, Check } from '@phosphor-icons/react';
 import { Lexer, walkTokens } from 'marked';
 import { t } from '../../shared/i18n';
 import { isSeen } from '../../shared/seen.ts';
+import { cardShown, followWork, keepWork, workOf } from '../owner-questions/kept-words.ts';
+import { askRequest, plainWords, requestKey } from '../owner-questions/question-list.ts';
+import { columnWith, followQuestionInColumn } from '../owner-questions/shown-question.ts';
 import { type NativeAnswer, nativeBridge, openProjectLink } from './native-bridge.ts';
 import { webAddress, type NativeRequest, type Payload } from './native-model.ts';
 import './native-request.css';
@@ -285,15 +288,48 @@ export function settleClicks(box: HTMLElement) {
   };
 }
 
+// What a request wants, as the one line that stands for it: a command as written, of a change its first line, the file. whole: the line has all there is to read, so its text is not drawn again under it.
+const LINE_CHARS = 80, LINE_MOST = 300;
+function lineOf({ link, kind, questions, preview }: NativeRequest) {
+  const text = link ?? (questions.length ? plainWords(word(questions[0].question) ?? word(questions[0].header) ?? '') : kind === 'plan' ? plainWords(preview) : (kind === 'command' ? preview : preview.trim().split(/[\r\n]/, 1)[0]).replace(/\s+/g, ' ').trim());
+  return { words: text.slice(0, LINE_MOST), whole: link === undefined && !questions.length && kind !== 'plan' && preview.trim().length <= LINE_CHARS && !/[\r\n]/.test(preview.trim()) };
+}
+// The buttons and the line that leads to the column's change places: a focus in them stays in the conversation. As the whole card goes it has no box any more.
+type Box = RefObject<HTMLElement | null>;
+function useFocusKept(card: Box) {
+  useLayoutEffect(() => () => {
+    const active = document.activeElement;
+    if (card.current?.contains(active) && !active!.closest('.native-told')) card.current.closest<HTMLElement>('.reading-scroll')?.focus({ preventScroll: true });
+  }, []);
+}
+function Led({ card, name, title, words, command }: { card: Box; name: string; title: string; words: string; command: boolean }) {
+  useFocusKept(card);
+  return <button type="button" className="reading-ask-line" title={words || undefined} onClick={() => { const column = columnWith(name); if (column !== null) askRequest(column, name); }}>
+    <b>{title}</b><span className={command ? 'is-command' : undefined}>{words}</span>
+    <span className="reading-ask-there"><ArrowLeft size={12} aria-hidden="true" />{t('在左栏处理')}</span></button>;
+}
+// Stands before the buttons, so that it goes before them, with the focus still in them.
+function ButtonsFocus({ card }: { card: Box }) {
+  useFocusKept(card);
+  return null;
+}
+
 // who and mark: the speaker that asks, as the conversation names it (the lead's role and the model's mark). projectId: whose request it is, for a card outside
-// its project's place in the page (the left column), which also keeps the card's work, as it draws the card only while it is open.
+// its project's place in the page (the left column), which also keeps the card's work, as it draws the card only while it is open. A card without onWork stands in
+// the conversation: while the column shows the request with its buttons it is a line that leads there, over what that line cannot hold.
 export type RequestWork = { busy: boolean; error: string | null; drafts: Drafts; opened: boolean };
 const FRESH: RequestWork = { busy: false, error: null, drafts: {}, opened: false };
 type CardProps = { request: NativeRequest; terminalId: string; sessionId: string; projectId?: string; who?: string; mark?: ReactNode;
   work?: RequestWork; onWork?(change: (now: RequestWork | undefined) => RequestWork): void };
 export function NativeRequestCard({ request, terminalId, sessionId, projectId, who, mark, work, onWork }: CardProps) {
-  const [local, setLocal] = useState<RequestWork>(), { busy, error, drafts, opened } = (onWork ? work : local) ?? FRESH;
-  const change = onWork ?? setLocal, put = (patch: Partial<RequestWork>) => change((now = FRESH) => ({ ...now, ...patch }));
+  const [local, setLocal] = useState<RequestWork>(), secret = request.questions.some(isSecret);
+  const key = requestKey({ sessionId, request }), ours = () => workOf(key), column = () => columnWith(key), shared = useSyncExternalStore(followWork, ours, ours);
+  const led = useSyncExternalStore(followQuestionInColumn, column, column) !== null && !onWork, { busy, error, drafts, opened } = (onWork ? work : shared ?? local) ?? FRESH;
+  useLayoutEffect(() => onWork ? undefined : cardShown(key), [key, !onWork]);
+  // What was begun here goes on in the column, and from then on both have the same work.
+  useLayoutEffect(() => { if (led && local && !workOf(key)) keepWork(key, secret, () => local); }, [led]);
+  const change = onWork ?? ((next: (now: RequestWork | undefined) => RequestWork) => { if (workOf(key)) keepWork(key, secret, next); else setLocal(next); });
+  const put = (patch: Partial<RequestWork>) => change((now = FRESH) => ({ ...now, ...patch }));
   const keepDraft = (key: string, draft: Draft) => change((now = FRESH) => ({ ...now, drafts: { ...now.drafts, [key]: draft } }));
   const [source, setSource] = useState(() => request.kind === 'plan' && leavesOut(request.preview));
   // A sent answer keeps the card shut until the main process resolves the request; a refused one opens it again with the reason.
@@ -314,18 +350,20 @@ export function NativeRequestCard({ request, terminalId, sessionId, projectId, w
   const facts = request.facts ?? [], preview = asking && !form ? '' : request.preview;
   const title = linked ? t('它请你打开一个网页') : asking ? t(form ? KIND_WORDS.elicitation : KIND_WORDS.question)
     : t(request.title || own(KIND_WORDS, request.kind) || '它在等你的回答');
+  const line = led ? lineOf(request) : null, told = line?.whole ? '' : preview, card = useRef<HTMLElement>(null);
   const look = asking ? ' is-question' : linked ? '' : request.kind === 'command' ? ' is-approval is-command' : ' is-approval';
-  return <section className={`reading-choice native-request${look}`} role="group" aria-label={title} aria-busy={busy}>
-    <div className="reading-choice-head">{mark}{who && <span className="reading-choice-who">{who}</span>}<strong>{title}</strong>
-      {plan && preview && <button type="button" className="text-button" aria-pressed={source} onClick={() => setSource(!source)}>{t('源码')}</button>}</div>
+  return <section ref={card} className={line ? 'native-request is-led' : `reading-choice native-request${look}`} role="group" aria-label={title} aria-busy={busy}>
+    {line ? <Led card={card} name={key} title={title} words={line.words} command={request.kind === 'command'} /> : <div className="reading-choice-head">{mark}{who && <span className="reading-choice-who">{who}</span>}<strong>{title}</strong>
+      {plan && preview && <button type="button" className="text-button" aria-pressed={source} onClick={() => setSource(!source)}>{t('源码')}</button>}</div>}
     {request.asker && <p className="reading-choice-hint native-asker">{t('由助手 {name} 提出', { name: request.asker })}</p>}
-    {(facts.length > 0 || preview) && <Told facts={facts} preview={preview} plan={plan} source={source} label={plan ? t('计划') : title} />}
-    {linked ? <LinkForm url={request.link!} projectId={projectId} opened={opened} busy={busy} onOpen={(from, address) => void open(from, address)} onAnswer={value => void answer(value)} />
+    {(facts.length > 0 || told) && <Told facts={facts} preview={told} plan={plan} source={source} label={plan ? t('计划') : title} />}
+    {!line && <ButtonsFocus card={card} />}
+    {line ? null : linked ? <LinkForm url={request.link!} projectId={projectId} opened={opened} busy={busy} onOpen={(from, address) => void open(from, address)} onAnswer={value => void answer(value)} />
       : asking ? <QuestionForm request={request} drafts={drafts} onDraft={keepDraft} busy={busy} onAnswer={value => void answer(value)} />
       : <div className="reading-question-actions">
         <button type="button" className="button primary press-settled" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{plan ? t('开始执行') : t('允许本次')}</button>
         <button type="button" className="button press-settled" disabled={busy} onClick={() => void answer({ decision: 'deny' })}>{plan ? t('继续规划') : t('拒绝')}</button>
       </div>}
-    {error && <p className="form-error" role="alert">{error}</p>}
+    {error && !line && <p className="form-error" role="alert">{error}</p>}
   </section>;
 }

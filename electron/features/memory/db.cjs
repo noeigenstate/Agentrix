@@ -627,6 +627,25 @@ CREATE TABLE IF NOT EXISTS run_steps_since (id INTEGER PRIMARY KEY CHECK (id = 1
 INSERT OR IGNORE INTO run_steps_since(id, at) VALUES (1, ${Math.trunc(at)});
 `;
 
+// Stage marks: the moments of a team task no other record keeps (who waited for what, when a handback was there and first read).
+// Optional: a record without the table answers with gaps. Each kind is named here alone, with the codes it may carry. `first`: of
+// several under one key the earliest counts; of any other kind the one stored first stays and a different one is flagged as `conflict`.
+// at, until: UTC ms. parent: the letter task it belongs to ("<project id>#<number>"), or the owner's round. ref: the lead turn it came from.
+const STAGE_KINDS = {
+  'room-asked': {}, 'room-wait': { codes: ['queue', 'turn', 'memory', 'cpu'] }, 'room-granted': {}, 'room-cancelled': { codes: ['disconnected', 'asked-again', 'ended'] },
+  'handback-ready': {}, 'handback-read': { codes: ['tool', 'notice', 'reply'], first: true },
+  'letter-sent': { codes: ['task', 'change', 'word', 'report', 'question', 'objection'] }, 'letter-begun': { first: true },
+  'start-asked': {}, 'start-refused': { codes: ['invalid', 'disabled', 'dependency', 'scope', 'task-busy', 'seat-full', 'launch'] },
+  'lead-turn': { codes: ['completed', 'interrupted', 'failed'] },
+};
+const STAGE_MARKS = `
+CREATE TABLE IF NOT EXISTS stage_marks (
+  subject TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, parent TEXT, at INTEGER NOT NULL, until INTEGER, code TEXT, ref TEXT, stats TEXT,
+  PRIMARY KEY (subject, kind, n)
+);
+CREATE INDEX IF NOT EXISTS idx_stage_marks_parent ON stage_marks(parent, at) WHERE parent IS NOT NULL;
+`;
+
 // Team memory: the drafts a role or the lead proposed and the entries the writer promoted on evidence. It is durable like
 // evidence: an entry's content never changes after insert, its state changes only with the event that proves the change,
 // and anchors and events are append-only. The events table is created last and marks the schema as present.
@@ -1171,7 +1190,7 @@ function openMemoryDb(dbPath, {
       runInTx(db, () => {
         migrate(db, 0);
         installRunDelivery(db);
-        db.exec(RUN_FACTS + runStepsSql(Date.now()) + TEAM_MEMORY);
+        db.exec(RUN_FACTS + runStepsSql(Date.now()) + STAGE_MARKS + TEAM_MEMORY);
       });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
@@ -1198,6 +1217,7 @@ function openMemoryDb(dbPath, {
     if (!readOnly && !hasRunDelivery(db)) runInTx(db, () => { if (!hasRunDelivery(db)) installRunDelivery(db); });
     if (!readOnly) ensureRunStepSchema(db);
     if (!readOnly) ensureTeamMemorySchema(db);
+    if (!readOnly) ensureStageMarksSchema(db, waitForLock);
     if (!readOnly) dropKnowledgeLayer(db);
     if (!readOnly && existing) {
       const writer = require('./write.cjs');
@@ -1259,6 +1279,15 @@ function ensureRunStepSchema(db) {
     // The check under the write lock lets concurrent opens upgrade the same database once.
     if (!hasRunStepMemory(db)) db.exec('ALTER TABLE run_steps ADD COLUMN memory_json TEXT');
   });
+}
+const hasStageMarks = db => hasTable(db, 'stage_marks');
+// The marks are optional: a record that is busy or whose disk is full gets the table at a later open, and this one neither waits nor fails for it.
+function ensureStageMarksSchema(db, waitForLock) {
+  if (hasStageMarks(db)) return;
+  setLockWait(db, false);
+  try { runInTx(db, () => db.exec(STAGE_MARKS)); }
+  catch (error) { if (!isStorageError(error) || isCorruption(error)) throw error; }
+  finally { setLockWait(db, waitForLock); }
 }
 const hasTeamEntries = db => hasTable(db, 'team_entry_events');
 const teamEventsHold = (db, kind) => tableSql(db, 'team_entry_events').includes("'" + kind + "'");
@@ -1655,12 +1684,12 @@ function repairStaleRecords(db) {
 
 module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
-  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, TRIM_WS,
+  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, STAGE_KINDS, TRIM_WS,
   isSqliteAvailable, gitExecEnv, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
   runInTx, spoolWrite, prepareReceipt, publishReceipt, settleReceipt, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
   bytes, checkpointMemoryWal, clipBugTitle, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
   isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,
-  hasRunFacts, hasRunSteps, hasTeamEntries, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
+  hasRunFacts, hasRunSteps, hasStageMarks, hasTeamEntries, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
   recoveryMarkerOf, rememberWrite, quarantinedWrites, recoveryOrphans, repairStaleRecords, replayRecoveryWrites,
   rowStatement, setLockWait, syncDirectory, timelineId, updateRow, validBugTitle, waitForMemoryWrite,
 };

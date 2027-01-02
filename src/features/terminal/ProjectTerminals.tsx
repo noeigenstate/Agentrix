@@ -17,7 +17,8 @@ import { notePanes, opensInMain, paneOf, POSITION_NAMES, positionOf, type Positi
 import { ManagerOf } from '../../shared/position-bar.ts';
 import { managerState, positionStates, positionWord, type PositionState } from '../../shared/position-state.ts';
 import { askingPanes } from '../../shared/wait-words.ts';
-import { openTasks, partsBack, titleOf } from '../manager-work/work-list.ts';
+import { HeldWork } from '../manager-work/HeldWork';
+import { openTasks, partsBack, taskAtWork, titleOf } from '../manager-work/work-list.ts';
 import './position-head.css';
 
 // The draft handoff of a run-mode switch, bound to its terminal by the card whatever the card shows (the native view or the owner's terminal),
@@ -68,7 +69,7 @@ function useStateWord(project: Project, position: Position, state: PositionState
 }
 
 function ManagerLine({ project, state, word }: { project: Project; state: PositionState; word: string }) {
-  const open = openTasks(project.work), task = open.find(item => item.state === 'working'), all = task?.parts.length ?? 0, done = task ? partsBack(task) : 0;
+  const open = openTasks(project.work), task = taskAtWork(project.work), all = task?.parts.length ?? 0, done = task ? partsBack(task) : 0;
   const rest = open.length ? '' : t(project.work?.tasks.length ? '没有未完成的任务' : '还没有任务'), title = task ? titleOf(task, t) : rest;
   return <p className="work-line"><PositionMark state={state} /><b>{t(POSITION_NAMES.manager)}</b><span>{t(word)}</span>
     <span className="work-line-title" title={title || undefined}>{title}</span>
@@ -164,9 +165,11 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   const ordered = reorder.order ? reorder.order.flatMap(id => records.get(id) ?? []) : terminals;
   // Under their row, the first in the grid.
   const shown = talking ? [...terminals.filter(placeOf), ...ordered.filter(terminal => !placeOf(terminal))] : ordered;
-  return <div ref={area} className={`panel-terminal-area terminal-grid ${multiple ? 'has-splits has-terminals' : ''}${headed ? ' has-positions' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
+  return <div ref={area} className={`panel-terminal-area terminal-grid ${multiple ? 'has-splits has-terminals' : ''}${headed ? ' has-positions' : ''}${!focused && project.heldWork ? ' has-held' : ''} ${reorder.drag ? 'is-reordering' : ''}`} style={{ '--terminal-columns': columns, '--terminal-rows': rows } as CSSProperties}
     onPointerDown={reorder.onPointerDown} onClickCapture={reorder.onClickCapture}>
     {talking && <PositionHead project={project} shown={talking} focused={focused} />}
+    {/* Open, the project has it in the left column. */}
+    {!focused && <HeldWork project={project} card />}
     {shown.map(terminal => {
       const native = isNative(terminal), position = placeOf(terminal);
       if (!focused && !terminal.sessionId && !native && !position) return null;

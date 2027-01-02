@@ -38,14 +38,34 @@ function captureTimers(t) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const timers = [], real = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (fn, ms, ...rest) => {
-    if (ms < MINUTE) return real(fn, ms, ...rest);
-    const timer = { fn, ms, unref() {} };
+    if (ms <= 15_000) return real(fn, ms, ...rest); // The export's own deadline and shorter waits run in real time.
+    const timer = { fn, ms, due: Date.now() + ms, unref() {} };
     timers.push(timer);
     return timer;
   });
   const clear = globalThis.clearTimeout;
   t.mock.method(globalThis, 'clearTimeout', timer => { if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1); else clear(timer); });
-  return { waits: () => timers.map(timer => timer.ms).sort((a, b) => a - b), fire: ms => timers.splice(timers.findIndex(timer => timer.ms === ms), 1)[0].fn() };
+  // The last thing an export does is ask the size of the file it wrote.
+  let sizeAsked = () => {};
+  const stat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', (file, ...rest) => { if (path.basename(String(file)) === CURRENT) sizeAsked(); return stat(file, ...rest); });
+  // A look is the promise of its timer. An export leaves no timer armed; flushAll then hands over its promise and, with nothing unsaved, begins none.
+  const run = async (scheduler, timer) => {
+    const written = new Promise(resolve => { sizeAsked = resolve; });
+    timers.splice(timers.indexOf(timer), 1);
+    await timer.fn();
+    if (timers.length) return;
+    await written;
+    await scheduler.flushAll(15_000);
+  };
+  // Half a minute at a time, each timer at its time; an export or a look ends before the next step begins.
+  const pass = async (scheduler, minutes) => {
+    for (let steps = minutes * 2; steps; steps--) {
+      t.mock.timers.setTime(Date.now() + MINUTE / 2);
+      for (const timer of timers.filter(({ due }) => due <= Date.now())) if (timers.includes(timer)) await run(scheduler, timer);
+    }
+  };
+  return { pass, waits: () => timers.map(timer => timer.ms).sort((a, b) => a - b), fire: ms => timers.splice(timers.findIndex(timer => timer.ms === ms), 1)[0].fn() };
 }
 
 function backupSizeIs(t, size) {
@@ -81,7 +101,7 @@ test('the wait grows with the size of the last backup, from a minute to ten, als
   }
 });
 
-test('a clock set back an hour never stretches the wait past ten minutes, nor puts it off again with every write', async t => {
+test('a clock set back an hour never stretches the wait past an hour, nor puts it off again with every write', async t => {
   const { db, write, schedule } = fixture(t);
   write('one');
   await exportBackupJsonl(db);
@@ -92,7 +112,7 @@ test('a clock set back an hour never stretches the wait past ten minutes, nor pu
   t.mock.timers.setTime(Date.now() - 60 * MINUTE);
   scheduler.markDirty('project');
   assert.equal(timers.waits().at(-1), 10 * MINUTE);
-  t.mock.timers.setTime(Date.now() + 4 * MINUTE);
+  t.mock.timers.setTime(Date.now() + 54 * MINUTE);
   scheduler.markDirty('project');
   assert.equal(timers.waits().at(-1), 6 * MINUTE);
 });
@@ -145,6 +165,75 @@ test('unsaved receipts start a backup at a quarter of the soft limits, by number
     await until(() => saved(tag + 'last') && !fs.existsSync(path.join(dir, 'backups', 'db-init.lock')) && !timers.waits().length);
     scheduler.dispose();
   }
+});
+
+// What is on the disk now, with the database damaged and, for `without`, that backup too, rebuilt somewhere else.
+async function rebuiltCopy({ dir }, without) {
+  const copy = path.join(dir, 'copy-' + randomUUID()), backupDir = path.join(copy, 'backups');
+  for (const name of ['backups', 'recovery-writes']) fs.cpSync(path.join(dir, name), path.join(copy, name), { recursive: true });
+  if (without) fs.truncateSync(path.join(backupDir, without), 20);
+  return rowsOf({ filename: path.join(copy, 'memory.db'), backupDir, dir: copy });
+}
+
+test('in steady work a large backup is written once an hour and a small one every ten minutes, and its last save comes as soon as before', async t => {
+  for (const [size, gaps, last] of [[8 * MIB, [10, 10, 10, 10, 10, 10], 1], [20 * MIB, [10, 10, 10, 10, 10, 10], 3], [60 * MIB, [30, 30], 8], [121 * MIB, [60], 10]]) {
+    await t.test(size / MIB + ' MiB', async t => {
+      const { backupDir, db, write, schedule } = fixture(t);
+      write('one');
+      await exportBackupJsonl(db);
+      backupSizeIs(t, size);
+      const timers = captureTimers(t), scheduler = schedule(), seen = [], from = Date.now();
+      const rename = fs.promises.rename;
+      t.mock.method(fs.promises, 'rename', (...args) => { if (args[1] === path.join(backupDir, CURRENT)) seen.push((Date.now() - from) / MINUTE); return rename(...args); });
+      await scheduler.watch('project');
+      const work = async minutes => { for (; minutes; minutes -= 0.5) { write(randomUUID()); scheduler.markDirty('project'); await timers.pass(scheduler, 0.5); } };
+      await work(60);
+      assert.deepEqual(seen.map((at, n) => at - (seen[n - 1] ?? 0)), gaps);
+      await work(1);
+      const stopped = (Date.now() - from) / MINUTE, before = seen.length;
+      await timers.pass(scheduler, 12);
+      assert.equal(seen.length, before + 1);
+      assert.ok(Math.abs(seen.at(-1) - stopped - last) <= 1, 'saved ' + (seen.at(-1) - stopped) + ' minutes after the last write');
+    });
+  }
+});
+
+test('a database damaged at any moment of the hour is rebuilt whole, also without the newest or the older backup', async t => {
+  const place = fixture(t), { db, write, schedule, file } = place, ids = ['first', 'second'];
+  for (const id of ids) { write(id); await exportBackupJsonl(db); }
+  backupSizeIs(t, 121 * MIB);
+  const timers = captureTimers(t), scheduler = schedule();
+  await scheduler.watch('project');
+  let saves = 0, saved = fs.readFileSync(file, 'utf8');
+  for (let minute = 0; minute < 130; minute += 5) {
+    ids.push('at-' + minute);
+    write(ids.at(-1));
+    scheduler.markDirty('project');
+    for (const without of minute % 10 ? [] : [null, CURRENT, 'memory-backup.1.jsonl']) assert.deepEqual(await rebuiltCopy(place, without), ids, `minute ${minute}, without ${without}`);
+    await timers.pass(scheduler, 5);
+    const now = fs.readFileSync(file, 'utf8');
+    if (now !== saved) { saves++; saved = now; }
+  }
+  assert.equal(saves, 2);
+});
+
+test('with the real limits work that fills the recovery folder is saved before half of what it may hold, and nothing is dropped', async t => {
+  const place = fixture(t), { dir, db, write, schedule, file } = place, ids = ['first'];
+  write('first');
+  await exportBackupJsonl(db);
+  backupSizeIs(t, 121 * MIB);
+  const timers = captureTimers(t), scheduler = schedule();
+  await scheduler.watch('project');
+  let most = 0, saves = 0, saved = fs.statSync(file).ino;
+  for (let minute = 0; minute < 20; minute++) {
+    for (let n = 0; n < 20; n++) { ids.push(minute + '-' + n); write(ids.at(-1)); }
+    scheduler.markDirty('project');
+    most = Math.max(most, fs.readdirSync(path.join(dir, 'recovery-writes')).length);
+    await timers.pass(scheduler, 1);
+    if (fs.statSync(file).ino !== saved) { saves++; saved = fs.statSync(file).ino; }
+  }
+  assert.ok(saves >= 2 && most < 512, `${saves} saves, at most ${most} files`);
+  assert.deepEqual(await rebuiltCopy(place, CURRENT), ids);
 });
 
 // Writes `ids` in a process of its own that is watching the project, then runs `end` there.

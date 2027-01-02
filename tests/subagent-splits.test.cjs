@@ -29,3 +29,9 @@ test('pruning drops a gone terminal\'s card state without parsing keys', () => {
   assert.equal(splits.noticeShown('gone', starting, 2000), true, 'the gone terminal\'s wait is forgotten');
   assert.equal(splits.noticeShown('kept', { ...starting, id: 'dispatch:b' }, 2000), false, 'a live terminal keeps its wait');
 });
+
+test('only a run at work counts as running: not one that is stuck, waits for the owner or is held for room', () => {
+  const item = more => ({ id: 'x', state: 'running', startedAt: 1, endedAt: null, ...more });
+  const items = [item(), item({ state: 'starting' }), item({ stuck: { since: 1, reason: 'silent', runId: 'r' } }), item({ awaiting: 'owner' }), item({ waitingFor: { kind: 'resources' } }), item({ state: 'done' })];
+  assert.equal(splits.countRunning([{ id: 't', number: 1, calls: [{ items }] }]), 2);
+});

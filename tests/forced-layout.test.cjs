@@ -330,7 +330,7 @@ test('a terminal that grows shorter off screen stays at its bottom, and its scro
 test('the right column and its settings read no size and watch none: the style sheet alone fits them, and only the list scrolls', () => {
   const sizes = ['scrollHeight', 'scrollTop', 'clientHeight', 'clientWidth', 'offsetTop', 'offsetHeight', 'offsetWidth', 'getBoundingClientRect', 'getComputedStyle', 'ResizeObserver',
     'MutationObserver', 'requestAnimationFrame'];
-  for (const name of ['ActivityPane', 'TeamColumn', 'TeamWork', 'UsageFoot', 'TeamSettings', 'TeamColumnSeat', 'TeamDiscussion'])
+  for (const name of ['ActivityPane', 'TeamColumn', 'TeamWork', 'UsageFoot', 'TeamSettings', 'TeamColumnSeat'])
     assert.deepEqual(identifiers(`src/features/agents/${name}.tsx`, sizes), [], name);
   assertRule(readCss('src/features/agents/team-work.css'), '.team-column', { display: 'flex', flex: '1', 'flex-direction': 'column', 'min-height': '0' });
   assertRule(readCss('src/features/agents/team-column.css'), '.team-pane-list', { flex: '1 1 auto', 'min-height': '0', overflow: 'hidden scroll' });

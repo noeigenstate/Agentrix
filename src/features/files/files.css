@@ -3,7 +3,7 @@
    joins it to the project, rounding only its outer corners, dropping its own lift (the whole panel casts one) and drawing a 1px divider on its right.
    It is 344px wide, and 300px in a window narrower than 1440px.
    It clips nothing: it holds the stuck dialog and the member window, and its own rows are inset from its corners. The editor and the viewers sit on the app
-   colour. Selection is a fill, the open tab's too. The line over the tabs is in column-head.css. */
+   colour. Selection is a fill; the open tab has a line instead. The line over the tabs is in column-head.css. */
 .focus-sidebar { position: relative; display: flex; flex-direction: column; flex: none; width: 344px; min-height: 0;
   border: 1px solid var(--lift-edge); border-radius: var(--radius-panel); background: var(--bg-sidebar); box-shadow: var(--lift); }
 @media (width < 1440px) { .focus-sidebar { width: 300px; } }
@@ -15,22 +15,27 @@
 /* The three tabs fill the row, so the file actions wrap under them, yet take no height there (their negative margin): hidden, they leave no blank line and take no click
    from the tree; shown, they lie over the right end of the tree's first row, centred on it. The bar ends where the tree starts, 8px under the tabs; the actions' own 2px
    upper padding centres them there and, being theirs, leaves no gap under the bar for a pointer to fall out of (the tree's 4px padding, less the 2px a 32px action stands over a 28px row).
-   Agent (任务) / 文件 / Git: one segmented bar, a soft well with three equal 32px controls 4px inside it; a longer word takes what it needs, and no word is cut. The open
-   one has the selected fill and is strong in the main ink; the hover grey is the pointer's alone. The counts are plain meta-grey numbers. */
+   Agent (任务) / 文件 / Git: three equal 32px controls over one hairline, 4px under them, that runs on under the folder button; a longer word takes what it needs, and no word
+   is cut. The open one is strong in the main ink over a thin blue line on that hairline; the hover grey is the pointer's alone. The counts are plain meta-grey numbers. */
 .explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: 6px var(--space-2) 0; }
-.explorer-tabs-line { display: flex; flex: 1 1 100%; align-items: center; gap: var(--space-1); min-width: 0; }
-.explorer-tabs { display: flex; flex: 1 1 100%; flex-wrap: wrap; min-width: 0; margin: 2px 0 var(--space-2); padding: var(--space-1);
-  border-radius: calc(var(--radius-control) + var(--space-1)); background: var(--soft); }
-.explorer-tabs button { display: inline-flex; flex: 1 1 0; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
+.explorer-tabs-line { position: relative; display: flex; flex: 1 1 100%; align-items: center; gap: var(--space-1); min-width: 0; }
+.explorer-tabs { display: flex; flex: 1 1 100%; flex-wrap: wrap; min-width: 0; margin: 2px 0 var(--space-2); padding: var(--space-1); }
+.explorer-tabs-line::after { content: ''; position: absolute; right: 0; bottom: var(--space-2); left: 0; height: 1px; background: var(--hairline); pointer-events: none; }
+.explorer-tabs button { position: relative; display: inline-flex; flex: 1 1 0; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control);
   padding: 0 var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
   font-size: var(--fs-ui); font-weight: var(--fw-regular); white-space: nowrap; }
+/* The room of the strong word, unseen under the word, which starts at its left: none moves as it turns strong. */
+.explorer-tab-word { text-align: left; }
+.explorer-tab-word::after { content: attr(data-word); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: var(--fw-strong); }
 /* Beside the folder button (one lead) the tabs have 36px less, and where the sidebar is narrow they give it from their sides. */
 .explorer-tabs-line > .explorer-folder { margin: 2px 0 var(--space-2); }
 @media (width < 1440px) { .explorer-tabs:not(:last-child) button { padding: 0 var(--space-1); } }
 .explorer-tabs button > span:first-child { display: inline-flex; align-items: center; gap: var(--space-2); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); }
 .explorer-tabs button:hover { background: var(--bg-hover); }
-.explorer-tabs button[aria-pressed="true"] { --text-3: var(--text-2); background: var(--bg-selected); font-weight: var(--fw-strong); }
+.explorer-tabs button[aria-pressed="true"] { --text-3: var(--text-2); background: transparent; font-weight: var(--fw-strong); }
+.explorer-tabs button[aria-pressed="true"]::after { content: ''; position: absolute; z-index: 1; right: 0; bottom: calc(-1 * var(--space-1)); left: 0; height: 2px;
+  background: var(--accent-text); pointer-events: none; }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
 /* The actions need no row of their own: quiet until the pointer is over the tabs or actions, or focus is inside them.
    A touch screen has no hover, so they stay shown. Once the pointer has left they stay --stay longer, seen and clickable, then fade and leave the click to the row under them:

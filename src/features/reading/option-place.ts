@@ -17,8 +17,9 @@ function inOrder(option: string, item: string) {
 // Main cuts an option at this length: its button does not say all of the item.
 const CUT = 300;
 
-// A paragraph that calls the owner: its words, and the top-level list right under it (each item's end in the text) or null.
-type Ask = { words: string; list: { from: number; items: { words: string; to: number }[] } | null };
+// A paragraph that calls the owner: where it stands, its @ word and text, its words as they are compared, and the top-level list right under it (each item's end
+// in the text) or null.
+type Ask = { from: number; to: number; token: string; text: string; words: string; list: { from: number; items: { words: string; to: number }[] } | null };
 function asksOf(source: string): Ask[] {
   const tokens: { type: string; raw: string; from: number; items?: { raw: string }[] }[] = [];
   let at = 0;
@@ -27,13 +28,15 @@ function asksOf(source: string): Ask[] {
     if (token.type !== 'space') tokens.push({ type: token.type, raw: token.raw, from: at, items: token.type === 'list' ? token.items : undefined });
     at += token.raw.length;
   }
-  return tokens.flatMap(({ type, raw }, index) => {
-    const call = type === 'paragraph' ? ownerAskParts(raw).filter(part => part.token).at(-1) : undefined;
+  return tokens.flatMap(({ type, raw, from }, index): Ask[] => {
+    // It runs to the end of its paragraph, where lines of other words may come before it.
+    const parts = type === 'paragraph' ? ownerAskParts(raw) : [], call = parts.find(part => part.token);
     if (!call) return [];
     // An @ word alone calls for the paragraph after it.
     const next = !letters(call.text) && tokens[index + 1]?.type === 'paragraph' ? 1 : 0, list = tokens[index + next + 1];
     let to = list?.from;
-    return [{ words: letters(next ? tokens[index + 1].raw : call.text),
+    const last = tokens[index + next], text = next ? last.raw : call.text;
+    return [{ from: parts[0] === call ? from : from + parts[0].text.length + 1, to: last.from + last.raw.length, token: call.token!, text: text.trim(), words: letters(text),
       list: list?.items ? { from: list.from, items: list.items.map(item => ({ words: letters(item.raw), to: to += item.raw.length })) } : null }];
   });
 }
@@ -43,23 +46,36 @@ const isAsk = (ask: Ask | undefined, { text }: OwnerQuestion): ask is Ask => !!a
 /** Whether a message asks this question. */
 export const asksThis = (text: string, question: OwnerQuestion) => asksOf(text.replace(/\r\n?/g, '\n')).some(ask => isAsk(ask, question));
 
-/** The message with a slot in place of each list its open questions take their options from, and those questions by slot. One whose list is not found as main read it is none of them. */
-export function placeOptions(text: string, questions: readonly OwnerQuestion[]): { text: string; placed: OwnerQuestion[] } {
+// The list a question takes its options from, if it stands there as main read it.
+function listOf({ list }: Ask, { options }: OwnerQuestion) {
+  const { from, items = [] } = list ?? {};
+  if (from === undefined || !options.length || items.length < options.length) return null;
+  return options.every((option, at) => option.length < CUT && inOrder(letters(option), items[at].words)) ? { from, to: items[options.length - 1].to } : null;
+}
+
+type Placed = { text: string; placed: OwnerQuestion[]; line?: { token: string; text: string } };
+/** The message with a slot in place of each list its open questions take their options from, and those questions by slot. One whose list is not found as main read it is none of them.
+ * led: the question that is a line here: its slot is in place of its words too, which line gives with their @ word. */
+export function placeOptions(text: string, questions: readonly OwnerQuestion[], led?: OwnerQuestion): Placed {
   if (!questions.some(({ options }) => options.length)) return { text, placed: [] };
-  const source = text.replace(/\r\n?/g, '\n'), asks = asksOf(source), used = new Set<Ask>(), cuts: { from: number; to: number; question: OwnerQuestion }[] = [];
+  const source = text.replace(/\r\n?/g, '\n'), asks = asksOf(source), used = new Set<Ask>();
+  const cuts: { from: number; to: number; question: OwnerQuestion }[] = [];
+  let line: Placed['line'];
   for (const question of questions) {
-    const { options } = question, ask = [asks[indexOf(question)], ...asks].find(one => isAsk(one, question) && !used.has(one));
+    const ask = [asks[indexOf(question)], ...asks].find(one => isAsk(one, question) && !used.has(one));
     if (!ask) continue;
     used.add(ask);
-    const { from, items = [] } = ask.list ?? {};
-    if (from === undefined || !options.length || items.length < options.length) continue;
-    if (options.every((option, at) => option.length < CUT && inOrder(letters(option), items[at].words))) cuts.push({ from, to: items[options.length - 1].to, question });
+    const list = listOf(ask, question);
+    if (question === led) {
+      line = { token: ask.token, text: ask.text };
+      cuts.push({ from: ask.from, to: list?.to ?? ask.to, question });
+    } else if (list) cuts.push({ ...list, question });
   }
   if (!cuts.length) return { text, placed: [] };
   cuts.sort((a, b) => a.from - b.from);
   let out = '', at = 0;
   cuts.forEach(({ from, to }, index) => { out += `${source.slice(at, from).trimEnd()}\n\n${slotLine(index)}\n\n`; at = to; });
-  return { text: (out + source.slice(at).replace(/^\n+/, '')).trimEnd(), placed: cuts.map(({ question }) => question) };
+  return { text: (out + source.slice(at).replace(/^\n+/, '')).trimEnd(), placed: cuts.map(({ question }) => question), ...(line && { line }) };
 }
 
 /** A text cut at its slots: the words between them, and each slot by its number. */

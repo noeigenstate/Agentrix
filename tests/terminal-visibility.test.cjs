@@ -35,6 +35,7 @@ function loadUI(name, overrides = {}) {
     if (key === 'native-store.ts') return { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, nativeShown: () => false, ensureNativeSession() {} };
     if (key === 'VoiceButton') return { VoiceButton: () => null };
     if (key === 'useProjectReorder') return { useReorder: () => ({}) };
+    if (key === 'HeldWork') return { HeldWork: () => null };
     if (key === 'TerminalPane') return { TerminalPane: ({ id }) => React.createElement('div', { 'data-pane': id }) };
     return original(name);
   };

@@ -245,8 +245,8 @@ function entryOf(item: NativeItem, { held, own, settled, joined }: Omit<Made, 'l
   const at = item.at ?? 0, line = noticeText(item), spoke = item.model ? { model: item.model } : {};
   if (internal(item)) return item.kind === 'user-message' && !held ? { id: item.id, at, role: 'user', text: userText(item), internal: true } : null;
   if (item.kind === 'user-message') {
-    // Where the record left pictures out, the ones this window still holds are all of them.
-    const text = userText(item), mine = own?.images?.length ? own.images : undefined, partial = item.content.imagesOmitted === true;
+    // Where the record left pictures out, the ones this window still holds are all of them, unless it lost some itself.
+    const text = userText(item), mine = own?.images?.length && !own.missing ? own.images : undefined, partial = item.content.imagesOmitted === true;
     const pictures = partial ? mine ?? picturesOf(item) : picturesOf(item) ?? mine, omitted = partial && !mine, shown = { at: earliest(at, own?.at), role: 'user' as const, text };
     return !held && (text || pictures || omitted) ? { id: item.id, ...shown, ...(pictures ? { images: pictures } : {}), ...(omitted ? { imagesOmitted: true, ...lostIn(item) } : {}),
       ...(joined ? { joined: true as const } : {}) } : null;
@@ -300,7 +300,8 @@ export function nativeEntries(model: TakenModel, sent: readonly SentMessage[] = 
   return inTurns(model, list, entries).flatMap(entry => entry ? withUpdateLine(entry) : []);
 }
 
-export type SentMessage = { id: string; text: string; images?: string[]; at: number };
+// missing: how many of its pictures this window lost over a reload.
+export type SentMessage = { id: string; text: string; images?: string[]; at: number; missing?: number };
 // missing: how many pictures main's record left out of a refused message that this window has not either.
 export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<string>; lost: ReadonlySet<string>; missing: ReadonlyMap<string, number> };
 
@@ -326,9 +327,14 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
   const known = new Set(users.map(idOf));
   for (const message of sent) {
     const status = model.receipts[message.id], present = prompts.get(message.id);
-    if (present) { if (message.images?.length && !present.images) missing.delete(message.id); prompts.set(message.id, { ...present, at: earliest(present.at, message.at), images: present.images ?? message.images }); continue; }
+    if (present) {
+      if (message.images?.length && !message.missing && !present.images) missing.delete(message.id);
+      prompts.set(message.id, { ...present, at: earliest(present.at, message.at), images: present.images ?? message.images });
+      continue;
+    }
     if (known.has(message.id)) continue;
     if (status === 'rejected') lost.add(message.id); else if (status === 'queued') queued.add(message.id);
+    if (message.missing) missing.set(message.id, message.missing);
     add(message.id, { text: message.text, at: message.at, sending: !status || status === 'unknown', images: message.images });
   }
   for (const id of discarded) { lost.delete(id); queued.delete(id); missing.delete(id); }

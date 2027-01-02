@@ -36,30 +36,57 @@ export function markSeen(seen: boolean) { shown = seen; tell(); }
 // 240 Hz, for hours. The spinner is an icon, which Chromium moves on the page's main thread, so it was styled anew as well and steps in its timing change
 // nothing in that; Codex's working dot (reading.css) was only drawn. The hammer (activity-pane.css) the compositor could step by itself, but it too wakes with
 // every refresh for that, and draws frames of its own beside the spinner's.
-export const PACED: readonly string[] = ['spinner-turn', 'reading-mark-pulse', 'activity-routing-strike'];
+const TURN = 'spinner-turn';
+export const PACED: readonly string[] = [TURN, 'reading-mark-pulse', 'activity-routing-strike'];
 /** How often the marks move (ms): 25 times a second. */
 export const PACE_MS = 40;
+/** The hammer and the dot move for two strikes of the hammer, a whole number of times each one's own movement, and then stand still, as a hammer does (ms).
+ *  The spinner never rests: it says "loading now", and one that stands still reads as stuck. */
+export const MOVE_MS = 1200, REST_MS = 1500;
 
-/** Holds each of these marks as it starts and moves them all by one timer, which runs only while one is there and the window is seen; sets each breath in step.
- *  Keeps the mark of an unseen page in step with Chromium's word and the focus. Returns what ends it. */
+/** Holds each of these marks as it starts and moves them all by one timer, which runs only while one is there and the window is seen, and sleeps through
+ *  the rest unless a spinner turns; sets each breath in step. Keeps the mark of an unseen page in step with Chromium's word and the focus. Returns what ends it. */
 export function paceMarks() {
-  const held = new Set<Animation>();
-  let timer: ReturnType<typeof setInterval> | undefined, last = 0;
-  const rest = () => { clearInterval(timer); timer = undefined; };
-  const move = () => {
-    const now = performance.now(), passed = now - last;
-    last = now;
-    for (const mark of held) {
-      // Taken off the page, or stopped by the motion setting, it has no time any more: a new one starts when it comes back. Its playState would tell that too,
-      // but the browser styles the page anew to answer it, once more for every mark that has moved.
-      if (mark.currentTime === null) held.delete(mark); else mark.currentTime = Number(mark.currentTime) + passed;
-    }
-    if (!held.size) rest();
+  const striking = new Set<Animation>(), turning = new Set<Animation>();
+  // The steps, and the one wait until the next movement. last: when the last step was; began: when the movement did.
+  let timer: ReturnType<typeof setInterval> | undefined, rest: ReturnType<typeof setTimeout> | undefined, last = 0, began = 0;
+  const halt = () => { clearInterval(timer); timer = undefined; };
+  const endRest = () => { clearTimeout(rest); rest = undefined; };
+  // Taken off the page, or stopped by the motion setting, a mark has no time any more: a new one starts when it comes back. Its playState would tell that too,
+  // but the browser styles the page anew to answer it, once more for every mark that has moved.
+  const letGo = () => {
+    for (const marks of [striking, turning]) for (const mark of marks) if (mark.currentTime === null) marks.delete(mark);
+    if (!striking.size) endRest();
   };
-  // The time away is made up by markSeen, so it counts from now.
+  const step = () => {
+    letGo();
+    const now = performance.now();
+    // By the time that passed, on over the end of a turn: 40 ms do not divide one.
+    for (const mark of turning) mark.currentTime = Number(mark.currentTime) + now - last;
+    last = now;
+    if (striking.size && rest === undefined) {
+      // A timer never comes at its exact time, and a step taken a little early would show the hammer's last angle twice: so to the nearest whole step.
+      const time = Math.min(Math.round((now - began) / PACE_MS) * PACE_MS, MOVE_MS);
+      for (const mark of striking) mark.currentTime = time;
+      if (time === MOVE_MS) rest = setTimeout(() => { endRest(); begin(); run(); }, REST_MS);
+    }
+    run();
+  };
+  // Where a spinner keeps the steps going, a movement counts from the last of them, so that it falls on whole steps too.
+  const begin = () => { began = timer === undefined ? performance.now() : last; };
+  const run = () => {
+    if (!turning.size && (!striking.size || rest !== undefined)) halt();
+    else if (timer === undefined) { last = performance.now(); timer = setInterval(step, PACE_MS); }
+  };
   const pace = () => {
-    if (!isSeen() || !held.size) { rest(); return; }
-    if (timer === undefined) { last = performance.now(); timer = setInterval(move, PACE_MS); }
+    if (!isSeen()) { halt(); endRest(); return; }
+    if (timer === undefined && rest === undefined) {
+      // Seen again, they all begin from home: no frame shows one halfway.
+      letGo();
+      for (const marks of [striking, turning]) for (const mark of marks) mark.currentTime = 0;
+      begin();
+    }
+    run();
   };
   const onStart = ({ target, animationName }: AnimationEvent) => {
     const element = target as Element;
@@ -70,8 +97,13 @@ export function paceMarks() {
       element.animate([{ filter: `opacity(${.25 / Number(getComputedStyle(element).opacity)})` }, { filter: 'opacity(1)' }], { duration: 160, easing: 'ease-out' });
     }
     if (!PACED.includes(animationName)) return;
+    // Alone, a hammer strikes at once; beside others it stands at home until their next step, which in a rest is the next movement's first.
+    letGo();
+    if (!striking.size) begin();
     for (const mark of element.getAnimations()) {
-      if ((mark as CSSAnimation).animationName === animationName) { mark.pause(); held.add(mark); }
+      if ((mark as CSSAnimation).animationName !== animationName) continue;
+      mark.pause(); mark.currentTime = 0;
+      (animationName === TURN ? turning : striking).add(mark);
     }
     pace();
   };
@@ -82,7 +114,7 @@ export function paceMarks() {
   for (const event of ['focus', 'blur']) globalThis.addEventListener?.(event, tell);
   tell();
   return () => {
-    rest(); held.clear();
+    halt(); endRest(); striking.clear(); turning.clear();
     document.removeEventListener('animationstart', onStart);
     document.removeEventListener('visibilitychange', mark, true);
     document.removeEventListener('visibilitychange', pace);

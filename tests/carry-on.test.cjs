@@ -1,6 +1,6 @@
-// After an update the conversation whose work ended last goes on by itself, once. The sessions, the router, the turn activity and
+// After an update or a crash every conversation at work goes on by itself, once, and where none was the one whose work ended last. The sessions, the router, the turn activity and
 // the workspace are the app's own; only the CLIs behind them are stand-ins, and carry-on's clock is the test's.
-const { test } = require('node:test');
+const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,6 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { createCarryOn } = require('../electron/app/carry-on.cjs');
 const { isNoticeText } = require('../electron/features/agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
+const { projectTerminalIds } = require('../electron/app/public-state.cjs');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createHeldMessages } = require('../electron/app/typed-drafts.cjs');
@@ -16,11 +17,15 @@ const { createRouter } = require('../electron/features/native-session/router.cjs
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
+const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 
+// The harness below serves held-work.test.cjs too, which runs none of the tests here.
+const test = require.main === module ? nodeTest.test : () => {};
+const held = record => record && [record.terminalId, record.held, record.telling].filter(Boolean);
 const SECOND = 1000, MINUTE = 60 * SECOND, AGENTS = ['claude', 'codex', 'agy'];
 function folder(t) {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-carry-on-')));
@@ -60,6 +65,10 @@ function provider(app) {
           return { clientMessageId, status: 'consumed' };
         },
         finish(status = 'completed') { stream.publish('turn.completed', { status }); stream.turn(turn = null); become('idle'); },
+        // The saved conversation names what its CLI took, for the one that can tell. app.saved: whether it has this id.
+        historyCursor: () => 'newest', loadOlderHistory: async () => { const named = stream.snapshot().events.map(event => event.payload.clientMessageId).filter(Boolean);
+          return { nextCursor: null, events: [...named, ...app.saved ? [app.record(), ...app.record().also ?? []].map(({ telling }) => telling).filter(id => id && app.saved(id)) : []]
+            .map(clientMessageId => ({ type: 'item.upsert', payload: { kind: 'user-message', content: { clientMessageId } } })) }; },
         ask: () => become('waiting'),
         // As a real one: a card while it runs, and a receipt once it is done. app.running: what it waits for.
         async shell(clientMessageId, command) {
@@ -96,11 +105,11 @@ function hostOf(app, directory, { agent, conductor }) {
       nativeSpecs.set(id, spec);
       return spec;
     } };
-  return Object.assign(host, createTurnActivity(host), createSwitchHost(host), createShellEvents(host), createNativeHost(host));
+  return Object.assign(host, createTurnActivity(host), createSwitchHost(host), createShellEvents(host), createRoleNotices(host), createNativeHost(host));
 }
 
 // One start of the app on a folder. Leaving it without quit() is a crash.
-async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [], keeps = false, ended: died = false, closedAt } = {}) {
+async function startApp(t, directory, { version = '1.0.0', agent = 'claude', conductor = true, kind = 'local', opening, restore = true, argv = [], keeps = false, ended: died = false, closedAt, more = 0 } = {}) {
   let time = Date.now(), wall = 0, timers = [];
   const app = { clock: () => ++time, opening, sent: [], clis: new Map(), alerts: [], reports: [], store: new WorkspaceStore(path.join(directory, 'workspace.json')) };
   const { store } = app, file = path.join(directory, 'carry-on.json');
@@ -108,6 +117,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
     if (kind === 'ssh') store.addSSH({ host: 'server', path: '/srv/work' });
     else store.add(fs.mkdtempSync(path.join(directory, 'project-')), 'Work');
     store.addTerminal(store.projects[0].id);
+    for (let i = 0; i < more; i++) store.add(fs.mkdtempSync(path.join(directory, 'project-')), `More ${i}`);
     store.updateSettings({ autoUpdate: true });
   }
   const setTimer = (run, ms) => { const timer = { run, at: wall + ms }; timers.push(timer); return timer; };
@@ -117,6 +127,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
   const carryOn = createCarryOn({ host, heldMessages, file, version, argv, keeps, ended: died, closedAt, now: () => wall,
     report: error => app.reports.push(error), setTimer,
     clearTimer: timer => { timers = timers.filter(item => item !== timer); } });
+  Object.assign(host, { carryOn, goesOn: carryOn.goesOn, openConversation: id => app.opened = app.open(id), startTerminal: id => { app.opened = app.open(id); } });
   host.rememberNativeInput = carryOn.hearOwner(host.rememberNativeInput);
   const options = host.nativeRouterOptions(directory, cli, cli, { agy: cli });
   host.nativeSessions = carryOn.hearStops(createRouter({ ...options, heldMessages, claude: cli, settings: { get: () => ({}) }, reconnectOptions: { delays: [0] }, now: app.clock }));
@@ -124,7 +135,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
   let ended = false;
   const end = async () => { if (!ended) { ended = host.quitting = true; await host.nativeSessions.close(); } };
   t.after(end);
-  Object.assign(app, { host, carryOn, heldMessages, first, second, quit: end, waiting: () => timers.length,
+  Object.assign(app, { host, carryOn, heldMessages, first, second, quit: end, leave() { carryOn.closing(); return end(); }, waiting: () => timers.length,
     record: () => fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null,
     open: id => host.nativeSessions.start(id, { agent, resume: !!store.findTerminal(id).record.restore?.threadId }),
     say: (id, text = 'work') => host.nativeSessions.send(id, host.sessions.get(id).nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner'),
@@ -138,7 +149,7 @@ async function startApp(t, directory, { version = '1.0.0', agent = 'claude', con
         await next.run();
       }
     } });
-  if (restore) { const opened = Promise.all([first, second].map(app.open)); if (opening) opened.catch(() => {}); else await opened; }
+  if (restore) { const opened = Promise.all([first, second, ...store.projects.slice(1).flatMap(projectTerminalIds)].map(app.open)); if (opening) opened.catch(() => {}); else await opened; }
   carryOn.start();
   heldMessages.start(() => host.nativeSessions);
   return app;
@@ -160,12 +171,13 @@ for (const agent of AGENTS) for (const conductor of [true, false]) {
     assert.deepEqual([before.record.projectId, before.record.terminalId, before.record.version], [first, second, '1.0.0']);
     const app = await before.next();
     let onDisk;
-    app.onSend = () => { onDisk ??= [app.record()]; };
+    app.onSend = () => { onDisk ??= app.record(); };
     await app.pass();
-    assert.deepEqual(onDisk, [null], 'the record is off the disk before the session has the notice');
+    assert.match(onDisk.telling, /^[\w-]{36}$/, 'that it is being told is on the disk before the session has the notice');
+    assert.equal(app.record(), null, 'and nothing of it once it was read');
     assert.equal(app.sent.length, 1);
     assert.deepEqual([app.sent[0].id, app.sent[0].thread, app.sent[0].internal], [second, before.record.threadId, true], 'its own words, in the kept conversation');
-    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Check your scheduled jobs: .+ in one line\.$/);
+    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Jobs kept with schedule are still there; timers of your own program are gone, so set those still wanted again with schedule\. .+ in one line\.$/);
     assert.ok(app.sent[0].text.includes("The owner's latest words come before this notice: if they say to stop or not to go on, do not go on."));
     assert.ok(isNoticeText(app.sent[0].text), 'known again as the app\'s own in a history');
     assert.equal(app.host.sessions.get(second).codexActivity, 'working');
@@ -180,13 +192,13 @@ for (const agent of AGENTS) for (const conductor of [true, false]) {
   });
 }
 
-test('an SSH conversation is told once its server answers, and not at all when that takes over 5 minutes', async t => {
+test('an SSH conversation is told once its server answers, and waits for the owner when that takes over 5 minutes', async t => {
   for (const [late, sent] of [[4 * MINUTE, 1], [6 * MINUTE, 0]]) {
     const before = await updated(t, { agent: 'codex', kind: 'ssh' }), app = await before.next({ restore: false });
     await app.pass(late);
     await app.open(app.second);
     await app.pass(10 * MINUTE);
-    assert.deepEqual([app.sent.length, app.record()], [sent, null]);
+    assert.deepEqual([app.sent.length, held(app.record())], [sent, sent ? null : [app.second, 'late']]);
   }
 });
 
@@ -202,7 +214,6 @@ test('nothing is written, and an older record goes, when the last conversation i
   const cases = {
     'the setting is off': app => app.store.updateSettings({ autoUpdate: false }),
     'the owner stopped it': async app => { await app.say(app.second); await app.host.nativeSessions.interrupt(app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId); },
-    'a permission waits': async app => { await app.say(app.second); app.clis.get(app.second).ask(); },
     'a question waits': app => ownerDecisionsOf(app.host.sessions).observe(app.store.projects[0], app.second, { key: 'q', excerpt: 'Which one?' }),
     'its session was closed': app => app.host.nativeSessions.stop(app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId),
   };
@@ -252,7 +263,6 @@ test('the next start tells nobody, for good, when something has changed', async 
     'an older version was put back': [{ version: '0.9.0' }, nothing],
     'the project was removed': [{ restore: false }, app => app.store.remove(app.first)],
     'the pane holds another conversation': [{ restore: false }, app => { app.store.setRestore(app.second, { threadId: randomUUID() }); return app.open(app.second); }],
-    'it opened as a plain terminal': [{ restore: false }, async app => { app.host.sessions.set(app.second, { terminalId: app.second, status: 'shell' }); await app.pass(6 * MINUTE); }],
     'the owner wrote there': [{}, app => app.work(app.second)],
     'the owner stopped it': [{}, async app => {
       const { host, second } = app, { nativeRuntimeSessionId } = host.sessions.get(second);
@@ -269,6 +279,13 @@ test('the next start tells nobody, for good, when something has changed', async 
     await app.pass(6 * MINUTE);
     assert.deepEqual([app.sent.length - already, app.record(), app.waiting()], [0, null, 0], why);
   }
+});
+
+test('a conversation that opened as a plain terminal waits for the owner', async t => {
+  const app = await (await updated(t)).next({ restore: false });
+  app.host.sessions.set(app.second, { terminalId: app.second, status: 'shell' });
+  await app.pass(6 * MINUTE);
+  assert.deepEqual([app.sent.length, held(app.record()), app.waiting()], [0, [app.second, 'late'], 0]);
 });
 
 test('words of the owner take the record off the disk before they go out, so a crash then brings no notice', async t => {
@@ -381,7 +398,7 @@ test('an app that ends between the kept words and the notice tells it at the nex
   }
 });
 
-test('an app that ends before the conversation is open tells it at the next start; one that ends as it is told never does again', async t => {
+test('an app that ends before the conversation is open tells it at the next start; one that ends as it is told tells it once more only where it did not arrive', async t => {
   const gate = Promise.withResolvers(), before = await updated(t), crashed = await before.next({ opening: gate.promise });
   await crashed.pass(MINUTE);
   assert.deepEqual([crashed.sent.length, crashed.record()], [0, before.record]);
@@ -396,14 +413,27 @@ test('an app that ends before the conversation is open tells it at the next star
   app.host.quitting = false;
   app.carryOn.start();
   app.answer = () => { throw new Error('the app ended here'); };
-  await app.pass(10 * MINUTE);
-  assert.equal(app.reports.length, 1);
+  await app.pass();
+  assert.match(app.record().telling, /./);
   const again = await before.next();
   await again.pass(10 * MINUTE);
-  assert.deepEqual([app.sent.length, again.sent.length], [0, 0]);
+  assert.deepEqual([app.sent.length, again.sent.length, again.record()], [0, 1, null]);
 });
 
-test('it waits for a turn that runs, and a refused notice goes again without a record', async t => {
+test('a notice that broke off as it was sent is looked for in the saved conversation, and where that proves nothing the owner decides', async t => {
+  for (const [agent, has, sent, left] of [['claude', true, 0, null], ['claude', false, 1, null], ['codex', false, 0, 'late'], ['claude', null, 0, 'late']]) {
+    const before = await updated(t, { agent }), app = await before.next();
+    app.answer = () => { throw new Error('the app ended here'); };
+    await app.pass();
+    const { telling } = app.record(), again = await before.next({ restore: false });
+    again.saved = id => { if (has === null) throw new Error('unreadable'); return has && id === telling; };
+    await again.open(again.second);
+    await again.pass(MINUTE);
+    assert.deepEqual([again.sent.length, held(again.record())], [sent, left && [again.second, left, telling]], `${agent}, ${has}`);
+  }
+});
+
+test('it waits for a turn that runs, and a refused notice keeps its record until it goes', async t => {
   const before = await updated(t), app = await before.next(), { second, host } = app;
   await host.nativeSessions.send(second, host.sessions.get(second).nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'a role ended' }, 'system');
   await app.pass(10 * MINUTE);
@@ -415,9 +445,14 @@ test('it waits for a turn that runs, and a refused notice goes again without a r
   let refused = 0;
   refusing.answer = () => refused++ < 2 && { status: 'rejected', reason: 'busy' };
   await refusing.pass();
-  assert.deepEqual([refused, refusing.record(), refusing.store.projects[0].completionArmed], [1, null, false]);
+  assert.deepEqual([refused, held(refusing.record()), refusing.store.projects[0].completionArmed], [1, [refusing.second], false]);
   await refusing.pass(2 * SECOND);
-  assert.equal(refusing.sent.length, 1);
+  assert.deepEqual([refusing.sent.length, refusing.record()], [1, null]);
+  refusing.clis.get(refusing.second).finish();
+  const never = await (await updated(t)).next();
+  never.answer = () => ({ status: 'rejected', reason: 'busy' });
+  await never.pass(10 * MINUTE);
+  assert.deepEqual([held(never.record()), never.waiting()], [[never.second, 'late'], 0]);
 });
 
 test('only an older version drops the record, betas included', t => {
@@ -451,12 +486,20 @@ test('an update that was not installed keeps the record: the work goes on in the
   }
 });
 
-test('a record that cannot be taken off the disk is not told, and a damaged one is dropped', async t => {
+test('a record the disk does not take is not told, one it does not let go is told once, and a damaged one is dropped', async t => {
   const before = await updated(t), file = path.join(before.directory, 'carry-on.json'), app = await before.next();
-  t.mock.method(fs, 'rmSync', (target, ...rest) => { if (target === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' }); return fs.rmdirSync(target, ...rest); });
-  await app.pass(10 * MINUTE);
+  const { renameSync, rmSync } = fs, stuck = target => { if (target === file) throw Object.assign(new Error('locked'), { code: 'EIO' }); };
+  t.mock.method(fs, 'renameSync', (from, to) => { stuck(to); return renameSync(from, to); });
+  t.mock.method(fs, 'rmSync', (target, ...rest) => { stuck(target); return rmSync(target, ...rest); });
+  await app.pass(3 * SECOND);
+  assert.deepEqual([app.sent.length, held(app.record())], [0, [app.second]]);
+  fs.renameSync.mock.restore();
+  await app.pass(3 * SECOND);
+  assert.equal(app.sent.length, 1);
+  assert.match(app.record().telling, /./);
   t.mock.restoreAll();
-  assert.deepEqual([app.sent.length, app.waiting(), app.reports.length], [0, 0, 1]);
+  await app.pass(MINUTE);
+  assert.deepEqual([app.sent.length, app.record(), app.waiting()], [1, null, 0]);
   fs.writeFileSync(file, '{"terminalId":');
   const again = await before.next();
   await again.pass(10 * MINUTE);
@@ -471,9 +514,10 @@ async function killed(t, change = () => {}, options = {}) {
   await app.pass();
   return { directory, app, next: more => startApp(t, directory, { ...options, keeps: true, ended: true, ...more }) };
 }
+const OWN_NOTICE = ' Members cut off at work are told each in a notice of its own, with the reason: ';
 const roleOf = (seat, more) => { const id = randomUUID(); return { id: `dispatch:${id}`, key: id, dispatch: true, done: false, seat, startedAt: Date.now(), ...more }; };
 
-test('an app that ended without a quit tells the conversation that worked last once, with the roles that were cut off', async t => {
+test('an app that ended without a quit tells the conversation that worked last once, and leaves the end of each cut-off member to its own notice', async t => {
   const roles = [roleOf('backend/api'), roleOf('tester', { done: true }), roleOf('Bad\nseat'), roleOf('tester', { roomOwner: true })];
   const before = await killed(t, app => { app.host.sessions.get(app.second).calls = { local: true, calls: new Map(roles.map(call => [call.key, call])), openDispatch: () => ({ count: 2 }) }; });
   assert.equal(before.app.record(), null, 'nothing is told in the start it was kept in');
@@ -482,7 +526,8 @@ test('an app that ended without a quit tells the conversation that worked last o
   await app.pass();
   assert.deepEqual([app.sent.length, app.sent[0].id, app.record()], [1, app.second, null]);
   const { text } = app.sent[0];
-  assert.ok(text.startsWith(`[Agentrix] Kapelo closed unexpectedly and is open again. Roles cut off: backend/api (${roles[0].key}), Role (${roles[2].key}). Go on with the unfinished work`), text);
+  assert.ok(text.startsWith('[Agentrix] Kapelo closed unexpectedly and is open again. Go on with the unfinished work') && text.includes(OWN_NOTICE), text);
+  assert.ok(roles.every(({ key }) => !text.includes(key)), 'named in its own notice alone');
   assert.ok(isNoticeText(text) && !/[\r\n]/.test(text), 'one line, known again as the app\'s own in a history');
   app.clis.get(app.second).finish();
   await app.pass(10 * MINUTE);
@@ -518,13 +563,12 @@ test('a quit the owner calls off again changes nothing of what is kept', async t
   assert.equal(app.sent[0].id, app.first);
 });
 
-test('without a role at work none is named, and a quit, an update, or a start that keeps nothing leaves nothing of it', async t => {
+test('without a role at work none is named, and an update or a start that keeps nothing leaves nothing of it', async t => {
   const app = await (await killed(t)).next();
   await app.pass();
   assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo closed unexpectedly and is open again\. Go on with /);
   assert.ok(isNoticeText(app.sent[0].text));
-  for (const [why, change, options] of [['a quit', () => {}, { ended: false }],
-    ['the owner stopped it', app => app.host.nativeSessions.interrupt(app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId), {}],
+  for (const [why, change, options] of [['the owner stopped it', app => app.host.nativeSessions.interrupt(app.second, app.host.sessions.get(app.second).nativeRuntimeSessionId), {}],
     ['it keeps nothing', () => {}, { keeps: false }]]) {
     const next = await (await killed(t, change, options.keeps === false ? options : {})).next(options);
     await next.pass(10 * MINUTE);
@@ -618,11 +662,11 @@ test('what a sudden end would leave is flushed to the disk, and written only whe
 });
 
 const HOUR = 60 * MINUTE;
-test('the conversation goes on by itself within 24 hours of the closure alone; later, or after Setup, its messages come back and nothing is sent', async t => {
+test('the conversation goes on by itself within 24 hours of the closure alone; later, it waits for the owner, after Setup it is over; its messages come back and nothing is sent', async t => {
   for (const [closedAt, sent] of [[-23 * HOUR, 1], [-25 * HOUR, 0], [null, 0]]) {
     const app = await (await killed(t)).next({ closedAt });
     await app.pass(10 * MINUTE);
-    assert.deepEqual([app.sent.length, app.record(), app.carryOn.goesOn()], [sent, null, sent === 1], String(closedAt));
+    assert.deepEqual([app.sent.length, held(app.record()), app.carryOn.goesOn(app.second)], [sent, sent || closedAt === null ? null : [app.second, 'late'], sent === 1], String(closedAt));
     const waits = await (await waitingOf(t)).next({ restore: false, closedAt });
     assert.deepEqual(givenBack(waits), ['wait for this']);
   }
@@ -639,7 +683,7 @@ test('an update opened again after 24 hours goes on with nothing by itself, and 
   const late = await startApp(t, directory, { version: '1.1.0' });
   const back = givenBack(late);
   await late.pass(10 * MINUTE);
-  assert.deepEqual([back, late.sent.length, late.record()], [[KEPT], 0, null]);
+  assert.deepEqual([back, late.sent.length, held(late.record())], [[KEPT], 0, [late.second, 'late']]);
 });
 
 test('an interrupted turn is not continued at the start either once the conversation may not go on by itself', async t => {
@@ -655,3 +699,117 @@ test('an interrupted turn is not continued at the start either once the conversa
     assert.deepEqual([calls.length, store.findTerminal(id).record.restore.interrupted === true], [continued, goesOn]);
   }
 });
+
+// The members a pane had at work, and the end of one as the next start finds it.
+const atWork = (app, id, roles) => { app.host.sessions.get(id).calls = { local: true, calls: new Map(roles.map(role => [role.key, role])), openDispatch: () => ({ count: roles.length }) }; };
+const ends = (app, id, { key }) => app.host.roleEnded(app.host.sessions.get(id), app.store.projects[0], { id: key, reason: 'restart-interrupted', exitCode: 1 });
+const WHY = 'Reason: the app was closed while it worked.', UNANSWERED = ' A question or an approval was open and was cut off unanswered: assume no answer to it, and ask again if it is still needed. ';
+const split = app => { Object.assign(app.store.projects[0], { positions: { researcher: app.second, manager: app.first } }); app.store.updateSettings({ autoUpdate: true }); };
+const textsTo = (app, id) => app.sent.filter(sent => sent.id === id).map(({ text }) => text);
+
+test('the lead hears of a cut-off member once, with its reason, whichever notice comes first; so does the manager of two positions', async t => {
+  for (const positions of [false, true]) for (const first of ['its own', 'the crash']) {
+    const role = roleOf('backend'), why = `${first}, ${positions ? 'two positions' : 'one lead'}`;
+    const before = await killed(t, async app => {
+      if (positions) { split(app); await app.say(app.first); }
+      atWork(app, positions ? app.first : app.second, [role]);
+    }), app = await before.next(), lead = positions ? app.first : app.second, { finish } = app.clis.get(lead);
+    if (first === 'its own') await ends(app, lead, role);
+    await app.pass();
+    finish();
+    await app.pass(2 * SECOND);
+    if (first === 'the crash') await ends(app, lead, role);
+    const told = textsTo(app, lead), crash = told.filter(text => text.includes('closed unexpectedly')), own = told.filter(text => text.includes(role.key));
+    assert.deepEqual([told.length, crash.length, own.length, own[0]?.includes(WHY)], [2, 1, 1, true], why);
+    assert.deepEqual([told[0] === own[0], crash[0].includes(OWN_NOTICE)], [first === 'its own', first === 'the crash'], why);
+    assert.ok(told.every(isNoticeText), why);
+    if (positions) assert.equal(textsTo(app, app.second).length, 1, 'the Researcher goes on too');
+  }
+});
+
+test('a member no notice of its own can tell of is named: over SSH, and with conductor mode off', async t => {
+  for (const options of [{ agent: 'codex', kind: 'ssh' }, { conductor: false }]) {
+    const roles = [roleOf('backend'), roleOf('tester')], app = await (await killed(t, app => atWork(app, app.second, roles), options)).next();
+    app.host.markRoleNotice(app.second, { id: roles[1].key, kind: 'finished' });
+    await app.pass();
+    assert.ok(app.sent[0].text.includes(` Roles cut off: backend (${roles[0].key}). `) && !app.sent[0].text.includes(OWN_NOTICE), app.sent[0].text);
+  }
+});
+
+test('a request that was open as the app ended is told as cut off unanswered, after a crash and an update, once', async t => {
+  const asks = async app => { await app.say(app.second); app.clis.get(app.second).ask(); await app.work(app.first); };
+  for (const start of [() => killed(t, asks), () => updated(t, {}, asks)]) {
+    const before = await start(), app = await before.next();
+    await app.pass();
+    assert.deepEqual(app.sent.map(({ id }) => id), [app.second], 'its turn was cut off, so it ended last');
+    assert.ok(app.sent[0].text.includes(UNANSWERED) && isNoticeText(app.sent[0].text), app.sent[0].text);
+    app.clis.get(app.second).finish();
+    await app.pass(10 * MINUTE);
+    assert.deepEqual([app.sent.length, app.record()], [1, null]);
+  }
+});
+
+test('with two positions the one that waited for an answer goes on beside the other, and it alone hears of the request', async t => {
+  for (const asking of ['first', 'second']) {
+    const app = await (await killed(t, async app => { split(app); await app.say(app.first); app.clis.get(app[asking]).ask(); })).next();
+    await app.pass();
+    assert.deepEqual(['first', 'second'].map(pane => textsTo(app, app[pane]).map(text => text.includes(UNANSWERED))), ['first', 'second'].map(pane => [pane === asking]), asking);
+  }
+});
+
+test('an open request brings no notice after a quit, after the owner stopped or beside a question card, and none of the words once it was answered', async t => {
+  const ask = app => app.clis.get(app.second).ask(), cases = {
+    'a quit': [ask, { ended: false }, []],
+    'the owner stopped it': [async app => { ask(app); await app.stop(app.second); }, {}, []],
+    'a question card': [app => { ask(app); ownerDecisionsOf(app.host.sessions).observe(app.store.projects[0], app.second, { key: 'q', excerpt: 'Which one?' }); }, {}, []],
+    'it was answered': [async app => { ask(app); await app.pass(); app.clis.get(app.second).finish(); }, {}, [false]],
+  };
+  for (const [why, [change, options, told]] of Object.entries(cases)) {
+    const app = await (await killed(t, change)).next(options);
+    await app.pass(10 * MINUTE);
+    assert.deepEqual(app.sent.map(({ text }) => text.includes(UNANSWERED)), told, why);
+  }
+});
+
+test('each conversation at work goes on after an update and a crash, in every project, and hears of it once over two crashes in a row', async t => {
+  for (const ended of [false, true]) {
+    const directory = folder(t), before = await startApp(t, directory, { keeps: true, more: 2 }), [, one, idle] = before.store.projects.map(({ id }) => id);
+    await before.work(idle);
+    for (const id of [before.first, before.second, one]) await before.say(id);
+    if (ended) await before.pass(); else before.carryOn.installing(true);
+    const options = { keeps: true, ...(!ended && { version: '1.1.0' }) }, silent = await startApp(t, directory, { ...options, ended, restore: false });
+    await silent.pass(2 * SECOND);
+    const app = await startApp(t, directory, { ...options, ended: true });
+    await app.pass();
+    assert.deepEqual([silent.sent.length, app.sent.map(({ id }) => id).sort()], [0, [before.first, before.second, one].sort()]);
+    for (const { id, text } of app.sent) { assert.match(text, ended ? /closed unexpectedly/ : /updated from/); app.clis.get(id).finish(); }
+    await app.pass(10 * MINUTE);
+    assert.deepEqual([app.sent.length, app.record(), app.reports], [3, null, []]);
+  }
+});
+
+test('a record of an earlier version, with one other conversation beside the first, is still read', async t => {
+  const before = await updated(t), { first, second } = before.app, file = path.join(before.directory, 'carry-on.json');
+  const { how: _how, telling: _telling, ...record } = before.record, threadId = before.app.store.findTerminal(first).record.restore.threadId;
+  fs.writeFileSync(file, JSON.stringify({ ...record, also: { terminalId: first, threadId, asked: true } }));
+  const app = await before.next();
+  await app.pass();
+  assert.deepEqual(app.sent.map(({ id }) => id).sort(), [first, second].sort());
+  assert.match(textsTo(app, first)[0], /updated from 1\.0\.0 to 1\.1\.0[^]*A question or an approval was open/);
+});
+
+test('a second crash before the notice went out loses no name of a cut-off member, and names those of both', async t => {
+  const role = roleOf('backend'), later = roleOf('tester'), directory = folder(t), options = { keeps: true, conductor: false };
+  const first = await startApp(t, directory, options);
+  await first.say(first.second); atWork(first, first.second, [role]); await first.pass();
+  const second = await startApp(t, directory, { ...options, ended: true });
+  // At work again, for the owner or not, before the notice could go out.
+  await second.host.nativeSessions.send(second.second, second.host.sessions.get(second.second).nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'a role ended' }, 'system');
+  atWork(second, second.second, [later]); await second.pass(2 * SECOND);
+  const third = await startApp(t, directory, { ...options, ended: true });
+  await third.pass();
+  const [text] = textsTo(third, third.second);
+  assert.ok([role, later].every(({ key }) => text.includes(key)), text);
+});
+
+module.exports = { MINUTE, HOUR, SECOND, atWork, folder, held, roleOf, startApp, textsTo };

@@ -11,7 +11,8 @@ import { setActiveTerminal } from '../terminal/active-terminal';
 import { answering, forgetRefusals } from './answering.ts';
 import { columnShown, keepOnly, workOf } from './kept-words.ts';
 import { QuestionCard } from './QuestionCard';
-import { askDone, askedProject, firstOf, followAsked, NONE_OPENED, nextOpened, nextRows, openKey, openRequests, questionItems, questionKey, requestKey, rowAfter, toggled,
+import { showInColumn } from './shown-question.ts';
+import { askDone, askedKey, askedProject, firstOf, followAsked, NONE_OPENED, nextOpened, nextRows, openKey, openRequests, questionItems, questionKey, requestKey, rowAfter, toggled,
   type OpenRequest, type QuestionItem, type Row } from './question-list.ts';
 import './owner-questions.css';
 
@@ -101,10 +102,12 @@ export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questi
   const wanted = useSyncExternalStore(followAsked, askedProject, askedProject) === projectId;
   useLayoutEffect(() => {
     if (!wanted) return;
+    const key = askedKey(), card = key === null ? firstOf(rows, projectId) : rows.some(({ item, leaving }) => !leaving && item.key === key) ? key : null;
     askDone();
-    const first = firstOf(rows, projectId);
-    if (first === null) return;
-    if (first !== open) click(first); else bringIn(box.current!, cardOf(box.current!, first)!);
+    if (card === null) return;
+    if (card !== open) click(card); else bringIn(box.current!, cardOf(box.current!, card)!);
+    // Led there from its line in the conversation, the focus goes along: to the card, so that Enter sends nothing.
+    if (key !== null) cardOf(box.current!, card)!.focus({ preventScroll: true });
   }, [wanted]);
   // The card opened by a click or asked for is brought into view with its answers.
   useLayoutEffect(() => {
@@ -112,6 +115,11 @@ export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questi
     brought.current = null;
     if (card) bringIn(box.current!, card);
   }, [open]);
+  const offers = !away && rows.some(({ item }) => item.key === open && (item.asked || item.question.options.length));
+  useLayoutEffect(() => {
+    const buttons = offers && box.current && cardOf(box.current, open!)?.querySelector('.question-options, .native-request > .reading-question-actions');
+    return buttons ? showInColumn(projectId, open!, buttons) : undefined;
+  }, [offers, open, projectId]);
   const show = useCallback(async ({ question, asked, projectId: id }: QuestionItem) => {
     if (!await onOpenProject(id)) return;
     setActiveTerminal(id, (question ?? asked!).terminalId);

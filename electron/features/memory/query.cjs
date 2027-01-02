@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
 const {
-  bytes, getRow, gitExecEnv, hasRunFacts, hasRunSteps, hasTeamEntries, isCorruption,
+  bytes, getRow, gitExecEnv, hasRunFacts, hasRunSteps, hasStageMarks, hasTeamEntries, isCorruption,
   isStorageError, isUnavailable, prefixBytes, rowStatement, timelineId,
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
@@ -806,7 +806,11 @@ function listWorkerSessions(db, { agent } = {}) {
     .all(agent).map(row => row.provider_session_id);
 }
 
-const END_STATES = { exit: 'done', killed: 'stopped', superseded: 'stopped' };
+const END_STATES = { exit: 'done', superseded: 'stopped' };
+
+// A killed run was stopped where someone stopped it or nothing more is said of it; one with only main's words lost its process and failed
+// (the rule of src/features/agents/member-window.ts stoppedEnd).
+const wasStopped = run => run.end_reason === 'killed' && (!run.end_detail || !!run.stopped_by);
 
 // A role that handed back with a refused step still open: finished work, though its end reason is that of one refused without a result
 // (the rule of agents/dispatch-events.cjs leftOpenStep, read from the run's own record).
@@ -836,7 +840,7 @@ const isAsking = (db, runId) => hasRunSteps(db)
 
 // The one rule of a run's state, for a run row with its task's status as `task_status`.
 function stateOf(db, run) {
-  if (run.ended_at != null) return leftOpenStep(run) ? 'done' : END_STATES[run.end_reason] ?? 'failed';
+  if (run.ended_at != null) return leftOpenStep(run) ? 'done' : wasStopped(run) ? 'stopped' : END_STATES[run.end_reason] ?? 'failed';
   if (run.confirmed_at == null) return 'starting';
   return run.task_status === 'waiting' || isAsking(db, run.id) ? 'waiting' : 'running';
 }
@@ -844,8 +848,8 @@ function stateOf(db, run) {
 // A run's state alone, for the poll of a working member. Null for an unknown id.
 function runState(db, runId) {
   if (typeof runId !== 'string' || !runId) return null;
-  const run = rowStatement(db, `SELECT r.id, r.ended_at, r.end_reason, r.answer_source, r.needs_approval_json, r.confirmed_at, t.status AS task_status
-    FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?`).get(runId);
+  // Every column: a record opened only to read may be from before end_detail and stopped_by.
+  const run = rowStatement(db, 'SELECT r.*, t.status AS task_status FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(runId);
   return run ? { state: stateOf(db, run) } : null;
 }
 
@@ -889,6 +893,132 @@ function runView(db, runId) {
   };
 }
 
+// The milliseconds at least one interval covers: work that overlaps counts once.
+function coveredMs(spans) {
+  let total = 0, until = -Infinity;
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    total += Math.max(0, end - Math.max(start, until));
+    until = Math.max(until, end);
+  }
+  return total;
+}
+const spanOf = ({ start, end }) => start != null && end != null && end >= start ? [[start, end]] : [];
+
+// One stage as a reader gets it. What no record tells is null and named in `unknown`.
+function stageRow(stage, fields) {
+  const row = { stage, who: null, line: null, start: null, end: null, coveredMs: null, result: null, model: null, usage: null, source: 'record', unknown: [], ...fields };
+  const [span] = spanOf(row);
+  return { ...row, coveredMs: fields.coveredMs ?? (span ? span[1] - span[0] : null), unknown: [...row.end == null ? ['end'] : [], ...row.unknown] };
+}
+
+function usageOf({ input = null, cached = null, output = null, costUsd = null }) {
+  return [input, cached, output, costUsd].every(value => value === null) ? null : { input, cached, output, costUsd };
+}
+const runUsage = run => usageOf({ input: run.input_tokens, cached: run.cached_tokens, output: run.total_output_tokens ?? run.output_tokens, costUsd: run.reported_cost_usd });
+
+const marksOf = (db, column, id) => hasStageMarks(db)
+  ? rowStatement(db, `SELECT * FROM stage_marks WHERE ${column}=? ORDER BY at,rowid`).all(id).map(row => ({ ...row, stats: json(row.stats, {}) })) : [];
+
+// The waits for room on the computer. Each lasts from its first real wait to its answer; a cancelled one got no room.
+function waitRows(marks, who) {
+  const rows = [], REASONS = ['queue', 'turn', 'memory', 'cpu'];
+  let open = null;
+  const close = (end, result) => {
+    const spent = REASONS.filter(why => end?.stats[why] > 0).map(why => `${why} ${end.stats[why]} ms`).join(', ');
+    rows.push(stageRow('wait', { who, line: spent || open.code, start: open.at, end: end?.at ?? null, result, source: 'mark' }));
+    open = null;
+  };
+  for (const mark of marks) {
+    if (mark.kind === 'room-wait') { if (open) close(null, null); open = mark; }
+    if (open && mark.kind === 'room-granted') close(mark, 'granted');
+    if (open && mark.kind === 'room-cancelled') close(mark, 'cancelled');
+  }
+  if (open) close(null, null);
+  return rows;
+}
+
+// The phases a run went through, each visit apart. Covered time is that of its steps; one step stands for several small acts and the gaps between them.
+function phaseRows({ steps, progress }, who) {
+  return progress.stretches.map(({ phase, from, to }) => {
+    const own = steps.slice(from, to + 1), checks = own.filter(step => step.act === 'check'), acts = Map.groupBy(own.filter(step => step.phase), step => step.act);
+    const spans = own.flatMap(({ at, endedAt }) => spanOf({ start: at, end: endedAt })), failed = checks.filter(step => step.status === 'failed').length;
+    const last = checks.at(-1)?.status, isOpen = own.some(step => step.endedAt == null);
+    const counts = [...acts].map(([act, list]) => `${act} ${list.reduce((sum, step) => sum + step.count, 0)}`).join(', ');
+    return stageRow(phase, { who, line: counts + (failed ? ` (${failed} failed)` : ''), start: own[0].at, end: isOpen ? null : Math.max(...spans.map(([, end]) => end)),
+      coveredMs: coveredMs(spans), result: last === 'ok' ? 'passed' : last === 'failed' ? 'failed' : null, source: 'steps',
+      unknown: own.some(step => step.status === 'interrupted') ? ['interrupted'] : [] });
+  });
+}
+
+// From when a handback was there until its first proven read, for each revision a mark tells of, else for the run's end. A notice that was only sent proves no read.
+function handbackRows(db, run, marks) {
+  const ready = marks.filter(mark => mark.kind === 'handback-ready'), reads = marks.filter(mark => mark.kind === 'handback-read');
+  if (!ready.length && run.ended_at != null && run.answer_text) ready.push({ n: null, at: run.ended_at });
+  const facts = ready.length ? listRunFacts(db, { runId: run.id, types: ['role-result-read'] }).filter(fact => fact.found && !fact.empty).map(fact => fact.at) : [];
+  return ready.map(({ n, at }, index) => {
+    const next = ready[index + 1]?.at ?? Infinity;
+    const end = reads.find(mark => mark.n === n)?.at ?? facts.find(time => time >= at && time < next) ?? null;
+    const row = stageRow('handback', { who: 'orchestrator', line: 'available until first read', start: at, end, result: end === null ? null : 'read', source: n === null ? 'record' : 'mark' });
+    return end === null ? { ...row, unknown: ['read'] } : row;
+  });
+}
+
+function runStages(db, run) {
+  const view = runView(db, run.id), marks = marksOf(db, 'subject', run.id), who = run.seat, usage = runUsage(run);
+  const start = stageRow('start', { who, line: 'launched until confirmed', start: run.started_at, end: run.confirmed_at, result: run.confirmed_at == null ? null : 'confirmed' });
+  const work = run.confirmed_at == null ? [] : [stageRow('work', { who, line: run.title, start: run.confirmed_at, end: run.ended_at, model: view.model, usage,
+    result: run.ended_at == null ? null : view.state, unknown: [...!view.steps.length ? ['steps'] : view.omitted ? ['omitted-steps'] : [],
+      ...run.observed_model === 'unreported' ? ['model'] : [], ...usage ? [] : ['usage']] })];
+  const rows = [start, ...waitRows(marks, who), ...work, ...phaseRows(view, who), ...handbackRows(db, run, marks)];
+  return { marks, rows: rows.map(row => ({ ...row, runId: run.id })) };
+}
+
+// The letters of one task, the starts that were refused for it and the lead turns any of them came from.
+function linkRows(db, links, runs) {
+  const known = new Set(runs.map(run => run.id)), rows = [];
+  for (const [id, marks] of Map.groupBy(links, mark => mark.subject)) {
+    const of = kind => marks.find(mark => mark.kind === kind), sent = of('letter-sent'), refused = of('start-refused'), asked = of('start-asked');
+    if (sent) rows.push(stageRow('letter', { line: sent.code, start: sent.at, end: of('letter-begun')?.at, source: 'mark' }));
+    if (refused && !known.has(id)) {
+      rows.push(stageRow('refused', { who: (asked ?? refused).stats.seat ?? null, line: refused.code, start: asked?.at ?? null, end: refused.at, result: 'refused', source: 'mark' }));
+    }
+  }
+  for (const id of new Set(links.map(mark => mark.ref).filter(Boolean))) {
+    for (const turn of marksOf(db, 'subject', id).filter(mark => mark.kind === 'lead-turn')) {
+      rows.push(stageRow('turn', { who: 'orchestrator', line: 'lead turn', start: turn.at, end: turn.until, result: turn.code, model: turn.stats.model ?? null,
+        usage: usageOf(turn.stats), source: 'mark', unknown: turn.stats.shared > 1 ? ['shared'] : [] }));
+    }
+  }
+  return rows;
+}
+
+// Elapsed is first to last, covered counts parallel work once, memberMs adds every run's own time. Usage counts each run and turn once, where it was told.
+function stageTotal(rows, marks) {
+  const times = rows.flatMap(row => [row.start, row.end]).filter(value => value != null), work = rows.filter(row => row.stage === 'work'), turns = rows.filter(row => row.stage === 'turn');
+  const used = [...work, ...turns].map(row => row.usage).filter(Boolean), isOpen = rows.some(row => ['start', 'work'].includes(row.stage) && row.end === null);
+  const sum = key => used.some(usage => usage[key] !== null) ? used.reduce((total, usage) => total + (usage[key] ?? 0), 0) : null;
+  const unknown = [!turns.length && 'lead-turns', used.length < work.length + turns.length && 'usage', marks.some(mark => mark.kind === 'conflict') && 'conflict'];
+  return { start: times.length ? Math.min(...times) : null, end: isOpen || !times.length ? null : Math.max(...times),
+    elapsedMs: isOpen || !times.length ? null : Math.max(...times) - Math.min(...times), coveredMs: coveredMs(rows.flatMap(spanOf)),
+    memberMs: work.reduce((total, row) => total + (row.coveredMs ?? 0), 0), usage: usageOf({ input: sum('input'), cached: sum('cached'), output: sum('output'), costUsd: sum('costUsd') }),
+    unknown: unknown.filter(Boolean) };
+}
+
+// What each stage did, how long it took and what came out: of one task, or of a letter's task (`letter`, a mark's parent) with every run it led to.
+// runIds names runs no mark links yet. Phase rows lie inside their run's `work` row. Nothing here is stored; null where neither is known.
+function taskStages(db, { taskId, letter, runIds = [] } = {}) {
+  const links = letter ? marksOf(db, 'parent', letter) : [], ids = [...runIds, ...links.map(mark => mark.subject)];
+  const taskIds = taskId ? [taskId] : rowStatement(db, 'SELECT DISTINCT task_id FROM runs WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids)).map(row => row.task_id);
+  // Every column: a record opened only to read may be from before some of them.
+  const runs = rowStatement(db, `SELECT r.*, t.title FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.task_id IN (SELECT value FROM json_each(?))
+    ORDER BY r.started_at, r.rowid`).all(JSON.stringify(taskIds));
+  if (!runs.length && !links.length) return null;
+  const stages = runs.map(run => runStages(db, run)), marks = [...links, ...stages.flatMap(stage => stage.marks)];
+  const rows = [...linkRows(db, links, runs), ...stages.flatMap(stage => stage.rows)].sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity) || 0);
+  const tasks = [...new Map(runs.map(run => [run.task_id, { id: run.task_id, title: run.title }])).values()];
+  return { tasks, rows, total: stageTotal(rows, marks) };
+}
+
 function leadRoleResult(db, { id, leadId }) {
   if (typeof leadId !== 'string' || !/^[a-f\d]{64}$/.test(leadId) || typeof id !== 'string') return null;
   const run = db.prepare('SELECT r.*,t.title FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(id);
@@ -914,7 +1044,7 @@ function leadRoleResult(db, { id, leadId }) {
 const reads = {
   leadRoleResult,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
-  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runState, runView, runTrail,
+  findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runState, runView, runTrail, taskStages,
   teamEntries, teamBrief, listRules,
   // What the handback gate and the check observer ask: the contracts that changed under a run, and the commands constraints name.
   outdatedContracts: (db, { runId, files, refreshed } = {}) => hasTeamEntries(db) ? outdatedContracts(db, runId, files, refreshed) : [],

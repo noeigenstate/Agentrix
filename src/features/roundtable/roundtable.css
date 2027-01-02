@@ -1,0 +1,79 @@
+/* The roundtable over a conversation's words (Roundtable.tsx). What is said first is the plain list; with room enough the same seats stand around the table,
+   their places worked out here from each seat's angle. Nothing here moves. The table marks the area it lies in (data-roundtable). */
+.reading-scroll-area[data-roundtable]::before, .reading-scroll-area[data-roundtable] > :is(.reading-scroll, .reading-latest, .reading-ring) { visibility: hidden; }
+.roundtable { container: roundtable / inline-size; position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; padding: 0 var(--space-5); outline: none;
+  color: var(--text-1); background: var(--reading-surface); font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: calc(var(--lh-ui) * var(--reading-text)); }
+.roundtable-head, .roundtable-foot { display: flex; flex: none; align-items: center; gap: var(--space-3); min-height: 48px; }
+.roundtable-head { border-bottom: 1px solid var(--divider); }
+.roundtable-foot { border-top: 1px solid var(--divider); color: var(--text-2); font-variant-numeric: tabular-nums; }
+/* Where the right column folds, the card's 「···」 lies over this corner (workspace.css). */
+@media (width < 1200px) { .roundtable-head { padding-right: 40px; } }
+.roundtable-head > h2 { margin: 0; font-size: calc(var(--fs-body) * var(--reading-text)); font-weight: var(--fw-strong); }
+.roundtable-head > span { color: var(--text-2); }
+.roundtable-head > .button, .roundtable-foot > .button { margin-left: auto; }
+.roundtable-room { display: flex; flex: 1; gap: var(--space-4); min-height: 0; }
+.roundtable-box { container: table / size; flex: 1; min-width: 0; }
+
+.roundtable-table { box-sizing: border-box; height: 100%; padding: var(--space-4) 0; overflow: auto; }
+.roundtable-question { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere;
+  font-size: calc(var(--fs-verdict) * var(--reading-text)); font-weight: var(--fw-strong); line-height: calc(var(--lh-verdict) * var(--reading-text)); }
+.roundtable-newest { margin-top: var(--space-3); }
+.roundtable-newest > b { color: var(--warning); font-weight: var(--fw-strong); }
+.roundtable-newest > .reading-markdown { display: -webkit-box; max-height: calc(3 * var(--lh-body) * var(--reading-text)); overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  font-size: calc(var(--fs-body) * var(--reading-text)); line-height: calc(var(--lh-body) * var(--reading-text)); }
+.roundtable-newest > .reading-markdown > * { margin: 0; }
+.roundtable-table > ol { margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+.roundtable-seat { display: flex; align-items: center; gap: var(--space-3); box-sizing: border-box; width: 100%; min-height: 40px; padding: var(--space-1) var(--space-2); border: 0;
+  border-radius: var(--radius-control); color: inherit; background: none; font: inherit; text-align: left; cursor: pointer; }
+.roundtable-seat:hover:enabled, .roundtable-seat[aria-expanded="true"] { background: var(--bg-hover); }
+.roundtable-seat:focus-visible, .roundtable-answer:focus-visible, .roundtable-answer-words:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.roundtable-seat.is-empty { opacity: 1; cursor: default; }
+.is-empty .roundtable-state { color: var(--text-3); }
+.roundtable-mark { box-sizing: border-box; display: grid; flex: none; place-items: center; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: var(--radius-pill);
+  background: var(--reading-surface); }
+.roundtable-mark > svg { width: 50%; height: 50%; }
+.roundtable-seat.is-empty > .roundtable-mark { border-style: dashed; }
+.roundtable-seat.is-newest > .roundtable-mark { border-color: var(--warning); }
+.roundtable-who { display: flex; flex: 1; gap: var(--space-3); min-width: 0; }
+.roundtable-who > b { max-width: 40%; }
+.roundtable-who > b, .roundtable-model, .roundtable-words { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roundtable-who > b { font-weight: var(--fw-strong); }
+.roundtable-model, .roundtable-state { color: var(--text-2); }
+.roundtable-state { display: flex; flex: 1; align-items: center; gap: var(--space-1); min-width: 0; font-variant-numeric: tabular-nums; }
+.roundtable-state > svg { flex: none; }
+.is-newest .roundtable-state { color: var(--warning); }
+.is-waiting .roundtable-state { color: var(--warning); }
+:is(.is-failed, .is-stuck) .roundtable-state { color: var(--danger-text); }
+
+/* The answer being read, beside the table with a scroll of its own: narrow enough that in a window of 1440px the table stays one. */
+.roundtable-answer { display: flex; flex: none; flex-direction: column; width: min(352px, 42%); border-left: 1px solid var(--divider); outline: none; }
+.roundtable-answer > header { display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 44px; padding-left: var(--space-4); }
+.roundtable-answer-words { flex: 1; min-height: 0; padding: 0 var(--space-4) var(--space-4); overflow: auto; overscroll-behavior: contain; background: var(--reading-surface) local; }
+
+@container roundtable (width >= 900px) { @container table (width >= 720px) and (height >= 440px) {
+  .roundtable-table:not(.is-list) { --label: clamp(104px, 100cqi - 768px, 150px); --rx: min(436px, 50cqi - 40px - var(--label)); --ry: min(230px, 50cqb - 108px);
+    position: relative; padding: 0; overflow: hidden; }
+  .roundtable-table:not(.is-list)::before { content: ''; position: absolute; top: calc(50% - var(--ry)); left: calc(50% - var(--rx)); box-sizing: border-box;
+    width: calc(2 * var(--rx)); height: calc(2 * var(--ry)); border: 1px solid var(--border-hover); border-radius: 50%; }
+  .roundtable-table:not(.is-list) {
+    > .roundtable-middle { position: absolute; top: 50%; left: 50%; width: calc(1.3 * var(--rx)); text-align: center; transform: translate(-50%, -50%); }
+    .roundtable-newest::before { content: ''; display: block; width: 48px; margin: 0 auto var(--space-3); border-top: 1px solid var(--border-hover); }
+    > ol { margin: 0; }
+    > ol > li { position: absolute; top: calc(50% + sin(var(--seat-angle)) * var(--ry) - 28px); left: calc(50% + cos(var(--seat-angle)) * var(--rx) - 28px); width: 56px; height: 56px; }
+    .roundtable-seat { position: relative; height: 100%; padding: 0; border-radius: var(--radius-pill); background: none; }
+    .roundtable-mark { width: 100%; height: 100%; }
+    .roundtable-seat:is(:hover:enabled, [aria-expanded="true"]) > .roundtable-mark { border-color: var(--border-hover); background: var(--bg-hover); }
+    .roundtable-seat.is-newest > .roundtable-mark { border-color: var(--warning); }
+    .roundtable-seat:focus-visible { outline-offset: 2px; }
+    .roundtable-who { position: absolute; flex-direction: column; gap: 0; width: max-content; max-width: var(--label); }
+    .roundtable-who > b { max-width: 100%; }
+    :is(.is-left, .is-right) .roundtable-who { top: 50%; transform: translateY(-50%); }
+    .is-left .roundtable-who { right: calc(100% + var(--space-2)); }
+    .is-right .roundtable-who { left: calc(100% + var(--space-2)); }
+    :is(.is-top, .is-bottom) .roundtable-who { left: 50%; align-items: center; transform: translateX(-50%); }
+    .is-top .roundtable-who { bottom: calc(100% + var(--space-1)); }
+    .is-bottom .roundtable-who { top: calc(100% + var(--space-1)); }
+    .roundtable-who > * { max-width: 100%; }
+    .roundtable-state { flex: none; }
+  }
+} }

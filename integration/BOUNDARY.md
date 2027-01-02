@@ -205,7 +205,7 @@ The wire contract and its baseline are checked by `tests/wire-format.test.cjs` a
 - `electron/session-files.cjs`
 - `electron/transcript-tail.cjs`
 - `electron/boundaries.cjs`
-- `electron/features/team/*.cjs` (Team's board, context, explicit ledger and inbox interfaces)
+- `electron/features/team/*.cjs` (Team's board, context, explicit ledger and inbox interfaces) and `electron/features/schedules/tool.cjs` (the lead's `schedule` tool, beside the local helper only)
 - `electron/features/dashboard/records-routing.cjs`
 - `electron/features/agents/call-seat.cjs`, `electron/features/agents/owner-mention.mjs` and `electron/app/owner-decisions.cjs` (seat maps and descriptions, owner-decision detection and pane waiting state)
 - `electron/features/cli-adapters/workers.cjs`, `electron/features/cli-adapters/worker-git.cjs` and `electron/features/cli-adapters/ssh-runtime.cjs` (worker approvals, linked worktree detection and the carried module map)

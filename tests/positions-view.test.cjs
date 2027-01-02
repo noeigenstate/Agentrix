@@ -29,6 +29,51 @@ test('each position has its own state, the most pressing first, and unread is th
   assert.deepEqual([answerSeen(project({ unread: 1 }), 'researcher'), answerSeen(project({ unread: 1 }), 'manager'), answerSeen(project(), 'researcher')], [true, false, false]);
 });
 
+// What the card's badge, the title bar's line and the manager's line say of one project: the manager's pane, what else it has, and a third terminal.
+const working = { cliActive: true, mainTurn: { state: 'working' } }, over = { cliActive: true, mainTurn: { state: 'complete', updatedAt: 5 } };
+const runs = item => ({ agentUsage: { calls: [{ items: [{ seat: 'dev', state: 'running', ...item }] }] } });
+function told(t, manager, { third, ...more } = {}) {
+  const { pressingPosition } = require('../src/features/workspace/position-badge.ts'), { projectLine } = require('../src/features/titlebar/project-line.ts');
+  const { projectState } = require('../src/shared/project-state.ts');
+  const item = project({ id: 'told', terminals: [pane('m', manager), pane('r', over), ...third ? [pane('x', third)] : []], cliActive: true, codexActivity: 'working', ...more });
+  const badge = pressingPosition(item), { html } = grid(t, { focused: false, project: item }), { state, word } = projectLine(item, '');
+  return { card: badge?.state ?? projectState(item).kind, kind: [badge?.badge.kind ?? projectState(item).kind, state], word, line: html.match(/<b>工程经理<\/b><span>([^<]*)/)[1],
+    title: html.match(/work-line-title"(?: title="([^"]*)")?/)[1] };
+}
+
+test('the card, the title bar and the manager’s line say the same of a stopped manager, also while its members end and once its tasks are paused', t => {
+  const interrupted = { cliActive: true, mainTurn: { state: 'interrupted', updatedAt: 5 } };
+  const part = { runId: 'a', seat: 'dev', title: 'a', state: 'stopped', startedAt: 1, endedAt: 9 }, work = { tasks: [{ no: 1, title: '导出', state: 'paused', parts: [part] }] };
+  for (const [manager, more] of [[interrupted], [{ ...interrupted, ...runs({}) }], [over, { work, codexActivity: 'complete' }]]) {
+    const { card, kind, word, line } = told(t, manager, more);
+    assert.deepEqual([card, ...kind, word, line], ['stopped', 'idle', 'idle', '已停止', '已停止']);
+  }
+});
+
+test('the card, the title bar and the manager’s line say the same of a manager held for memory, also while main counts the project at work', t => {
+  const { card, kind, word, line } = told(t, { ...over, ...runs({ waitingFor: { reason: 'memory' } }) }, { third: { ...working, ownerShell: true } });
+  assert.deepEqual([card, ...kind, word, line], ['memory', 'resources', 'resources', '等待系统资源', '等待系统资源']);
+});
+
+test('who is stuck, waits or works in a third terminal is told by the card and the title bar; at rest it leaves the word to the two positions', t => {
+  const at = third => { const { card, kind, word, line } = told(t, over, { third, codexActivity: 'complete' }); return [card, kind[0] === kind[1], word, line]; };
+  assert.deepEqual(at({ ...over, ...runs({ stuck: { since: 1, reason: 'silent', runId: 'a' } }) }), ['stuck', true, '卡住了', '本轮已完成']);
+  assert.deepEqual(at({ ...over, ...runs({ awaiting: true }) }), ['awaiting', true, '待批准', '本轮已完成']);
+  assert.deepEqual(at({ ...over, ...runs({}) }), ['working', true, '正在处理', '本轮已完成']);
+  assert.deepEqual(at(over), ['done', true, '本轮已完成', '本轮已完成']);
+  const own = told(t, { ...over, ...runs({ stuck: { since: 1 } }) }, { third: { ...over, ...runs({}) } });
+  assert.deepEqual([own.card, own.word, own.line], ['stuck', '卡住了', '卡住了'], 'the more pressing one is told');
+});
+
+test('the manager’s line names the task at work, not an older one that was paused or left', t => {
+  const part = state => ({ runId: state, seat: 'dev', title: state, state, startedAt: 1, endedAt: null }), busy = { ...over, ...runs({}) };
+  for (const state of ['paused', 'working']) {
+    const work = { tasks: [{ no: 1, title: '旧任务', state, parts: [part('stopped')] }, { no: 2, title: '新任务', state: 'working', parts: [part('working')] }] };
+    const { card, kind, word, line, title } = told(t, busy, { work });
+    assert.deepEqual([card, ...kind, word, line, title], ['working', 'working', 'working', '正在处理', '正在处理', '新任务']);
+  }
+});
+
 test('the Researcher is shown as its pane comes, a third terminal hides neither, and a pick of the owner stays', () => {
   const { openResearcher, pick, pickedOf, positionShown } = require('../src/features/terminal/position-shown.ts'), own = project({ id: 'shown' });
   pick('shown', 'm'); openResearcher(own);

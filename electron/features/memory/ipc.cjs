@@ -11,6 +11,7 @@ const { retryFileOperation } = require('../../file-retry.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const { standaloneReceiptDirectory, privateTeamDirectory } = require('../../session-files.cjs');
 const { syncNewCommits, syncGitHubCi, readHeadStateFromFiles, gitHeadKey } = require('./git-ci-sync.cjs');
+const { createMarkBatches } = require('./stage-marks.cjs');
 const readRunOps = { 'run-facts': ['listRunFacts', 'facts'], 'worker-sessions': ['listWorkerSessions', 'sessions'] };
 // Reads on a shared read-only connection beside the writer's (`createReadConnections`).
 const directReads = new Set(['room-timeline', 'room-records', 'room-handback', 'run-view', 'run-state', 'lead-role-result', 'used-seats']);
@@ -556,6 +557,7 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
   async function close(capMs) {
     controlLocations.clear();
     pendingSync.clear();
+    stageMarks.close();
     if (!worker) return;
     const thread = worker;
     let timeout;
@@ -572,6 +574,10 @@ function createMainMemory({ userData, report, log, startWorker, timers, storage 
     }
   }
   const flush = (capMs = QUIT_LIMIT) => closing ||= close(capMs);
+  // The marks of markStage go to the memory thread like a turn's records. One that is lost is a gap in a report: the log hears of it, the owner does not.
+  const stageMarks = createMarkBatches((cwd, marks) => openProjectMemory({ kind: 'local', path: cwd }, 'write', { marks }).then(result => {
+    if (!result.available && !result.spooled) throw result;
+  }), cause => log?.({ event: 'memory_write_failed', reason: failureCause(cause) }));
   // An app that closes has no window left for the notice; the log still tells what was not saved.
   const notSaved = cause => {
     log?.({ event: 'memory_write_failed', reason: failureCause(cause) });
@@ -1036,6 +1042,7 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   }
   const counts = Object.hasOwn(data, 'facts') ? { dropped: dropped + Number(!Array.isArray(data.facts)) } : {};
   if (data.change) actions.push({ op: 'recordChange', args: [data.change] });
+  if (data.marks?.length) actions.push({ op: 'stageMarks', args: [data.marks] });
   if (!actions.length) return { available: db.available, ...counts };
   const batch = actions.map(({ op, args }) => ({ op, payload: { at, id: randomUUID(), args }, file: null, receipt: null }));
   if (!db.available) {
@@ -1597,7 +1604,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     const legacy = db.available && (opening || readRun) ? imports.refresh(db, scope, location, opening, !!readRun) : null;
     if (op === 'write') {
       const result = writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir, data);
-      if (result.available && (data.entries?.length || data.change || Array.isArray(data.facts) && data.facts.length > result.dropped)) {
+      if (result.available && (data.entries?.length || data.change || data.marks?.length || Array.isArray(data.facts) && data.facts.length > result.dropped)) {
         backups.markDirty(db.dbPath);
         idle.track(db.dbPath, { written: true });
       }

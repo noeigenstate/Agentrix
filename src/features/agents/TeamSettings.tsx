@@ -2,13 +2,12 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStor
 import { createPortal } from 'react-dom';
 import { Check, Plus, Warning, X } from '@phosphor-icons/react';
 import { SEAT_OF } from '../../../electron/shared/positions.mjs';
-import type { DiscussionSetting, SeatId, SeatsInfo, TeamRole } from '../../shared/types';
+import type { SeatId, SeatsInfo, TeamRole } from '../../shared/types';
 import { cliNames } from '../../shared/cli-names';
 import { IconButton } from '../../shared/IconButton';
 import { t } from '../../shared/i18n';
 import { openSeats } from '../../shared/routing-command.ts';
 import { Select, type SelectOption } from '../../shared/Select';
-import { DISCUSSION, withDiscussion } from './discussion-setting.ts';
 import { cleanDraft, draftRoles, RESEARCHER, sameRoleConfig } from './routing-seats';
 import { roleColon, roleName } from './RoleEditor';
 import { routingError } from './RoutingReview';
@@ -20,7 +19,6 @@ import { changedText, choiceActions, PaneSwitches, routingNames, useCatalog, use
 import { SettingsUsage } from './SettingsUsage';
 import { openTeamTab } from './team-column.ts';
 import { SeatRow } from './TeamColumnSeat';
-import { DiscussionRow } from './TeamDiscussion';
 
 // The settings beside the right column: the usage, and the project's team set in place. They edit the draft the team window edits (seats-draft.ts) by the window's
 // own rules and save as the window does; while a window is open they only show that draft. What is not saved stays as they close.
@@ -74,11 +72,6 @@ function useSettingsState({ projectId, onError, info: given }: BodyProps, box: {
       const { [id]: _gone, ...rest } = draft.config.roles, was = draft.saved.roles[id];
       focusNext.current = `[data-edit-seat="${id}"]`;
       draft.setConfig({ ...draft.config, roles: was ? { ...rest, [id]: was } : rest });
-    },
-    // leaves: the pressed button may go with the change, and the row's own takes the focus.
-    discuss: (next: DiscussionSetting | undefined, leaves = false) => {
-      if (leaves) focusNext.current = `[data-edit-seat="${DISCUSSION}"]`;
-      draft.setConfig(withDiscussion(draft.config, next));
     },
   };
 }
@@ -164,8 +157,7 @@ export function TeamBody(props: BodyProps) {
       {/* Without conductor mode the lead works alone. */}
       {draft.config.conductor && <><h4>{t('团队成员')} ({draft.team.length})</h4>
         <ul>{teamRows(state).map(({ role, gone }) => row(role, gone))}</ul>
-        <AddRole state={state} projectId={projectId} />
-        <ul className="team-pane-discussion"><DiscussionRow state={state} /></ul></>}
+        <AddRole state={state} projectId={projectId} /></>}
     </section>
     {end && createPortal(<><Notices state={state} projectId={projectId} /><SaveBar state={state} box={box} /></>, end)}
   </>;

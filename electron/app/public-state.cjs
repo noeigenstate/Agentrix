@@ -380,6 +380,8 @@ function createPublicState(host) {
           ...(positionPanes(p) && { positions: p.positions }),
           // The Engineering Manager's tasks and the member runs started for each; null with one lead.
           work: host.managerWork?.of(p) ?? null,
+          // Its conversations that wait for the owner since the app closed; null where none does.
+          heldWork: host.carryOn?.heldWork(p.id) ?? null,
           branch: getBranch(p.id) || '',
           terminals, sessionId: first.sessionId, status,
           cliActive: activeCodex.length > 0, codexActivity: activity, agent: activeCodex[0]?.agent || null,

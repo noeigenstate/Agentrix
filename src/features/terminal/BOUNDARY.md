@@ -21,7 +21,7 @@ seat's CLI natively; in an SSH project its own start asks main for the pane's te
 ## May import
 - `src/shared/**`
 - `electron/features/cli-adapters/*.mjs` (CLI labels and supported launch channels)
-- `src/features/manager-work/work-list.ts` (what the small card's line says of the manager's tasks)
+- `src/features/manager-work/work-list.ts` (what the small card's line says of the manager's tasks) and `src/features/manager-work/HeldWork.tsx` (its line of work that waits for the owner)
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/reading/feed-parts.ts` (the parts the lead start draws the owner's words with)
 - `src/features/room/RoomHistory.tsx` (the room's earlier conversations above the lead start)

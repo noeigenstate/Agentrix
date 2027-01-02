@@ -30,13 +30,16 @@ export const startOf = ({ since, at }: Pick<ShownTask, 'since' | 'at'>) => known
 // Each state has a shape of its own.
 const MARKS: Record<WorkMark, ReactNode> = { asks: <Question size={18} weight="fill" />, awaiting: <Question size={18} weight="fill" />, stuck: <Warning size={18} weight="fill" />,
   working: <CircleDashed size={18} weight="bold" />, settling: <ChatCircleText size={18} />, paused: <Pause size={14} weight="fill" />, waiting: <Circle size={18} />,
+  unstarted: <Warning size={18} weight="fill" />,
   done: <CheckCircle size={18} weight="fill" />, failed: <XCircle size={18} weight="fill" /> };
 const PART_MARKS: Record<PartMark, ReactNode> = { waiting: <i />, working: <i />, done: <Check size={14} />, failed: <X size={14} />, stopped: <Stop size={14} weight="fill" />,
   awaiting: <Question size={14} weight="fill" />, stuck: <Warning size={14} weight="fill" /> };
 const Mark = ({ state, shape }: { state: WorkMark | PartMark; shape: ReactNode }) => <span className={`work-mark is-${state}`} aria-hidden="true">{shape}</span>;
 
 /** What a click does, always by what is known now: a row that is not drawn again keeps the ref. stay: the result alone, and the conversation as it is. */
-export type Acts = { showTask: (task: ShownTask) => void; openPart: (part: ShownPart, button: HTMLElement) => void; openResult: (task: ShownTask, stay?: boolean) => void };
+export type Acts = { showTask: (task: ShownTask) => void; openPart: (part: ShownPart, button: HTMLElement) => void; openResult: (task: ShownTask, stay?: boolean) => void;
+  /** Why the task did not go on, in the owner's words; null once it does. */
+  resume: (task: ShownTask) => Promise<string | null> };
 type RowProps = WorkRow & { acts: RefObject<Acts>; names: SeatNames; language: string; projectId: string;
   /** new: an ended task not looked at yet; first: such a one while nothing else asks for the eye; opened: its result is open. */
   place?: 'new' | 'first' | 'earlier'; opened?: boolean };
@@ -72,22 +75,36 @@ function useQuestion(id: string | null) {
   return asked?.id === id ? asked?.words : null;
 }
 
+// The owner's word that a task their Stop paused goes on. It is there until main says so.
+function Continue({ task, name, acts }: { task: ShownTask; name: string } & Pick<RowProps, 'acts'>) {
+  const [asked, setAsked] = useState(false), [refused, setRefused] = useState<string | null>(null);
+  const press = async () => {
+    if (asked) return;
+    setAsked(true); setRefused(null);
+    setRefused(await acts.current.resume(task)); setAsked(false);
+  };
+  return <>{refused && <div className="work-report" role="alert"><p>{refused}</p></div>}
+    <button type="button" className="work-more" aria-label={`${t('继续')} · ${name}`} aria-busy={asked} onClick={() => void press()}>{t('继续')}</button></>;
+}
+
 const leads = ({ asks, letter }: ShownTask) => !!(asks || letter);
-function OpenTask({ task, mark, stopped, acts, names }: RowProps) {
-  const [picked, setPicked] = useState<boolean | null>(null), words = useRef<HTMLSpanElement>(null), id = useId(), question = useQuestion(task.asks);
+function OpenTask({ task, mark, stopped, why, acts, names }: RowProps) {
+  const [picked, setPicked] = useState<boolean | null>(null), words = useRef<HTMLSpanElement>(null), id = useId(), asked = useQuestion(task.asks);
   // What holds a stuck or a waiting member up is one click away.
   const held = mark === 'stuck' || mark === 'awaiting', open = picked ?? held;
-  const { last, parts } = task, name = titleOf(task, t), long = useCut(words, open, name), unfolds = parts.length > 0 || !!last || long;
+  const { last, parts } = task, question = asked || task.unheard && !task.asks && last && firstLine(last.text);
+  const name = titleOf(task, t), long = useCut(words, open, name), unfolds = parts.length > 0 || !!last || long;
   const at = mark === 'paused' ? stopped : mark === 'settling' ? startOf(task) : null, title = <span ref={words} className="work-title">{name}</span>;
   const word = mark === 'waiting' || mark === 'working' && parts.length ? null : mark === 'asks' && question || t(WORK_WORDS[mark]);
   return <li className={`work-task is-${mark}${held || mark === 'asks' ? ' is-needed' : ''}${open ? ' is-open' : ''}`} data-task={keyOf(task)}>
-    <div className={`work-head${leads(task) ? ' is-way' : ''}`}><Mark state={mark} shape={MARKS[mark]} />
+    <div className={`work-head${leads(task) ? ' is-way' : ''}`}><Mark state={mark === 'unstarted' ? 'failed' : mark} shape={MARKS[mark]} />
       {leads(task) ? <button type="button" className="work-go" title={t('在对话中查看')} onClick={() => acts.current.showTask(task)}>{title}</button> : title}
-      {(word || parts.length > 0) && <span className="work-meta">{word && <span className="work-word">{word}</span>}
+      {(word || parts.length > 0) && <span className="work-meta">{word && <span className="work-word">{word}</span>}{why && <span className="work-why" title={t(why)}>{t(why)}</span>}
         {at !== null && <span><Ago at={at} /></span>}{parts.length > 0 && <Progress task={task} bars={mark === 'working'} />}</span>}
       {unfolds ? <button type="button" className="work-caret" aria-label={`${parts.length ? `${t('成员')} ${parts.length}` : t('展开')} · ${name}`} title={t(open ? '收起' : '展开')}
         aria-expanded={open} aria-controls={id} onClick={() => setPicked(!open)}>{parts.length > 0 && <><Users size={18} />{parts.length}</>}<CaretDown className="work-turn" size={14} /></button>
         : leads(task) && <ArrowUpRight className="work-arrow" size={14} aria-hidden="true" />}</div>
+    {task.state === 'paused' && <Continue task={task} name={name} acts={acts} />}
     {unfolds && <div id={id} hidden={!open}>{open && <>
       {last && <div className="work-report"><small>{t('最近汇报')} · <Ago at={last.at} /></small><p>{last.text}</p></div>}
       {parts.length > 0 && <Parts parts={parts} acts={acts} names={names} />}</>}</div>}

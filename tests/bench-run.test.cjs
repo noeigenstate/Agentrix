@@ -2,7 +2,7 @@
 // from outside (a model's `taskkill /F /IM node.exe` ended one mid-run, and the next run then waited on its lock).
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -98,6 +98,35 @@ test('--app takes a packaged program and its version; without it the run is of t
   await require('@electron/asar').createPackage(packed, path.join(dir, 'resources', 'app.asar'));
   assert.deepEqual([programOf(file), appPathOf(programOf(file))], [{ version: '0.1.2', path: file, packaged: true }, path.join(dir, 'resources', 'app.asar')]);
   assert.equal(programText(programOf(file)), 'Agentrix 0.1.2，安装包 ' + file);
+});
+
+// bench/lib/seed.cjs: what the random parts of a task's hidden tests are drawn from.
+const { drawSeed, gradingSeed, withoutSeed } = require('../bench/lib/seed.cjs');
+
+test('--seed is a run\'s grading seed; a batch\'s gives every mode of a round the same one and each round and task another', () => {
+  const seeded = (...flags) => options(['05', 'team', '--source-profile', 'real', ...flags]);
+  assert.deepEqual([seeded('--seed', '0').seed, seeded('--seed', '2147483647').seed, 'seed' in seeded()], [0, 2147483647, false]);
+  for (const seed of ['', '-1', '1.5', 'x', '2147483648']) assert.throws(() => seeded('--seed=' + seed), /--seed/, seed);
+  assert.equal(gradingSeed(7, '20', 1), gradingSeed(7, '20', 1));
+  const seeds = [gradingSeed(7, '20', 1), gradingSeed(7, '20', 2), gradingSeed(7, '21', 1), gradingSeed(8, '20', 1), drawSeed()];
+  assert.equal(new Set(seeds).size, 5);
+  for (const seed of seeds) assert.equal(seeded('--seed', String(seed)).seed, seed);
+  assert.deepEqual(withoutSeed({ PATH: 'p', BENCH_SEED: '1', Bench_Seed: '2' }), { PATH: 'p' });
+});
+
+test('tasks 20 and 21 take their own variable first, then BENCH_SEED, and draw without either', () => {
+  for (const [id, own, args] of [['20', 'TIDEWELL_SEED', '() => ({}), () => {}'], ['21', 'SPLITBOOK_SEED', "() => {}, 'node:fs'"]]) {
+    const kit = require('node:url').pathToFileURL(path.join(__dirname, '..', 'bench', 'tasks', id, 'hidden', 'kit.js')).href;
+    const used = given => {
+      const env = { ...withoutSeed(process.env), ...given };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync(process.execPath, ['--input-type=module', '-e', `import { point } from '${kit}'; point('x', ${args});`], { env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      return Number(run.stdout.match(new RegExp(own + '=(\\d+)'))[1]);
+    };
+    assert.deepEqual([used({ BENCH_SEED: '5' }), used({ BENCH_SEED: '5', [own]: '6' })], [5, 6]);
+    assert.notEqual(used({}), used({}));
+  }
 });
 
 test('--solo-agent picks the solo lead\'s CLI, model, effort and speed; the default lead keeps the plain solo run', () => {

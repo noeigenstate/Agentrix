@@ -23,8 +23,8 @@ export function QuestionOptions({ question: { id, options }, onError }: { questi
   };
   // Shut by aria-disabled, not disabled: the pressed button keeps the focus, for the reason if main refuses.
   return <div className="question-options" role="group" aria-label={t('可选的回答')} aria-busy={busy}>
-    {options.map((option, at) => <button key={at} type="button" className="question-option press-settled" data-option={at} aria-disabled={busy || undefined}
-      aria-pressed={busy && picked === at || undefined} onClick={() => void send(at)}>
+    {options.map((option, at) => <button key={at} type="button" className={`question-option press-settled${at === 0 ? ' is-recommended' : ''}`} data-option={at}
+      aria-disabled={busy || undefined} aria-pressed={busy && picked === at || undefined} onClick={() => void send(at)}>
       <span>{option}</span>{at === 0 && <span className="soft-tag">{t('推荐')}</span>}</button>)}
   </div>;
 }

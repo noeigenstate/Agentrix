@@ -40,7 +40,8 @@ import { IconButton } from './shared/IconButton';
 import { closePopup, showPopup, usePopup } from './features/files/file-popup';
 import { revealInTree } from './features/files/tree-reveal.ts';
 import { fileAt, keepSidebars, LAYERS, ofProjects, type OpenFile, type Place } from './features/files/kept-place.ts';
-import { ProjectCard } from './features/workspace/ProjectPanel';
+import { layerOpen, ProjectCard } from './features/workspace/ProjectPanel';
+import { atTable, followTables, foldTable, mayOpen, placeScreen } from './features/roundtable/roundtable-store.ts';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { loadViewsAhead, readyView } from './shared/ready-view';
 import { SettingsDialog } from './features/settings/SettingsDialog';
@@ -381,17 +382,24 @@ export function App() {
   // A round is seen as it ends, or as its project or the window comes to the front: never under an open file, which hides the conversation.
   const inFront = useSyncExternalStore(followFront, isInFront);
   // Of two positions only the Researcher's answers are news for the owner, and seen while its conversation is the one shown.
-  const position = useSyncExternalStore(watchPicks, () => positionShown(focus));
-  const seesRound = !!focus && inFront && !popup && previewFile?.projectId !== focus.id && (position ? answerSeen(focus, position) : roundToSee(focus));
+  const position = useSyncExternalStore(watchPicks, () => positionShown(focus)), pane = position && focus ? positionPanes(focus)?.[position] ?? null : null;
+  // The roundtable stands in place of the conversation and of the right column: the one is not seen, the other counts as closed.
+  const seated = useSyncExternalStore(followTables, () => !!focusedId && atTable(focusedId)) && !previewFile;
+  useLayoutEffect(() => { placeScreen(focusedId ? { projectId: focusedId, covered: !!previewFile, shows: id => !pane || pane === id,
+    admit: () => mayOpen(layerOpen, previewFile && (() => void showRoom())) } : null); },
+  [focusedId, pane, previewFile, showRoom, settingsOpen, addOpen, guide, popup, sshAuth.length]);
+  const seesRound = !!focus && inFront && !popup && !seated && previewFile?.projectId !== focus.id && (position ? answerSeen(focus, position) : roundToSee(focus));
   useEffect(() => { if (seesRound && focusedId) void perform(api.acknowledge(focusedId)); }, [seesRound, focusedId, focus?.unread, focus?.lastCompletedAt, perform]);
   // A project with a conversation has the right column. Without room beside the conversation it folds, and opens over it for the project it was asked for.
   const hasColumn = !!focus?.terminals.some(({ ownerShell }) => !ownerShell), folded = useSyncExternalStore(followWidth, () => hasColumn && matchMedia(NARROW).matches);
-  const [columnOver, setColumnOver] = useState<string | null>(null), over = folded && !!focusedId && columnOver === focusedId && !previewFile;
-  const columnOpen = hasColumn && !previewFile && (folded ? over : !!activityPane);
+  const [columnOver, setColumnOver] = useState<string | null>(null), over = folded && !!focusedId && columnOver === focusedId && !previewFile && !seated;
+  const columnOpen = hasColumn && !previewFile && !seated && (folded ? over : !!activityPane);
   useEffect(() => { setColumnOver(id => folded && id === focusedId ? id : null); }, [folded, focusedId]);
   const toggleColumn = useCallback(() => {
-    if (folded) setColumnOver(over ? null : focusedId); else setPreference({ activityPane: !activityPane });
-  }, [folded, over, activityPane, focusedId, setPreference]);
+    // Under the roundtable the column is closed whatever its setting says: asked for, it comes back with the conversation.
+    if (seated && focusedId) foldTable(focusedId);
+    if (folded) setColumnOver(over ? null : focusedId); else if (!seated || !activityPane) setPreference({ activityPane: !activityPane });
+  }, [folded, over, activityPane, focusedId, seated, setPreference]);
   // Its button gets the focus that was inside it or nowhere; anywhere else the focus stays.
   const closeColumn = useCallback(() => {
     const active = document.activeElement;

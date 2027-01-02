@@ -36,7 +36,9 @@
     "tests/bench-report.test.cjs",
     "tests/bench-resources.test.cjs",
     "tests/bench-run.test.cjs",
+    "tests/bench-stages.test.cjs",
     "tests/bench-two-lead.test.cjs",
+    "tests/bench-verdict.test.cjs",
     "tests/boundaries.test.cjs",
     "tests/brand-mark.test.cjs",
     "tests/card-branch.test.cjs",
@@ -113,6 +115,7 @@
     "tests/message-focus.test.cjs",
     "tests/message-jump.test.cjs",
     "tests/missing-folder-words.test.cjs",
+    "tests/mode-speed-check-report.test.cjs",
     "tests/mode-speed-check.test.cjs",
     "tests/model-list-after-update.test.cjs",
     "tests/module-boundaries.test.cjs",
@@ -711,21 +714,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "75e4175fac92c5586bbeaa667d8656b80651c6cf6e6c4486cf008bad4fc61ba3"
+      "digest": "c890c516fc00ce0d572f119e64fe3e76c6dd987ba28a4940df1610ab9e31b29d"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "43016e121acb48f21c914fd2f33b54a76eee77a2321c7bdd8cc86ff52b4a9c45"
+      "digest": "e2e16b17a7cde4417376229d3c0587f001a6153d0244d718063f741e5a92968b"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "6f5743db238b22b1cb32c6ccee58e73221c1745559fd5ad7df88d5b0089b8771"
+      "digest": "5144aea9777383ca9a11b03d5b855183f10c7f32d3f36e3fcd333f10f317ef1d"
     },
     "electron/features/agy-acp/messages.cjs": {
       "targets": [
@@ -855,7 +858,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "35a1f111ca7e2dccc9e7f1103d1248a82421db1d69e551ae25c0a021041e3369",
+      "digest": "edca3118cbf901aa858367d1349475f8f2f0a8210a9ccd582973f5b2f91ccee2",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",
@@ -868,7 +871,8 @@
         "electron/features/agents/lead-runs.cjs",
         "electron/features/team/edit-team.cjs",
         "electron/features/team/letter-tools.cjs",
-        "electron/features/team/discuss-tool.cjs"
+        "electron/features/team/discuss-tool.cjs",
+        "electron/features/schedules/tool.cjs"
       ],
       "reason": "The role tools load repository boundaries, scope suggestions, seat readers, worker policy, dispatch event validators, inbox identity, local room messaging and the control channel's one-request client from the helper runtime. Only a bound local lead loads the signed role manifest."
     },

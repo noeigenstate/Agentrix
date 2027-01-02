@@ -8,11 +8,14 @@ const chat = ' ' + plain(OWNER_CHAT_RULE);
 const OWNER_QUESTION = 'one question per @Owner paragraph, its options as a list right under it, recommended first.';
 const askAndChat = ' To ask the owner: ' + OWNER_QUESTION + chat;
 
+// A lead on a server has no `schedule`, and one in a terminal is not woken by it: neither note names it.
+const SCHEDULE = 'Put standing or timed orders of the owner into schedule: your own program\'s timers are gone after a restart. ';
+
 const NATIVE_MODE = 'Agentrix runs this session in native mode: do the tasks yourself; the team roles are off.' + askAndChat;
 const SOLO_CONDUCTOR_CLAUSE = 'Only the orchestrator is on this team right now (no other roles are enabled): '
   + 'complete tasks directly yourself, do not call start_role, and suggest roles to the owner when needed; edit_team adds them.';
-const soloConductorMode = () => 'Agentrix runs this session in conductor mode, but '
-  + SOLO_CONDUCTOR_CLAUSE[0].toLowerCase() + SOLO_CONDUCTOR_CLAUSE.slice(1) + askAndChat;
+const soloConductorMode = remote => 'Agentrix runs this session in conductor mode, but '
+  + SOLO_CONDUCTOR_CLAUSE[0].toLowerCase() + SOLO_CONDUCTOR_CLAUSE.slice(1) + (remote ? '' : ' ' + SCHEDULE.trim()) + askAndChat;
 
 // A role's duty in the note: the first line of its definition, cut on a word after `limit` characters.
 function duty(role, limit) {
@@ -135,7 +138,7 @@ const researcherMode = table => RESEARCHER
   + 'with a delivery summary only for a task it says is done. '
   + "Send a task reported done back only for something the owner's words ask for that the report shows missing, and ask for nothing beyond it, no further reviews. "
   + "Settle a question by tell_manager when the owner's words already decide it; else ask the owner once and pass the answer on: " + OWNER_QUESTION
-  + ' CLI sub-agents are off; never wait or poll in a turn. '
+  + ' ' + SCHEDULE + 'CLI sub-agents are off; never wait or poll in a turn. '
   + REPORT_RULES;
 
 const MANAGER = 'Agentrix runs this session in conductor mode: you are the Engineering Manager of this project, one of its two leads; forget how you used to work. '
@@ -148,7 +151,7 @@ const MANAGER_REPORT = "Passing tests are not yet a release. Before you report d
   + 'issues and open items first, then each visible change once in plain words, what was checked and what was not; no changed files or retold handbacks. '
   + 'After a report end the turn: answers and the next letter come by themselves.';
 const soloManagerMode = () => MANAGER + 'No other roles are on this team: complete tasks directly yourself and do not call start_role; suggest roles by report when needed. '
-  + MANAGER_REPORT;
+  + SCHEDULE + MANAGER_REPORT;
 
 // `manager`: the Engineering Manager's text, which leaves out what only the lead that talks with the owner does.
 const conductorMode = (remote, table, ownerWords, manager) => (manager ? MANAGER
@@ -179,7 +182,8 @@ const conductorMode = (remote, table, ownerWords, manager) => (manager ? MANAGER
     + "At each handback, check its exports, error types, behaviour and findings against " + (manager ? 'the letter' : "the owner's message") + ' and return '
     + 'any mismatch; report only when every part was handed back. '
     : 'Agentrix notifies you when a role ends or waits for input. ')
-    + 'Follow GitHub Actions with watch_ci. ')
+    // The one lead's note is full (4,500 characters): why its own timers will not do stands in the tool's description.
+    + (ownerWords && !manager ? 'CI: watch_ci. Timed orders: schedule. ' : 'Follow GitHub Actions with watch_ci. ' + (manager ? SCHEDULE : '')))
   + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing, "
   + 'run at most one command (the whole tests, any end-to-end check in it), no lookups before it and no other check, then ' + (manager ? 'call report. ' : 'report. ')
   + `Send one independent check only for a risk in (3) or when the ${manager ? 'task' : 'owner'} asks, per risky part once it is back, several side by side; `
@@ -205,7 +209,7 @@ function conductorText(remote, roles, guidePath, ownerWords, position) {
   if (position === 'researcher') return researcherMode(roles && roleTable(roles, LOCAL_TABLE_CHARS) || (roles === undefined ? undefined : null));
   const manager = position === 'manager';
   const rendered = formatRoleTable(roles, remote ? REMOTE_TABLE_CHARS : LOCAL_TABLE_CHARS, guidePath);
-  if (!rendered && roles !== undefined) return manager ? soloManagerMode() : soloConductorMode();
+  if (!rendered && roles !== undefined) return manager ? soloManagerMode() : soloConductorMode(remote);
   const details = !guidePath ? ''
     : remote ? (rendered?.namesGuide ? ' For details, read the same guide when you need them.' : ` For details, read ${guidePath} when you need them.`)
       // A local lead that read the whole guide before its first start spent 5 to 12 seconds on what these rules already say.

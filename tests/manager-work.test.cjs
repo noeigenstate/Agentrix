@@ -6,6 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 const { createManagerWork } = require('../electron/app/manager-work.cjs');
 const { createLetters } = require('../electron/features/native-session/letters.cjs');
+const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { rowsOf } = require('../src/features/manager-work/work-list.ts');
 
 test('a task carries the files of the manager’s own turns; its work knows the task of each run and the runs that could change files at a time', t => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-manager-work-'))), folder = path.join(root, 'work'), cwd = path.join(root, 'project');
@@ -28,6 +33,34 @@ test('a task carries the files of the manager’s own turns; its work knows the 
   host.turnFiles.worked({ projectId: 'p', terminalId: 'p', cwd }, { id: 'u', at: Date.now(), inputs: second, files: new Map(), acted: true });
   assert.deepEqual(host.managerWork.of(project).tasks.map(({ no, files, fileCount, filesPartial }) => [no, files, fileCount, filesPartial]),
     [[1, ['package.json'], 1, undefined], [2, [], 0, true]]);
+  // What the manager asks under a stopped Researcher is marked where the page reads it.
+  host.letters.knowStops(id => id === 'p');
+  host.letters.add('p', { from: 'manager', to: 'researcher', kind: 'question', task: 1, text: 'Blue?' });
+  assert.deepEqual(host.managerWork.of(project).tasks.map(({ state, last }) => [state, last?.text, last?.unheard]), [['question', 'Blue?', true], ['working', undefined, undefined]]);
+  // What the owner's Stop paused reads so, since then; one the manager reports done is over.
+  host.letters.pause('p'); host.letters.started('p', []);
+  host.letters.add('p', { from: 'manager', to: 'researcher', kind: 'report', result: 'done', task: 2, text: 'It was done.' });
+  const [asked, done] = host.managerWork.of(project).tasks;
+  assert.deepEqual([asked.state, asked.since > 0, asked.last.text, done.state, host.letters.paused('p')], ['paused', true, 'Blue?', 'done', [{ no: 1, title: 'One' }]]);
   host.letters.remove('p');
   assert.deepEqual([fs.readdirSync(folder), reports], [[], []]);
+});
+
+test('a paused task reads 已暂停 since the Stop, begun or not, and has Continue; a member that runs on and a question still show', t => {
+  stubGlobals(t, { window: {} });
+  const buttons = [], runtime = require('react/jsx-runtime'), noted = make => (type, props, key) => { if (type === 'button') buttons.push(props); return make(type, props, key); };
+  const load = rendererLoader({ 'react/jsx-runtime': { ...runtime, jsx: noted(runtime.jsx), jsxs: noted(runtime.jsxs) }, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
+    './TaskResult': { useCut: () => false }, './needs.ts': {}, './i18n': { t: text => text, currentLanguage: () => 'zh', subscribeLanguage: () => () => {} } }, /^\.{1,2}\/(?!.*\.(?:json|css|mjs|cjs)$)/);
+  const { TaskRow } = load('src/features/manager-work/TaskRows.tsx'), resumed = [];
+  const part = { runId: 'a', seat: 'dev', title: '', state: 'working', startedAt: 1, endedAt: null };
+  const task = (no, state, more) => ({ no, title: `${no}`, state, at: 1, since: 2, last: null, parts: [], asks: null, letter: null, files: [], fileCount: 0, ...more });
+  const tasks = [task(1, 'paused'), task(2, 'paused', { parts: [part] }), task(3, 'paused', { asks: 'q' }), task(4, 'working')];
+  const rows = rowsOf({ tasks }, new Map(), 'working', { cliActive: true, mainTurn: { state: 'working', updatedAt: 5 } });
+  assert.deepEqual(rows.map(({ mark, stopped }) => [mark, stopped]), [['paused', 2], ['working', null], ['asks', null], ['working', null]]);
+  const acts = { current: { resume: async ({ no }) => { resumed.push(no); return null; } } };
+  const html = rows.map(row => renderToStaticMarkup(React.createElement(TaskRow, { ...row, acts, names: new Map(), language: 'zh', projectId: 'p' })));
+  assert.deepEqual(html.map(each => each.includes('>继续<')), [true, true, true, false]);
+  assert.match(html[0], /已暂停/);
+  buttons.find(each => each['aria-label'] === '继续 · 1').onClick();
+  assert.deepEqual(resumed, [1]);
 });

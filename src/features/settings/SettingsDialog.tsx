@@ -91,7 +91,7 @@ function terminalRows({ settings, update, localShell }: PageProps & { localShell
         ? [{ value: 'bash', label: 'Bash' }, { value: 'zsh', label: localShell.zsh ? 'zsh' : t('zsh（未安装）'), disabled: !localShell.zsh }]
         : [{ value: 'powershell', label: 'PowerShell' }, { value: 'cmd', label: t('命令提示符 (cmd)') }]} /></label>}
     <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('启动时恢复工作')}</b>
-      <small>{t('重新打开上次的项目，助手接着最近的对话；被中断的任务自动发送“继续”')}</small></span></span>
+      <small>{t('重新打开上次的项目，助手接着最近的对话；退出时没做完的任务等你点“接着做”')}</small></span></span>
       <input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
     <label className="setting-row"><span><Monitor size={19} /><span><b>{t('关闭到托盘')}</b><small>{t('关闭窗口后，终端和任务继续运行')}</small></span></span>
       <input type="checkbox" checked={settings.closeToTray} onChange={e => update({ closeToTray: e.target.checked })} /></label>

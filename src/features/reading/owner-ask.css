@@ -17,3 +17,14 @@
 .reading-options > p + .question-options { margin-top: var(--space-2); }
 .reading-options.is-placed { margin: var(--space-3) 0; }
 .reading-options.is-placed > .question-options { margin-top: 0; }
+/* A question the left column shows with its answers: one quiet line with the amber rule, which leads there (MessageOptions.tsx). */
+.reading-ask-line { display: flex; align-items: center; gap: 6px; box-sizing: border-box; width: 100%; min-height: var(--h-control); margin: var(--space-3) 0; padding: 0 10px; border: 0;
+  border-radius: var(--radius-control); background: transparent; box-shadow: inset 3px 0 0 var(--warning); color: var(--text-2);
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text, 1))/calc(var(--lh-ui) * var(--reading-text, 1)) var(--font-ui); text-align: left; cursor: pointer; }
+.reading-ask-line:first-child { margin-top: 0; }
+.reading-ask-line:last-child { margin-bottom: 0; }
+.reading-ask-line:hover { background: var(--bg-hover); color: var(--text-1); }
+.reading-ask-line:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.reading-ask-line > .reading-room-mark { flex: none; }
+.reading-ask-line > .reading-markdown { flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reading-ask-there { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--accent-text); font-size: calc(var(--fs-meta) * var(--reading-text, 1)); }

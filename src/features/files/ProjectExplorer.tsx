@@ -302,6 +302,8 @@ function useScrollPlaces(tab: Tab) {
   return ({ target }: UIEvent) => { const list = target as HTMLElement; if (list.clientHeight) places.current.set(list, list.scrollTop); };
 }
 
+// A tab's word, which has the room of its strong form from the start: no word moves as another tab opens (files.css).
+const tabWord = (word: string) => <span className="explorer-tab-word" data-word={word}>{word}</span>;
 const nowhere = () => {};
 export function ProjectExplorer({ project, questions, talk, foot,
   agentPanel, agentRunning, hideNoise, expandedPaths, selectedFile, changeRevision, onHideNoiseChange, onExpandedChange, onSelectFile, onOpenChange, onFilesRemoved, onPathRenamed }: {
@@ -433,11 +435,11 @@ export function ProjectExplorer({ project, questions, talk, foot,
       <div className="explorer-bar">
         <div className="explorer-tabs-line"><div className="explorer-tabs" role="group" aria-label={t('侧边栏内容')}>
           <button aria-label={work ?? 'Agent'} title={work ? t('工程经理和它的任务') : t('调用的模型')} aria-pressed={tab === 'agent'} onClick={() => openTab('agent')}>
-            <span>{work ? <ListChecks size={16} /> : <UsersThree size={16} />}{work ?? 'Agent'}</span>{agentRunning > 0 && <span className="explorer-tab-count"
+            <span>{work ? <ListChecks size={16} /> : <UsersThree size={16} />}{tabWord(work ?? 'Agent')}</span>{agentRunning > 0 && <span className="explorer-tab-count"
             title={work ? t('{count} 个任务需要你', { count: agentRunning }) : t('{count} 个运行中', { count: agentRunning })}>{agentRunning > 999 ? '999+' : agentRunning}</span>}</button>
-          <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}><span><Folder size={16} />{t('文件')}</span></button>
+          <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}><span><Folder size={16} />{tabWord(t('文件'))}</span></button>
           <button ref={gitTab} aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>
-            <span><GitBranch size={16} />Git</span>{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
+            <span><GitBranch size={16} />{tabWord('Git')}</span>{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>{!talk && folder}</div>
         {/* Between the tabs and the file actions, as they are seen and as the keyboard goes: over cards the actions stand under them (files.css). */}
         <TabBehind.Provider value={tab !== 'agent'}>{questions}</TabBehind.Provider>

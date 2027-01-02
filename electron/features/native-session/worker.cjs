@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { text, validImages } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
+const { createItemBundles } = require('./item-bundles.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
 const { refusalHint } = require('../cli-adapters/workers.cjs');
@@ -110,7 +111,7 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     // How this role is billed: the saved API key while it can be used, else Claude Code's own sign-in (always, on a server).
     const selected = remote ? 'subscription' : claude.route().billing;
     createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
-    return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent),
+    return driveWorker({ spec, payload, stream, leaving: control.leaving, create: onEvent => claude.create(spec, onEvent),
       initialImages: resolved?.images ?? payload.images, initialConsume: resolved?.consume ?? null,
       resolveImageRef: ref => resolveBrokerImageSet(resolveBrokerImages, run, [ref]) });
   }));
@@ -208,32 +209,36 @@ function stateFinishReason(state, payloadReason, failureReason) {
   return (typeof payloadReason === 'string' && payloadReason) || failureReason || (state === 'disconnected' ? 'disconnected' : null);
 }
 
-async function driveWorker({ spec, payload, stream, create, approval, initialImages = payload.images, initialConsume = null, resolveImageRef = null }) {
+// leaving: aborted once the quit ends the runtime's sessions. What the session of a role still at work says from then on is no end of its
+// own, so nothing more goes out and the run stays open until its connection closes. One that had ended by then still tells its end.
+async function driveWorker({ spec, payload, stream, create, approval, leaving, initialImages = payload.images, initialConsume = null, resolveImageRef = null }) {
   let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed', failureReason = null;
-  let runtime, closing, cancelled, refusal, continued = false;
-  const pendingConsume = new Map(), openRequests = new Set();
+  let runtime, closing, cancelled, refusal, continued = false, settled = false, cutOff = false;
+  const pendingConsume = new Map(), openRequests = new Set(), bundles = createItemBundles(event => stream.emit(event));
   // The stuck check (agents/member-stuck.cjs) leaves a role alone while the owner is asked; its silence counts from the answer.
   const tellAwaiting = ({ type, payload: { requestId } }) => {
     const before = openRequests.size > 0;
     if (type === 'request.opened') openRequests.add(requestId); else openRequests.delete(requestId);
     const awaitingOwner = openRequests.size > 0;
     if (awaitingOwner === before) return;
-    createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { awaitingOwner, ...(!awaitingOwner && { lastMessageAt: Date.now() }) });
+    createEventStream(spec, bundles.emit).publish('worker.activity', { awaitingOwner, ...(!awaitingOwner && { lastMessageAt: Date.now() }) });
   };
   const consumeFor = id => { const fn = pendingConsume.get(id); if (!fn) return; pendingConsume.delete(id); try { fn(); } catch {} };
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
   const ended = () => !runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state);
   const cancelStatus = () => cancelled === 'stop' ? 'interrupted' : 'failed';
   const resultOf = (status, reason = failureReason) => workerOutcome(status, reason, cancelled);
-  const completed = new Promise(resolve => { finish = resolve; });
+  const completed = new Promise(resolve => { finish = result => { settled = true; resolve(result); }; });
+  const leave = () => { if (!done && !settled && !cancelled) { bundles.flush(); cutOff = true; } };
   const onEvent = event => {
+    if (cutOff) return;
     if (event.type === 'worker.activity' && spec.kind !== 'ssh') lowerPriority(event.payload.workerPid);
     if (event.type === 'input.receipt' && event.payload?.status === 'consumed') consumeFor(event.payload.clientMessageId);
     if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; failureReason = null; }
     else if (event.type === 'error') failureReason = eventFailureReason(event) || failureReason;
     else if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; failureReason ??= eventFailureReason(event); }
     // Control can be delivered synchronously while emit handles turn.completed.
-    stream.emit(event);
+    bundles.emit(event);
     if (spec.kind !== 'ssh' && !event.replay && ['request.opened', 'request.resolved'].includes(event.type)) tellAwaiting(event);
     if (event.type === 'request.resolved' && !event.replay) refusal ??= approval?.publishRefusal(event);
     if (event.type !== 'session.state') return;
@@ -246,6 +251,7 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
   const unsubscribe = stream.onControl(async controlMessage => {
     if (controlMessage.type === 'disconnect' || controlMessage.type === 'stop') {
       cancelled ??= controlMessage.type;
+      bundles.flush();
       try { await close(); return 'delivered'; }
       finally { finish(resultOf(cancelStatus())); }
     }
@@ -270,7 +276,10 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
     }
     return 'rejected';
   });
+  leaving?.addEventListener('abort', leave);
+  if (leaving?.aborted) leave();
   try {
+    if (cutOff) return await completed;
     runtime = await create(onEvent);
     if (cancelled) return await completed;
     await runtime[payload.resume ? 'resume' : 'start'](spec);
@@ -289,12 +298,14 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
     }
     return await completed;
   } catch (error) {
-    if (cancelled) return await completed;
+    if (cancelled || cutOff) return await completed;
+    settled = true;
     throw error;
   } finally {
     // Unconsumed broker image refs stay stashed so an automatic --resume segment can still resolve them.
-    pendingConsume.clear(); unsubscribe?.(); await close();
-    if (runtime?.executionExited === true) createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { executionExited: true });
+    pendingConsume.clear(); unsubscribe?.(); leaving?.removeEventListener('abort', leave);
+    try { await close(); } finally { bundles.flush(); }
+    if (runtime?.executionExited === true) createEventStream(spec, bundles.emit).publish('worker.activity', { executionExited: true });
   }
 }
 module.exports = { registerClaudeWorker, registerAgyWorker };

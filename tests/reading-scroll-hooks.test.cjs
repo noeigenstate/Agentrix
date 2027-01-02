@@ -287,7 +287,7 @@ test('after a page lands, a commit registers only the entries it adds above the 
   const wrapper = { nodeType: 1, matches: () => false, querySelectorAll: () => [entry('new above', 1), entry('new below', 20)] };
   mutated([{ addedNodes: [wrapper, { nodeType: 3 }] }, { addedNodes: [] }]);
   mutated([{ addedNodes: [] }]);
-  assert.equal(queries, 2, 'the conversation is searched once to find the anchor and once to watch its prefix, and never per commit');
+  assert.equal(queries, 3, 'the conversation is searched once for the turns far below, once to find the anchor and once to watch its prefix, and never per commit');
   assert.deepEqual(watched.slice(4).map(target => target.name), ['new above'], 'a commit adds only what landed above the anchor');
 });
 

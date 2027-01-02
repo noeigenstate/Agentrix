@@ -51,7 +51,7 @@ function discussTool({ definition, validInput, ask, startRoles }) {
     signal?.throwIfAborted();
     const brief = briefOf(question, people.length), head = headOf(question, TITLE_LIMIT);
     const discussion = { id: randomUUID(), of: people.length, question: headOf(question, SHOWN_LIMIT) };
-    const roles = people.map(({ seat, ...route }, index) => ({ seat, title: `Discussion ${index + 1}/${people.length}: ${head}`, brief, readOnly: true, [ROUTE]: { ...route, discussion } }));
+    const roles = people.map(({ seat, ...route }) => ({ seat, title: head, brief, readOnly: true, [ROUTE]: { ...route, discussion } }));
     const answer = await startRoles({ roles }, signal);
     // The started ones come in the order they were given, without those that failed.
     const failed = new Set(answer.failed.map(item => item.index)), begun = people.filter((_person, index) => !failed.has(index));

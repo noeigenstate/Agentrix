@@ -587,7 +587,7 @@ async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {
     }
     const done = call?.done || run.end || receipt?.settled;
     if (done && answerRead(run)) return null;
-    return { run_id: run.id, seat: run.seat, title: call?.title || run.title, status: done ? 'ended' : 'running' };
+    return { run_id: run.id, seat: run.seat, title: call?.title || run.title, status: done ? 'ended' : call || receipt ? 'running' : 'unknown' };
   }));
   return rows.filter(Boolean);
 }
@@ -850,8 +850,10 @@ const NOTE = `\\[Agentrix\\] Still running in this batch: ${RUNNING}(?:, ${RUNNI
 // A letter between the two positions (native-session/letters.cjs noticeText): its head line, then the words of its writer and of the owner.
 const LETTER = '\\[Agentrix\\] From the (?:Researcher · (?:(?:(?:change to |word on )?task \\d+ "[^\\r\\n]*")|word)'
   + '|Engineering Manager · (?:task \\d+|earlier work) (?:done|failed|question|objection))(?:\\r?\\n[\\s\\S]*)?';
+// What came due of a conversation's scheduled jobs (schedules/index.cjs noticeText): its head line, then the text of each job.
+const SCHEDULED = '\\[Agentrix\\] Scheduled jobs due: \\d+\\.[\\s\\S]*';
 const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:(?:${NOTICE})\\s+)*`
-  + `(?:${HANDBACK}|${LETTER}|(?:${NOTICE})(?:\\s+(?:${NOTE}))?)$`, 'i');
+  + `(?:${HANDBACK}|${LETTER}|${SCHEDULED}|(?:${NOTICE})(?:\\s+(?:${NOTE}))?)$`, 'i');
 const PASTED = /^\s*<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>\s*$/;
 // The text a terminal CLI's echo holds once its paste block is taken off.
 const noticeBody = text => typeof text === 'string' ? (PASTED.exec(text)?.[1] ?? text).trim() : '';

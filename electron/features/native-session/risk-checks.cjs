@@ -13,8 +13,9 @@ const LAST_ROUND_LIMIT = 256, NAMED_CHECK_LIMIT = 256, WAIVE_LIMIT = 100;
 const RUN_ID = /\b[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/gi;
 const pending = risk => !risk.reason && !risk.checkedBy;
 const risksOf = state => state.rounds.flatMap(round => round.risks);
-// A reminder's key stands for exactly the runs its text names, so one that was refused can never hold back a later one.
-const keyOf = ids => `risk-${createHash('sha256').update(ids.join()).digest('hex')}`;
+// A reminder's key stands for exactly the runs its text names, so one that was refused can never hold back a later one. One more
+// after a check that could not be tied to a run (`again`) has a key of its own.
+const keyOf = risks => `risk-${createHash('sha256').update(risks.map(({ id, again }) => again ? id + '+' : id).join()).digest('hex')}`;
 const readable = round => Array.isArray(round?.risks) && round.risks.every(risk => typeof risk?.id === 'string');
 const valid = data => data?.version === 1 && Array.isArray(data.rounds);
 // A damaged round or named check is skipped, so it cannot stop the reminders of the others.
@@ -27,7 +28,7 @@ function load(file) {
 function prompt(ids, seats) {
   const waive = `waive_check with runIds${ids.length > WAIVE_LIMIT ? ` (at most ${WAIVE_LIMIT} a call)` : ''} and a reason.`;
   return `[Agentrix] Risk check ${ids[0]}: high-risk changes are neither checked nor waived, runs ${ids.join(', ')}. `
-    + (seats.length ? `For what the runs' own tests show or the task does not ask for, call ${waive} Give the rest now, without waiting for other parts, to a readOnly check by ${seats.join(' or ')}.`
+    + (seats.length ? `For what the runs' own tests show or the task does not ask for, call ${waive} Give the rest now, without waiting for other parts, to a readOnly check by ${seats.join(' or ')} whose brief names their ids in full.`
       : `This team has no seat that checks: name these ids in full in another readOnly role's brief, or record another review with ${waive}`);
 }
 const deliveryFile = (session, name) => path.join(path.dirname(path.dirname(session.bootstrapFile)), 'role-delivery', session.roleDeliveryId, name);
@@ -37,29 +38,28 @@ function hasFile(session, name) {
 }
 const hasRiskFile = session => hasFile(session, 'risk-checks.json');
 
-// A successful check covers only changes that ended before it started, so never its own: all of them, or the runs listed in `named`
-// where its launch or brief tells them apart (askedRuns, namedRuns). A change can hand back after its check.
+// A successful check covers only changes that ended before it started, so never its own, and of them the runs listed in `named`: those
+// its launch or brief ties it to (askedRuns, namedRuns). A change can hand back after its check. Records up to 1.7.6 also hold a `check`
+// of a round, which named no runs: it settles nothing any more.
 function settle(state) {
-  let latest;
-  for (const { check } of state.rounds) if (check?.startedAt > (latest?.startedAt ?? -1)) latest = check;
   for (const risk of risksOf(state).filter(pending)) {
-    const check = latest?.startedAt > risk.endedAt ? latest
-      : state.named.find(run => run.startedAt > risk.endedAt && run.runIds.includes(risk.id));
+    const check = state.named.find(run => run.startedAt > risk.endedAt && run.runIds.includes(risk.id));
     if (check) risk.checkedBy = check.id;
   }
 }
 
-function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, risky, allow, title, seat }) {
+function recordEnd(state, roundId, { id, startedAt, endedAt, checking, runIds, unsure, risky, allow, title, seat }) {
   let round = state.rounds.find(row => row.id === roundId), changed = false;
   if (!round) state.rounds.push(round = { id: roundId, risks: [] });
   // A second notice of a check may no longer find its brief: what the first one recorded stays.
   const checked = Number.isSafeInteger(startedAt) && startedAt <= endedAt && !state.named.some(run => run.id === id);
-  if (checked && checking && !runIds && startedAt > (round.check?.startedAt ?? -1)) {
-    round.check = { id, startedAt, endedAt };
-    changed = true;
-  }
-  if (checked && runIds && (checking || runIds.length)) {
+  if (checked && (checking || runIds.length)) {
     state.named = [...state.named, { id, startedAt, runIds }].slice(-NAMED_CHECK_LIMIT);
+    // The lead may take these for checked, so it is reminded of each once more, whatever further checks follow.
+    for (const risk of risksOf(state).filter(item => pending(item) && !item.again && startedAt > item.endedAt && unsure.includes(item.id))) {
+      risk.again = true;
+      delete risk.asked;
+    }
     changed = true;
   }
   if (risky && !round.risks.some(item => item.id === id)) {
@@ -135,8 +135,8 @@ function dependencies({ id, cwd }) {
   } catch { return []; } finally { db?.close?.(); }
 }
 
-// The changes a check was asked to look at: the runs its launch or brief names, else those whose allowed files or part its brief names,
-// else all but what the brief leaves out. Undefined when nothing tells them apart. A change whose files are not known is always among them.
+// The changes a check was asked to look at (`runIds`): the runs its launch or brief names, else those whose allowed files or part its brief
+// names, else, where it asks for all changes, all but what it leaves out. `unsure` are those it may have looked at, though nothing says so.
 function askedRuns(run, { state }, runs) {
   const known = [...risksOf(state), ...runs.filter(item => item.origin === 'lead' && !item.readOnly)].map(({ id, allow = [], title = '' }) =>
     [id, { id, allow: allow.map(glob => glob.toLowerCase()), parts: partNames(title.toLowerCase()) }]);
@@ -148,7 +148,7 @@ function askedRuns(run, { state }, runs) {
   const ids = new Set([...dependencies(run), ...asked.flatMap(clause => clause.ids)]), skipped = new Set(left.flatMap(clause => clause.ids));
   const named = changes.filter(({ id }) => ids.has(id) && !skipped.has(id)), idsOf = list => list.map(({ id }) => id);
   const settled = new Set(idsOf(risksOf(state).filter(risk => !pending(risk))));
-  if (named.some(({ id }) => !settled.has(id))) return idsOf(named);
+  if (named.some(({ id }) => !settled.has(id))) return { runIds: idsOf(named), unsure: [] };
 
   // A name without a folder stands for every allowed file of that name.
   const filesOf = list => list.flatMap(clause => clause.files).flatMap(file => file.includes('/') ? file
@@ -159,15 +159,18 @@ function askedRuns(run, { state }, runs) {
   const says = ({ parts }, list) => parts.some(part => list.some(clause => part.test(clause.words)));
   const only = ONLY.test(text), asking = asked.filter(clause => clause.asks);
   const pointed = filesOf(asked.filter(clause => only || clause.asked)), files = filesOf(asked);
-  if (!asking.some(clause => WHOLE.test(clause.words)) && changes.some(change => !anywhere(change) && (owns(change, pointed) || says(change, asking)))) {
-    return idsOf(changes.filter(change => anywhere(change) || owns(change, files) || says(change, asking) || named.includes(change)));
+  const whole = asking.some(clause => !clause.files.length && WHOLE.test(clause.words));
+  const tied = (change, list) => says(change, asking) || !anywhere(change) && owns(change, list);
+  if (!whole && changes.some(change => tied(change, pointed))) {
+    const covered = changes.filter(change => tied(change, files) || named.includes(change));
+    return { runIds: idsOf(covered), unsure: idsOf(changes.filter(change => anywhere(change) && !covered.includes(change))) };
   }
-  if (named.length) return idsOf(named);
+  if (named.length) return { runIds: idsOf(named), unsure: [] };
   const kept = changes.filter(change => {
     const code = change.allow.filter(glob => !TEST_FILE.test(glob));
     return !skipped.has(change.id) && !says(change, left) && (anywhere(change) || owns({ allow: code.length ? code : change.allow }, ['**']));
   });
-  return kept.length < changes.length ? idsOf(kept) : undefined;
+  return whole ? { runIds: idsOf(kept), unsure: [] } : { runIds: [], unsure: only && pointed.length ? [] : idsOf(kept) };
 }
 
 // A late receipt belongs to the conversation that prepared the notice, even after a switch, and only to the runs the notice named.
@@ -220,7 +223,8 @@ function createRiskChecks(deps, running) {
     const seats = checkers(project);
     // A launch can still carry the `false` of the dropped setting.
     const checking = run.fresh === true || seats.includes(run.baseSeat ?? baseSeatId(run.seat));
-    const runIds = checking ? askedRuns(run, ctx, runs) : run.readOnly && !seats.length ? namedRuns(run, ctx, runs) : [];
+    const { runIds, unsure } = checking ? askedRuns(run, ctx, runs)
+      : { runIds: run.readOnly && !seats.length ? namedRuns(run, ctx, runs) : [], unsure: [] };
     // What a read-only run lists is what it found, not a change of its own.
     const risky = !run.readOnly && Array.isArray(result.risks) && result.risks.length > 0;
     if (!checking && !runIds.length && !risky) return;
@@ -229,7 +233,7 @@ function createRiskChecks(deps, running) {
     state.current = runs.findLast(item => item.ownerRound)?.ownerRound ?? state.current ?? lastRounds.get(s.roleDeliveryId) ?? run.leadTurn ?? event.id;
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
-    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, risky, allow: run.allow, title: run.title, seat: run.seat };
+    const end = { id: event.id, startedAt: start, endedAt: event.endedAt ?? run.endedAt ?? now(), checking, runIds, unsure, risky, allow: run.allow, title: run.title, seat: run.seat };
     if (recordEnd(state, id, end)) writeJson(ctx.file, state);
     return risky ? () => mark(ctx.file, [event.id], 'sent') : undefined;
   }
@@ -272,11 +276,11 @@ function createRiskChecks(deps, running) {
   const openRisks = ({ session, state }) => state.rounds.map(round => round.risks.filter(pending))
     .filter(risks => risks.every(risk => told(session, risk))).flat();
 
-  // What a reminder would name now: the open ones the lead was not asked about yet.
-  const due = ctx => openRisks(ctx).filter(risk => !risk.asked).map(risk => risk.id);
+  // What a reminder would name now: the open ones the lead was not asked about yet, or is asked about once more.
+  const due = ctx => openRisks(ctx).filter(risk => !risk.asked);
 
-  function remind({ session: { terminalId, roleDeliveryId }, file }, project, ids) {
-    const key = keyOf(ids);
+  function remind({ session: { terminalId, roleDeliveryId }, file }, project, risks) {
+    const key = keyOf(risks), ids = risks.map(risk => risk.id);
     // A switch or reconnect can replace the session while the reminder is held, but only its conversation takes it.
     const current = () => {
       const session = deps.sessions.get(terminalId);
@@ -286,7 +290,7 @@ function createRiskChecks(deps, running) {
       key, riskReceipt: () => mark(file, ids, 'asked'),
       // Asked before every attempt to send. Once other runs are due, a reminder of its own that names those takes this one's place.
       expired() {
-        const ctx = current(), next = ctx ? due(ctx) : ids;
+        const ctx = current(), next = ctx ? due(ctx) : risks;
         if (keyOf(next) === key) return false;
         if (next.length) remind(ctx, project, next);
         return true;
@@ -298,9 +302,9 @@ function createRiskChecks(deps, running) {
   function resume(s, project) {
     if (!hasRiskFile(s)) return;
     const ctx = open(s, project);
-    const ids = ctx ? due(ctx) : [];
-    if (!ids.length || running(s.terminalId) || readLeadTurn(s.bootstrapFile)) return;
-    return remind(ctx, project, ids);
+    const risks = ctx ? due(ctx) : [];
+    if (!risks.length || running(s.terminalId) || readLeadTurn(s.bootstrapFile)) return;
+    return remind(ctx, project, risks);
   }
 
   // Called before publication of the turn end. Do not charge the lead for a handback still in its batch or input queue.
@@ -323,11 +327,11 @@ function createRiskChecks(deps, running) {
       state.current = turn.ownerRound;
       writeJson(ctx.file, state);
     }
-    const ids = due(ctx), unwarned = openRisks(ctx).filter(risk => !risk.warned);
-    if (!unwarned.length || running(s.terminalId)) return;
+    const risks = due(ctx), unwarned = openRisks(ctx).filter(risk => !risk.warned);
+    if (!risks.length && !unwarned.length || running(s.terminalId)) return;
     if (ctx.runs().some(run => run.leadTurn === turnId && !run.end && !received(s, run.id, 'finished'))) return;
     // The router finishes publishing the turn before the reminder can start another one.
-    if (ids.length) return Promise.resolve().then(() => remind(ctx, project, ids));
+    if (risks.length) return Promise.resolve().then(() => remind(ctx, project, risks));
     for (const risk of unwarned) risk.warned = true;
     writeJson(ctx.file, state);
     // A notice item is shown in the conversation, excluded from the lead's result and never sent to the provider.

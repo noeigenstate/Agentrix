@@ -5,7 +5,8 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
-const { groupsOf, needsYou, placesOf, rowsOf, withHeld } = require('../src/features/manager-work/work-list.ts');
+const { heldOf } = require('../src/features/manager-work/needs.ts');
+const { groupsOf, needsYou, placesOf, rowsOf, underWord, withHeld } = require('../src/features/manager-work/work-list.ts');
 const jumps = require('../src/shared/message-jump.ts');
 
 const part = (runId, state, endedAt = null) => ({ runId, seat: 'dev', title: '', state, startedAt: 1, endedAt });
@@ -30,9 +31,46 @@ test('the first that fits: stuck, awaiting, the owner’s question, at work, set
   assert.deepEqual(marks([task(1, 'working', { parts: [part('a', 'waiting')] })], rests), ['waiting'], 'its member has not begun');
 });
 
+test('a task whose member is held until the computer has room stands with those at work and says so, without needing the owner', () => {
+  const row = (runId, more) => ({ runId, item: { id: `dispatch:${runId}`, waitingFor: { kind: 'resources', reason: 'memory', freePercent: 8 }, ...more } });
+  const held = heldOf([row('a'), row('b', { awaiting: true }), row('c', { waitingFor: null })]), on = (...ids) => ({ parts: ids.map(id => part(id, 'waiting')) });
+  const tasks = [task(1, 'working', on('a')), task(2, 'working', on('b')), task(3, 'working', on('c')), task(4, 'paused', on('a')), task(5, 'working', { parts: [part('a', 'waiting'), part('d', 'working')] })];
+  const rows = rowsOf({ tasks }, held, 'working', rests), { needs, under, waiting } = groupsOf(rows);
+  assert.deepEqual([needs, under, waiting].map(group => group.map(({ task: { no }, why }) => [no, why])), [[[2, null]], [[1, '等待系统资源'], [4, null], [5, null]], [[3, null]]]);
+  assert.deepEqual([underWord(under.slice(0, 2)), underWord(under), underWord(under.slice(1, 2))], ['等待系统资源', '正在处理', '已暂停']);
+  assert.equal(needsYou(tasks.map(each => withHeld(each, held))), 1);
+});
+
 test('under a stopped manager a task the leads were settling is paused, with the owner\'s own question still first', () => {
   const tasks = [task(1, 'question'), task(2, 'objection', { asks: 'q' })], stopped = { cliActive: true, mainTurn: { state: 'interrupted', updatedAt: 5 } };
   assert.deepEqual([marks(tasks, stopped, 'stopped'), marks(tasks, rests, 'done')], [['paused', 'asks'], ['settling', 'asks']]);
+});
+
+test('a question no Researcher hears needs the owner: under one that is stopped, or by main’s word after a restart; one that works again settles it', () => {
+  const unheard = { status: 'question', text: 'Blue?', at: 1, unheard: true }, tasks = [task(1, 'question', { last: unheard }), task(2, 'objection'), task(3, 'working')];
+  const of = researcher => [rowsOf({ tasks }, new Map(), 'idle', rests, researcher).map(({ mark }) => mark), needsYou(tasks.map(each => withHeld(each, new Map(), researcher)))];
+  assert.deepEqual([of('stopped'), of('idle'), of('working')], [[['asks', 'asks', 'paused'], 2], [['asks', 'settling', 'paused'], 1], [['settling', 'settling', 'paused'], 0]]);
+});
+
+test('a task that waits for a manager that did not start says so with the reason, never with a bare code', () => {
+  const rows = (terminal, tasks = [task(1, 'waiting'), task(2, 'working')]) => rowsOf({ tasks }, new Map(), 'error', terminal), said = terminal => rows(terminal).map(({ mark, why }) => [mark, why]);
+  assert.deepEqual(said({ cliActive: false, error: '还没有登录。' }), [['unstarted', '还没有登录。'], ['paused', null]]);
+  assert.deepEqual([{ cliActive: false, error: 'sdk_startup_failed' }, { cliActive: false, error: null }, { ...rests, error: 'x' }].map(terminal => said(terminal)[0]),
+    [['unstarted', null], ['waiting', null], ['waiting', null]]);
+  assert.deepEqual(groupsOf(rows({ cliActive: false, error: 'x' })).waiting.map(row => row.task.no), [1]);
+});
+
+test('the row has the text of a question nobody hears, and the reason beside 未启动', t => {
+  stubGlobals(t, { window: {} });
+  const load = rendererLoader({ '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './TaskResult': { useCut: () => false }, './needs.ts': {},
+    './i18n': { t: text => text, currentLanguage: () => 'zh', subscribeLanguage: () => () => {} } }, /^\.{1,2}\/(?!.*\.(?:json|css|mjs|cjs)$)/);
+  const { TaskRow } = load('src/features/manager-work/TaskRows.tsx'), given = { acts: { current: {} }, names: new Map(), language: 'zh', projectId: 'p' };
+  const held = new Map(), said = (...of) => rowsOf({ tasks: [of[0]] }, held, 'idle', ...of.slice(1))
+    .map(row => renderToStaticMarkup(React.createElement(TaskRow, { ...row, ...given })).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '))[0];
+  assert.match(said(task(1, 'question', { last: { status: 'question', text: '**Blue** or red?\nMore', at: 1 } }), rests, 'stopped'), /^ 1 Blue or red\? $/);
+  assert.match(said(task(1, 'waiting'), { cliActive: false, error: '还没有登录。' }), /^ 1 未启动 还没有登录。 $/);
+  held.set('a', 'resources');
+  assert.match(said(task(1, 'working', { parts: [part('a', 'waiting')] }), rests), /^ 1 等待系统资源 /);
 });
 
 test('what needs the owner stands first and is all that is counted', () => {

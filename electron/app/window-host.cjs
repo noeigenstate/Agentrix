@@ -1,8 +1,11 @@
 const { buildMacMenuTemplate } = require('./mac-menu.cjs');
 const { APP_NAME } = require('../shared/app-name.cjs');
 const { translate } = require('../i18n.cjs');
-const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { notifyOwnerWaiting, ownerDecisionsOf } = require('./owner-decisions.cjs');
 const { placeWindowButtons } = require('./mac-titlebar.cjs');
+
+// A member's wait that is back this soon is the same one: a read of its record that fails clears it for a moment (agent-calls.cjs noteWaiting).
+const SAME_WAIT_MS = 10_000;
 
 const createTranslator = getStore => (text, values) => translate(getStore()?.settings.language, text, values);
 
@@ -36,9 +39,37 @@ function createWindowHost(host) {
   const trayIcons = new Map();
   let trayIconSource = null;
 
+  // What of a project waits for the owner besides its questions: a request that holds a conversation, a member's approval, a member that is stuck.
+  // The same facts as the page's rule (src/shared/project-state.ts), which the packaged main process cannot load.
+  function waitsOf(ids) {
+    return ids.flatMap(id => {
+      const s = host.sessions?.get(id);
+      const members = (s?.calls?.snapshot() ?? []).flatMap(({ items }) => items)
+        .filter(item => item.seat && item.state !== 'done' && !item.failure && (item.awaiting || item.stuck));
+      return [...(s?.cliActive && (s.needsInput?.message || s.nativeState === 'waiting') ? [`pane:${id}`] : []),
+        ...members.map(item => `${item.awaiting ? 'awaiting' : 'stuck'}:${item.id}`)];
+    });
+  }
+  // By wait: when it was seen to be over, null while it lasts.
+  const waits = new Map();
+  function waitBegan(current) {
+    const now = Date.now();
+    for (const [key, over] of waits) {
+      if (over !== null ? now - over >= SAME_WAIT_MS : key.startsWith('pane:') && !current.has(key)) waits.delete(key);
+      else if (over === null && !current.has(key)) waits.set(key, now);
+    }
+    const began = [...current].some(key => !waits.has(key));
+    for (const key of current) waits.set(key, null);
+    return began;
+  }
+
   function updateIndicators() {
-    const { store, window, tray, t } = host;
-    const unread = store.projects.filter(p => p.unread > 0 || decisions?.forProject([p.id, ...(p.terminals || []).map(({ id }) => id)])).length;
+    const { store, window, tray, t } = host, waiting = new Set();
+    const unread = store.projects.filter(p => {
+      const ids = [p.id, ...(p.terminals || []).map(({ id }) => id)], own = waitsOf(ids);
+      for (const key of own) waiting.add(key);
+      return p.unread > 0 || own.length || decisions?.forProject(ids);
+    }).length;
     if (window && !window.isDestroyed()) {
       const title = platform() === 'darwin' && window.isFullScreen() ? '' : `${unread ? `(${unread}) ` : ''}${APP_NAME}`;
       if (indicatorWindow !== window || lastTitle !== title) {
@@ -62,6 +93,7 @@ function createWindowHost(host) {
       }
       indicatorTray = tray;
     }
+    if (waitBegan(waiting)) notifyOwnerWaiting(host);
   }
   // The macOS menu bar draws an image at its own size in points, so the 256-pixel icon is scaled to fit it.
   function trayImage(name) {

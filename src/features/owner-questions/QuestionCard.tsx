@@ -12,7 +12,7 @@ import { leadCut } from '../reading/lead-cut.ts';
 import { answerOnce, followAnswering, refusalOf } from './answering.ts';
 import { keepWords, keepWork, useWords, useWork } from './kept-words.ts';
 import { QuestionOptions, useAnswering } from './QuestionOptions';
-import { questionKey, waitOf, type OpenRequest, type QuestionItem } from './question-list.ts';
+import { plainWords, questionKey, waitOf, type OpenRequest, type QuestionItem } from './question-list.ts';
 
 export type CardProps = {
   item: QuestionItem; project: string; open: boolean; leaving: boolean;
@@ -93,10 +93,10 @@ function Request({ name, asked: { request, terminalId, sessionId }, projectId, s
 const wholeName = ({ currentTarget: name }: PointerEvent<HTMLElement>) => { name.title = name.scrollWidth > name.clientWidth ? name.textContent! : ''; };
 
 // What tells two folded cards of one project apart by name: how the question begins, or what a request would do, as it is written.
-const FIRST_WORDS = 60, MARKS = /^\s*(?:#{1,6}|>|[-*+])\s+|\*\*|~~|==|`/gm;
+const FIRST_WORDS = 60;
 function firstWords({ question, asked }: QuestionItem) {
-  const said = (question?.text ?? String(asked!.request.questions[0]?.question ?? '')).replace(MARKS, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
-  const words = [...(said.trim() || asked?.request.preview || '').replace(/\s+/g, ' ').trim()];
+  const said = plainWords(question?.text ?? String(asked!.request.questions[0]?.question ?? ''));
+  const words = [...said || (asked?.request.preview ?? '').replace(/\s+/g, ' ').trim()];
   return words.length > FIRST_WORDS ? `${words.slice(0, FIRST_WORDS).join('')}…` : words.join('');
 }
 

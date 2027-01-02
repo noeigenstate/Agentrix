@@ -72,7 +72,7 @@ async function writeHandoff(file, cwd, { memoryDir, codexHome, claudeHome, readC
 const cliName = (agent, model) => `${adapterOf(agent)?.manifest.label ?? agent ?? 'another CLI'}${model ? ` (${model})` : ''}`;
 const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 const scrubSecrets = text => scrubText(text, { secretsOnly: true }).text;
-const RUN_STATES = { running: 'running', ended: 'ended, result not read yet' };
+const RUN_STATES = { running: 'running', unknown: 'unknown, check it with role_result', ended: 'ended, result not read yet' };
 const quote = text => text.split('\n').map(line => '> ' + line).join('\n');
 
 function roleEntry({ run_id, seat, title, status }) {

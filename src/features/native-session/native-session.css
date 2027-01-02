@@ -11,6 +11,14 @@
 .native-tail .native-request { max-height: none; overflow: visible; }
 .native-tail .api-billing { align-self: flex-start; min-height: var(--h-control); padding: 0; }
 
+/* A request the left column shows with its buttons: the line that leads there (.reading-ask-line, owner-ask.css), and under it only what the line cannot hold. */
+.native-request.is-led { max-width: calc(52 * var(--fs-ui)); color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
+.native-request.is-led > .reading-ask-line:not(:last-child) { margin-bottom: 8px; }
+.native-request.is-led > .reading-ask-line > :is(b, b + span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.native-request.is-led > .reading-ask-line > b { flex: none; max-width: 60%; color: var(--warning); font-weight: var(--fw-strong); }
+.native-request.is-led > .reading-ask-line > b + span { flex: 0 1 auto; min-width: 0; }
+.native-request.is-led > .reading-ask-line > .is-command { font-family: var(--font-mono); font-size: calc(var(--fs-meta) * var(--reading-text)); }
+
 /* A request waiting on you: the command or diff in question, kept short. */
 .native-preview { max-height: 160px; }
 .native-ask { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }

@@ -444,6 +444,9 @@ contextBridge.exposeInMainWorld('agentrix', {
     .then(r => r.ok ? r.value : { ok: false, reason: r.error })])),
   // Stop the Engineering Manager with every member it started, whether or not its own turn runs: { ok: true } or { ok: false, error }.
   stopManager: projectId => ipcRenderer.invoke('project:stop-manager', projectId).then(r => r.ok ? r.value : { ok: false, error: r.error }),
+  resumeTask: (projectId, no) => ipcRenderer.invoke('project:resume-task', projectId, no).then(r => r.ok ? r.value : { ok: false, error: r.error }),
+  // Lets the conversations that wait since the app closed go on (Project.heldWork): { ok: true } or { ok: false, error }.
+  goOn: projectId => ipcRenderer.invoke('project:go-on', projectId).then(r => r.ok ? r.value : { ok: false, error: r.error }),
   close: () => ipcRenderer.send('window:close'),
   quit: () => ipcRenderer.invoke('app:quit'),
 });

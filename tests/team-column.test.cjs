@@ -58,7 +58,6 @@ function page(t, agentrix, root, parts) {
   return { load, draw, place: name => [...places.keys()].find(key => key.endsWith(`/${name}`)) };
 }
 
-const DISCUSSION = '#discussion';
 const row = model => ({ model, label: model, family: 'claude', efforts: ['low', 'medium', 'high'], fast: false, fastReason: 'unsupported', rank: 3, available: true, listed: true });
 const shipped = role => ({ ...role, source: 'builtin', kind: roleKind(role.id, ['developer']), enabled: true, defaultEnabled: true, locked: roleLocks(roleKind(role.id, ['developer']), 'builtin') });
 const seat = { model: 'opus', effort: 'high' }, defaults = Object.fromEntries([...team.seats, 'research-lead'].map(id => [id, seat]));
@@ -199,7 +198,7 @@ test('with one lead the settings edit the project’s draft too: it stays as the
   assert.match(f.setting('orchestrator'), /^Sonnet/); assert.match(f.text(), /1 处改动未保存/);
   const alone = workbench(t, { split: false, settings: true });
   alone.info = { ...alone.info, config: { conductor: false, roles: {} } };
-  assert.ok(alone.find('data-edit-seat', 'orchestrator')); assert.equal(alone.find('data-edit-seat', 'qa'), undefined); assert.equal(alone.find('data-edit-seat', DISCUSSION), undefined);
+  assert.ok(alone.find('data-edit-seat', 'orchestrator')); assert.equal(alone.find('data-edit-seat', 'qa'), undefined);
 });
 
 test('a member at work is told when its new settings take effect', t => {
@@ -332,31 +331,50 @@ test('without conductor mode the lead stands alone in the column; a team that ca
   assert.match((await column(t, { info: null }).ready()).text(), /无法读取模型路由状态/);
 });
 
-const choose = (f, label, value) => { f.draw().find(node => node.props?.label === label && node.props.options).props.onChange(value); f.draw(); };
+// Both columns of one project on one page: the left tab, told whether the right column is open, and the column.
+function columns(t, routingSeats) {
+  const f = { open: true, terminals: [{ id: 't1', title: '终端 1', agent: 'claude', cliActive: true, prompts: [] }] };
+  const { load, draw } = page(t, { routingSeats, onRouting: () => noop, onTeamClose: () => noop }, load => [
+    React.createElement(load('src/features/agents/TeamDirectory.tsx').TeamDirectory, { key: 'left', project: { id: 'p1', terminals: f.terminals }, lead: f.terminals[0], previewOpen: false,
+      columnOpen: f.open, onShowRoom: async () => true }),
+    f.open && React.createElement(load('src/features/agents/TeamColumn.tsx').TeamColumn, { key: 'right', projectId: 'p1', terminal: f.terminals[0], terminals: f.terminals, onError: assert.fail })],
+    { './MainModel': { useLeadSwitch: noop, useLeadWait: noop, useMainTurn: noop } });
+  const find = test => draw().find(node => node.props && test(node.props)), press = node => { node.props.onClick({ currentTarget: {} }); draw(); };
+  return Object.assign(f, { draw, press, row: id => find(props => props['data-person'] === id), fold: () => find(props => props.className === 'team-fold' && props['aria-expanded'] === false),
+    card: name => find(props => props.className === 'team-member-main' && props['aria-label'].startsWith(name)), text: () => draw().filter(node => typeof node === 'string').join(''),
+    cards: () => draw().filter(node => node.props?.className === 'team-member-main').length, ready: async () => { draw(); await settle(); draw(); } });
+}
 
-test('how researchers discuss is one row: the defaults said as such, set in place and saved with the team', async t => {
-  const f = workbench(t);
-  assert.equal(f.setting(DISCUSSION), '默认 · 3 人 · 各用自己的模型');
-  f.press('data-edit-seat', DISCUSSION);
-  choose(f, '讨论人数', '5'); choose(f, '添加模型', 'opus'); choose(f, '添加模型', 'sonnet');
-  f.press('data-discussion-member', 'reviewer');
-  assert.match(f.setting(DISCUSSION), /^5 人 · .+ · Opus × 4、Sonnet × 1$/);
-  assert.match(f.text(), /1 处改动未保存/, 'the setting is one change');
-  f.press('data-column-save', true); f.finish(); await settle();
-  assert.deepEqual(f.saves[0][2].discussion, { members: ['reviewer'], models: [{ model: 'opus', count: 4 }, { model: 'sonnet', count: 1 }] });
+test('opening a member with a fresh handback, from either column, marks it read in both; its row keeps its place until another is opened', async t => {
+  const f = columns(t, async () => ({ ...teamInfo(false), conductor: true })), ended = Date.now() + 1000;
+  await f.ready();
+  f.terminals[0] = { ...f.terminals[0], agentUsage: call(doing('developer', 'running'), doing('qa', 'done', { endedAt: ended }), doing('reviewer', 'done', { endedAt: ended })) };
+  const unread = id => f.row(id)?.props.className.includes('is-unread');
+  assert.deepEqual(['qa', 'reviewer', 'designer'].map(unread), [true, true, undefined]); assert.match(f.text(), /已交回：Task qa/);
+  f.press(f.row('qa'));
+  assert.deepEqual([unread('qa'), unread('reviewer')], [false, true], 'read, its row stays where it was pressed'); assert.doesNotMatch(f.text(), /已交回：Task qa/);
+  f.press(f.row('developer'));
+  assert.equal(f.row('qa'), undefined, 'then it stands by with the others');
+  f.open = false;
+  assert.doesNotMatch(f.card('测试').props['aria-label'], /有新回复/); assert.match(f.card('审查').props['aria-label'], /有新回复/);
+  f.press(f.card('审查')); f.open = true;
+  assert.equal(unread('reviewer'), undefined); assert.doesNotMatch(f.text(), /已交回/);
 });
 
-test('撤回 brings the saved discussion back, 恢复默认 empties it, and a change of it from elsewhere is asked about by name', async t => {
-  const f = workbench(t);
-  f.info = { ...f.info, config: { ...f.info.config, discussion: { count: 4 } } };
-  f.press('data-edit-seat', DISCUSSION);
-  choose(f, '讨论人数', '6'); f.press('data-discussion-undo', true);
-  assert.match(f.setting(DISCUSSION), /^4 人/); assert.doesNotMatch(f.text(), /未保存/);
-  f.press('data-discussion-default', true);
-  assert.match(f.setting(DISCUSSION), /^默认/); assert.match(f.text(), /1 处改动未保存/);
-  f.info = { ...f.info, config: { ...f.info.config, discussion: { count: 7 } } };
-  await f.elsewhere({});
-  assert.match(f.text(), /你和别处同时改了：讨论/);
-  f.find('data-clash-theirs', true).props.onClick(); f.draw();
-  assert.match(f.setting(DISCUSSION), /^7 人/);
+test('while the right column has only the line that the team cannot be read, the left lists the members; one of the two lists them, before and after', async t => {
+  let answer = null, routed;
+  const f = columns(t, async () => { if (!answer) throw new Error('unreadable'); return answer; });
+  window.agentrix.onRouting = run => { routed = run; return noop; };
+  f.draw();
+  assert.deepEqual([f.cards(), f.row('orchestrator')], [0, undefined], 'not yet read: no list that goes again');
+  await f.ready();
+  assert.match(f.text(), /无法读取模型路由状态/); assert.equal(f.cards(), 1, 'whom it knows of: the lead, and nobody is hidden');
+  answer = { ...teamInfo(false), conductor: true }; routed(); await f.ready();
+  assert.equal(f.cards(), 0); assert.ok(f.row('orchestrator'));
+  answer = null; routed(); await f.ready();
+  assert.equal(f.cards(), 0, 'a later read that fails leaves the right column its list'); assert.ok(f.row('orchestrator'));
+  f.open = false; f.draw(); f.open = true; await f.ready();
+  assert.match(f.text(), /无法读取模型路由状态/); assert.ok(f.cards() > 1, 'opened anew it has none: the left has the team last read');
+  f.terminals = [{ ...f.terminals[0], id: 't2' }]; await f.ready();
+  assert.match(f.text(), /无法读取模型路由状态/); assert.ok(f.cards() > 1, 'of another conversation, the team last read');
 });

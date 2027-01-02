@@ -116,13 +116,13 @@ test('skipped and todo tests did not pass, subtests are left out, and two tests 
 });
 
 // What bench/run.cjs does once the window closed, on a made-up project the solver left with `source` in it.
-async function gradedRun(root, name, source) {
+async function gradedRun(root, name, source, seed) {
   const task = loadTask(path.join(root, 'bench/tasks'), '90'), resultsDir = path.join(root, name), stages = [], results = { task: '90', mode: 'solo', status: 'done' };
   fs.mkdirSync(resultsDir);
   const project = createProject(task, path.join(root, name + '-project'));
   fs.mkdirSync(path.join(project.dir, 'src'));
   fs.writeFileSync(path.join(project.dir, 'src/index.js'), source);
-  await afterRun({ task, project, resultsDir, profile: path.join(root, 'profile'), leadTurns: null, stage: stage => stages.push(stage) }, results);
+  await afterRun({ task, seed, project, resultsDir, profile: path.join(root, 'profile'), leadTurns: null, stage: stage => stages.push(stage) }, results);
   return { results, resultsDir, stages, project };
 }
 
@@ -142,4 +142,31 @@ test('every run is graded by strict/ on its own copies; a task without it record
   assert.deepEqual([failed.status, 'error' in failed], ['done', false]);
   fs.rmSync(strict, { recursive: true });
   assert.equal((await gradedRun(root, 'three', GOOD)).results.strict, null);
+});
+
+test('the run\'s seed reaches the grading commands alone, never the solver\'s npm test, and regrading uses the stored one', async t => {
+  t.mock.method(console, 'error', () => {});
+  const before = process.env.BENCH_SEED;
+  process.env.BENCH_SEED = '7';
+  t.after(() => { if (before === undefined) delete process.env.BENCH_SEED; else process.env.BENCH_SEED = before; });
+  const noted = root => `import fs from 'node:fs';
+export const add = (a, b) => a + b, half = n => n / 2;
+export const steady = () => { fs.appendFileSync(${JSON.stringify(path.join(root, 'seeds'))}, process.env.BENCH_SEED + ' '); return true; };`;
+  const root = fixture(t, { products: [{ batch: 'v174b2', mode: 'team', source: noted }] }), task = path.join(root, 'bench/tasks/90');
+  const seeds = () => { const text = fs.readFileSync(path.join(root, 'seeds'), 'utf8'); fs.rmSync(path.join(root, 'seeds')); return text; };
+  fs.writeFileSync(path.join(task, 'grade.json'), '{"command":"node hidden/unused.js","timeoutSec":60}');
+  fs.writeFileSync(path.join(task, 'hidden/unused.js'), "console.log('seed ' + process.env.BENCH_SEED);");
+  fs.writeFileSync(path.join(task, 'starter/package.json'), '{"type":"module","scripts":{"test":"node seen.js"}}');
+  fs.writeFileSync(path.join(task, 'starter/seen.js'), "console.log('seed ' + process.env.BENCH_SEED);");
+  const { resultsDir } = await gradedRun(root, 'seeded', noted(root), 41), output = name => fs.readFileSync(path.join(resultsDir, name), 'utf8');
+  assert.match(output('grade-output.txt'), /^seed 41\b/);
+  assert.match(output('npm-test-output.txt'), /^seed undefined\b/m);
+  assert.equal(seeds(), '41 41 41 ');
+  await regrade(['90'], { root, log() {} });
+  assert.equal(seeds(), 'undefined undefined undefined ', 'a run without a stored seed draws its own');
+  fs.writeFileSync(path.join(root, '.test-output/bench/run-0/results.json'), '{"seed":42}');
+  fs.rmSync(path.join(root, '.test-output/strict/90.json'));
+  await regrade(['90'], { root, log() {} });
+  assert.equal(seeds(), '42 42 42 ');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.test-output/strict/90.json'), 'utf8')).products[0].seed, 42);
 });

@@ -49,7 +49,7 @@ function app(t, { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'positions-')), co
   host.rooms = createRoomHistory({ userData: dir, findTerminal: id => store.findTerminal(id), getSession: id => sessions.get(id), report: assert.fail,
     memory: { openProjectMemory: async () => ({ available: true, sessions: [] }) } });
   host.leadPositions = createLeadPositions(host);
-  host.letters = host.leadPositions.hearLetters({ waiting: (_id, to) => queue.filter(letter => letter.to === to), started: note('started'), tasks: () => tasks,
+  host.letters = host.leadPositions.hearLetters({ waiting: (_id, to) => queue.filter(letter => letter.to === to), ready: (_id, to) => queue.filter(letter => letter.to === to), paused: () => [], started: note('started'), tasks: () => tasks,
     ownerWords: (_id, no) => owners.get(no) ?? null, handOver: note('handOver') });
   Object.assign(host, createTurnActivity(host), createTerminalLifecycle(host), { closeRoles: host.closeRoles });
   Object.assign(host, createPublicState(host));

@@ -3,6 +3,7 @@
 :is(.team-settings-button, .team-fold, .team-person, .team-foot) { border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
   font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
 :is(.team-settings-button, .team-fold, .team-person, .team-foot):hover { background: var(--bg-hover); }
+div.team-fold:hover { background: transparent; }
 .team-column :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The head's words stand on the line of the project's 「···」 button, which lies over its end (--activity-head-end, workspace.css). */
 .team-head { display: flex; flex: none; align-items: center; justify-content: space-between; margin-top: -6px; padding-bottom: var(--space-2); border-bottom: 1px solid var(--divider); }
@@ -21,21 +22,41 @@
 .team-work-part ul { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .team-fold { display: flex; align-items: center; gap: var(--space-2); }
 .team-fold > b { color: var(--text-1); font-weight: var(--fw-regular); }
+/* Who works stands under a quiet band: the one blue, thin over the column's own colour. */
+.team-work-part[data-part="working"] > .team-fold { background: color-mix(in srgb, var(--accent-fill) 22%, var(--bg-aside)); }
+.team-work-part[data-part="working"] > .team-fold:hover { background: color-mix(in srgb, var(--accent-fill) 32%, var(--bg-aside)); }
+.team-work-part[data-part="working"] > .team-fold > b { font-weight: var(--fw-strong); }
+.team-work-part:is([data-part="working"], [data-part="pressing"]) li + li { padding-top: var(--space-2); border-top: 1px solid var(--divider); }
 .team-fold-count { font-variant-numeric: tabular-nums; }
 .team-fold-names { flex: 1; min-width: 0; margin-left: var(--space-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-fold > svg { flex: none; margin-left: auto; color: var(--text-3); }
 .team-fold + ul { margin-top: var(--space-2); }
 .team-person { display: grid; gap: var(--space-1); align-content: center; padding-block: var(--space-1); }
-.team-person-line { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); }
+/* Who works or is waited for: the conversation's avatar beside two lines of one height each, so neither a phase, a state nor longer words make a row taller. */
+.team-person:has(> .team-person-avatar) { grid-template-columns: var(--avatar) minmax(0, 1fr); column-gap: var(--space-3); min-height: calc(var(--lh-body) + var(--lh-ui) + 3 * var(--space-1)); }
+.team-person-avatar { display: grid; grid-row: 1 / span 2; align-self: center; place-items: center; width: var(--avatar); height: var(--avatar); border-radius: var(--radius-pill);
+  background: var(--bg-hover); color: var(--text-2); }
+.team-person:hover .team-person-avatar { background: var(--bg-selected); }
+.team-person-avatar + .team-person-line:last-child { grid-row: 1 / span 2; align-self: center; }
+.team-person-line { height: var(--lh-body); display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--fs-body); line-height: var(--lh-body); }
 .team-person-line > b { min-width: 0; overflow: hidden; color: var(--text-1); font-weight: var(--fw-strong); text-overflow: ellipsis; white-space: nowrap; }
 .team-person-line > svg { flex: none; color: var(--text-3); }
 .team-person-line > svg + b { font-weight: var(--fw-regular); }
 .team-person-line time { flex: none; margin-left: auto; color: var(--text-2); font-size: var(--fs-ui); font-variant-numeric: tabular-nums; }
+/* Short of room it gives way before the name. */
+.team-person-phase { --tone: var(--running); display: block; flex: 0 1000 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
 .team-person-note { flex: none; color: var(--text-3); font-size: var(--fs-meta); }
 .team-person-state { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-2); font-size: var(--fs-meta); }
-.team-person-state.is-waiting { color: var(--warning); }
+/* In the time's place, at the right; the sign of a failed task stands before the time. */
+.team-person-avatar + .team-person-line > .team-person-state { margin-left: auto; }
+.team-person-state + time { margin-left: 0; }
+.team-person-state.is-waiting { box-sizing: border-box; height: var(--h-tag); padding: 0 var(--space-2); border: 1px solid currentColor; border-radius: var(--radius-pill); color: var(--warning); }
 .team-person-state.is-bad { color: var(--danger-text); }
-.team-person-task { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.team-person.is-unread :is(b, .team-person-task, time) { color: var(--text-1); }
+.team-person.is-unread b { font-weight: var(--fw-strong); }
+/* Handed back and not opened yet, on the name's own line: the row is as tall with it as without. */
+.team-person-handed { flex: 1; min-width: 0; overflow: hidden; color: var(--text-1); font-size: var(--fs-ui); text-overflow: ellipsis; white-space: nowrap; }
+.team-person-task { height: var(--lh-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .team-foot { container: team-foot / inline-size; position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); min-height: var(--h-input); white-space: nowrap; }
 .team-foot::before { content: ''; position: absolute; inset: 0 var(--space-2) auto; height: 1px; background: var(--divider); }

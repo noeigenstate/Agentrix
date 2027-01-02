@@ -4,6 +4,8 @@
 .room-discuss-body { min-width: 0; margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); }
 .room-discuss-body > p { display: -webkit-box; margin: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--text-2);
   line-height: calc(var(--lh-ui) * var(--reading-text, 1)); overflow-wrap: anywhere; }
+/* Its words start at the question's edge. */
+.room-discuss-body > .room-wake-open { margin-left: calc(-1 * var(--space-2)); }
 .room-discuss-body > ul { margin: var(--space-1) 0 0; padding: 0; list-style: none; }
 .room-discuss .room-run-line > b { flex: none; max-width: 40%; overflow: hidden; color: var(--text-1); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
 .room-discuss-model { flex: none; color: var(--text-3); }

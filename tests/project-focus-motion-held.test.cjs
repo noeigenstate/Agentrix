@@ -99,6 +99,26 @@ test('what the side panes of an opening project hold waits until the card is on 
     '.app-shell[data-focus-motion="opening"]:not([data-panes-in]) :is(.focus-sidebar, .activity-pane)', { 'content-visibility': 'hidden' });
 });
 
+// A conversation read far up in the card: its words by their place in the content, `top` how far it is scrolled.
+test('the words being read stand where they were in the frame that shows the card at its other size, there and back', t => {
+  const sizes = new Set(), screen = display(t); let view;
+  stubGlobals(t, { CSS: { escape: value => value }, ResizeObserver: class { constructor(run) { this.run = run; } observe() { sizes.add(this); } disconnect() { sizes.delete(this); } } }, () => view?.dispose());
+  const part = place => ({ isConnected: true, textContent: 'words', place, getBoundingClientRect() { return { top: (this.place - reader.scrollTop) * reader.scale, height: 20 }; } });
+  const parts = [part(1400), part(1564)], reader = Object.assign(new EventTarget(), { scrollTop: 1480, scale: 1, clientHeight: 500, offsetHeight: 500, scrollHeight: 9000, querySelectorAll: () => parts,
+    getBoundingClientRect() { return { top: 0, height: 500 * this.scale }; }, scrollTo({ top }) { this.scrollTop = top; } });
+  const { shell } = overview([]), panel = shell.querySelector('[data-project-id'), at = () => parts[1].place - reader.scrollTop;
+  panel.querySelectorAll = () => [reader];
+  view = hookHarness('src/features/workspace/useProjectFocusMotion.ts', { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns.ts': { holdTurns: () => noop, spread: () => noop } });
+  const render = () => view.render('useProjectFocusMotion', 'off').result;
+  const step = (id, ...places) => { render().focus(id); render(); parts.forEach((each, index) => { each.place = places[index]; }); screen.tick(); for (const each of [...sizes]) each.run(); };
+  render().root.current = shell; step('p', 1400, 1564); assert.equal(at(), 84);
+  reader.scale = .8; step(null, 1390, 1453); assert.deepEqual([at(), sizes.size], [84, 0], 'put back once, in the scaled card too, and held no longer');
+  parts[1].place -= 42; assert.equal(at(), 42, 'a turn above that takes its height later, which the browser did not make up for');
+  reader.scale = 1; step('p', 1400, 1564); assert.deepEqual([at(), reader.scrollTop], [84, 1480], 'by the same words, though others stood above them in the small card');
+  reader.dispatchEvent(new Event('wheel')); reader.scrollTop = 1390; step(null, 1390, 1453); assert.equal(parts[0].place - reader.scrollTop, 10, 'a reader who went on is kept by the words then at the top');
+  reader.scrollTop = 8480; step('p', 1400, 1564); assert.equal(reader.scrollTop, 8480, 'at its end the view follows that');
+});
+
 test('held turns keep their height, and a drag changes no inherited property of what lies in the cards', () => {
   const css = readCss('src/features/workspace/workspace.css');
   assertRule(css, ':is(.reading-step, .reading-turn-message)', { 'contain-intrinsic-block-size': 'auto 240px' });

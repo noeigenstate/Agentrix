@@ -14,6 +14,7 @@ import { copyTarget, deliveryTold, isPerson, isStart, isStranger, noteWay, perso
 import type { Phase, RunView } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
+import { MARK_WORDS } from '../../shared/member-state.ts';
 import { modelName } from '../../shared/model-name.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { resourceWords } from '../../shared/project-state.ts';
@@ -33,14 +34,16 @@ import { excerptShown, splitNotes } from '../../shared/message-notes.ts';
 import { videoLength } from '../../shared/message-video.ts';
 import { leadShown, withoutMark } from '../reading/member-names.ts';
 import { begunRuns, discussing, failureIn, inProgress, isLone, ownerItems,
-  paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
+  paneKey, pressing, roomKey, withDoing, withoutSent, type LiveBlock, type LiveItem, type RunFailure, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type DiscussionItem, type TeamItem, type WakeItem } from './room-live';
 import { isResearcher, SEAT_OF } from '../../shared/position-panes.ts';
 import { nameOf, wordsOf } from './RoomTalk';
 import { LastWords, leavesOpen, RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
 import { TeamChange } from './TeamChange';
-import { useRunWait, useRunWaits } from './run-waits';
+import { useRunDoing, useRunsDoing, useRunWait, useRunWaits } from './run-waits';
+import { RoundtableHost, type RoundtableParts } from '../roundtable/RoundtableHost';
+import { followTables, onScreen, openTable } from '../roundtable/roundtable-store.ts';
 import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneEntries, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
 import './room-discuss.css';
@@ -103,19 +106,32 @@ function useRunPhase(runId: string, live: boolean) {
   return phase;
 }
 
-// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", "待批准 任务标题" while it waits on the owner, or "等待系统资源（内存剩余 8%） 任务标题"
-// with no clock while it is held until the computer has room for it. Only this line holds the
+// What a run that has not ended does now, null for one that has: by main's workspace, which alone hears that it waits for the owner or is stuck, else by the
+// room's record. held: it waits until the computer has room for it, and wait for what. Main finds no other trouble with a run it holds.
+function useDoing({ runId, dispatch }: RunItem, asleep: boolean) {
+  const going = !!dispatch && IN_PROGRESS.has(dispatch.state), told = useRunDoing(runId, going && !asleep), wait = useRunWait(runId, going && !asleep);
+  const does = going ? told ?? dispatch.state : null;
+  return { does: does === 'running' && wait ? 'held' as const : does, wait };
+}
+type Doing = ReturnType<typeof useDoing>;
+function doingWords({ does, wait }: Doing) {
+  return does === 'held' ? resourceWords(wait!, t) : t(does === 'waiting' ? WAIT_WORDS.permission : does === 'stuck' ? MARK_WORDS.stuck : '正在处理');
+}
+// The mark of a stuck run is that of a failed one, as on the member's card.
+const dotOf = (look: string) => `room-run-dot is-${look === 'stuck' ? 'failed' : look}`;
+
+// A role at work as one light line: "正在处理 任务标题 · 跑检查 0:42", and with no clock "待批准 任务标题" while it waits on the owner, "卡住了 任务标题", or
+// "等待系统资源（内存剩余 8%） 任务标题" while it is held until the computer has room for it. Only this line holds the
 // clock (while running and visible) and listens for its run's steps, so a second's tick or a new step redraws it and nothing else of the conversation. A click
 // opens the member window on this run.
 function RunLine({ item, dispatch, projectId, paused, pauseSignal }: {
   item: RunItem; dispatch: Dispatch; projectId: string; paused?: boolean; pauseSignal?: PauseSignal;
 }) {
-  const held = usePaused(paused, pauseSignal), running = dispatch.state === 'running';
-  const wait = useRunWait(item.runId, running && !held), atWork = running && !wait, live = atWork && !held;
+  const held = usePaused(paused, pauseSignal), doing = useDoing(item, held), atWork = doing.does === 'running', live = atWork && !held;
   const now = useNow(Date.now, live), phase = useRunPhase(item.runId, live);
   return <button type="button" className="room-run-line" title={t('查看进度')} onClick={openMember(projectId, item)}>
-    <i className={`room-run-dot is-${running && wait ? 'held' : dispatch.state}`} aria-hidden="true" />
-    <span className="room-run-what"><span className="room-run-state">{running && wait ? resourceWords(wait, t) : t(running ? '正在处理' : WAIT_WORDS.permission)}</span> {dispatch.title}
+    <i className={dotOf(doing.does ?? dispatch.state)} aria-hidden="true" />
+    <span className="room-run-what"><span className="room-run-state">{doingWords(doing)}</span> {dispatch.title}
       {atWork && phase && <><Dot /><span className="room-run-phase">{t(PHASES[phase])}</span></>}
       {item.others > 0 && <><Dot />{t('另有 {count} 个进行中', { count: item.others })}</>}</span>
     {atWork && Number.isFinite(dispatch.startedAt) && <time className="room-run-clock">{elapsedClock(now - dispatch.startedAt)}</time>}
@@ -283,29 +299,58 @@ function RunEntry({ item, end, projectId, terminalId, onError, paused, pauseSign
 
 // How far one researcher is, in words. One at work or waiting says it as a role's line does; a failed one says why where main tells it; one that handed back
 // a question says who decides, as its report's label does, and one with a step to approve says so as the member list does.
-function researcherState({ question, dispatch, handback }: RunItem, end: ReturnType<typeof useRunEnd>, wait: ReturnType<typeof useRunWait>, team: Team) {
-  if (dispatch?.state === 'waiting') return question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : t(WAIT_WORDS.permission);
-  if (dispatch?.state === 'running') return wait ? resourceWords(wait, t) : t('正在处理');
+function researcherState({ question, dispatch, handback }: RunItem, end: ReturnType<typeof useRunEnd>, doing: Doing, team: Team) {
+  if (doing.does) return doing.does === 'waiting' && question?.block.awaiting === 'lead' ? t('等{lead}回答', { lead: leadOf(team) }) : doingWords(doing);
   if (end.failed) return [t('失败'), end.why && failureText(end.why)].filter(Boolean).join(' · ');
   if (handback && handback.block.needsDecision > 0) return t('待{lead}决定', { lead: leadOf(team) });
   return end.open || handback?.block.needsApproval ? openStepWord(t) : t(dispatch?.state === 'stopped' ? '已停止' : '已完成');
 }
 
+// A researcher as its line and its seat at the roundtable both say it. look: the kind of its state; clock: how long it has been at work, null when it is not.
+function useResearcher(projectId: string, item: RunItem, team: Team, held: boolean) {
+  const doing = useDoing(item, held), end = useRunEnd(projectId, item, true), atWork = doing.does === 'running';
+  const now = useNow(Date.now, atWork && !held), name = nameOf(team, item.seat, item.speaker), model = verified(item.speaker);
+  return { name, model: model && modelName(model), state: researcherState(item, end, doing, team), end, look: doing.does ?? (end.failed ? 'failed' : item.dispatch?.state ?? 'done'),
+    clock: atWork ? elapsedClock(now - item.dispatch!.startedAt) : null };
+}
+// What a researcher handed back, whole, or why it failed.
+function ResearcherAnswer({ item, name, end, team, projectId, onError }: { item: RunItem; name: string; end: ReturnType<typeof useRunEnd>; team: Team } & Omit<Props, 'terminalId'>) {
+  return end.failed ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
+    : <RoomReport item={item} name={name} {...reportTo(item, team)} to={null} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />;
+}
+
+// The first words of an answer: its first paragraph that is no heading.
+const firstWords = (words: string) => words.split(/\n\s*\n/).find(part => part.trim() && !/^\s*#/.test(part)) ?? words;
+// What the roundtable draws its researchers with (src/features/roundtable), so that it says of each what the discussion's own lines say.
+const ROUNDTABLE: RoundtableParts = {
+  useSeat: ({ projectId, terminalId }, item) => {
+    const { end, ...seat } = useResearcher(projectId, item, useTeam(projectId, terminalId), false), block = item.handback?.block;
+    return { ...seat, mark: markOf(item.speaker, <Robot size={18} />), open: end.open || !!block && (block.needsDecision > 0 || !!block.needsApproval) };
+  },
+  useTalk: ({ projectId, terminalId }) => {
+    const team = useTeam(projectId, terminalId);
+    return { lead: leadOf(team), nameOf: item => nameOf(team, item.seat, item.speaker),
+      opening: item => { const { words, names } = reportTo(item, team); return <Markdown text={firstWords(words)} names={names} cards={false} />; } };
+  },
+  Answer: ({ item, projectId, terminalId, onError }) => {
+    const team = useTeam(projectId, terminalId), end = useRunEnd(projectId, item, true);
+    return <ResearcherAnswer item={item} name={nameOf(team, item.seat, item.speaker)} end={end} team={team} projectId={projectId} onError={onError} />;
+  },
+  openMember,
+};
+
 // One researcher of a discussion: its name, model and state in one line. Its answer unfolds under it; with none yet, and for a lone member, the line opens
 // its member window.
 function Researcher({ item, team, lone, projectId, onError, paused, pauseSignal }: { item: RunItem; team: Team; lone?: boolean } & Omit<RunProps, 'terminalId'>) {
-  const held = usePaused(paused, pauseSignal), running = item.dispatch?.state === 'running', wait = useRunWait(item.runId, running && !held), end = useRunEnd(projectId, item, true);
-  const atWork = running && !wait, now = useNow(Date.now, atWork && !held), [open, setOpen] = useState(false), id = useId();
-  const name = nameOf(team, item.seat, item.speaker), model = verified(item.speaker), state = item.dispatch?.state ?? 'done', bad = end.failed;
-  const line = <><i className={`room-run-dot is-${running && wait ? 'held' : bad ? 'failed' : state}`} aria-hidden="true" /><b>{name}</b>
-    {model && <span className="room-discuss-model">{modelName(model)}</span>}<span className="room-discuss-state">{researcherState(item, end, wait, team)}</span>
-    {atWork && <time className="room-run-clock">{elapsedClock(now - item.dispatch!.startedAt)}</time>}</>;
+  const { name, model, state, end, look, clock } = useResearcher(projectId, item, team, usePaused(paused, pauseSignal)), [open, setOpen] = useState(false), id = useId();
+  const line = <><i className={dotOf(look)} aria-hidden="true" /><b>{name}</b>
+    {model && <span className="room-discuss-model">{model}</span>}<span className="room-discuss-state">{state}</span>
+    {clock !== null && <time className="room-run-clock">{clock}</time>}</>;
   if (lone || !item.handback) return <li>
     <button type="button" className="room-run-line" title={t(inProgress(item) ? '查看进度' : '查看过程')} onClick={openMember(projectId, item)}>{line}</button></li>;
   return <li><button type="button" className="room-run-line" aria-expanded={open} aria-controls={open ? id : undefined} title={t(open ? '收起回答' : '展开回答')} onClick={() => setOpen(!open)}>
     {line}<CaretRight className="room-discuss-caret" size={12} aria-hidden="true" /></button>
-    {open && <div className="room-discuss-answer" id={id}>{bad ? <FailedRun item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} />
-      : <RoomReport item={item} name={name} {...reportTo(item, team)} to={null} projectId={projectId} onOpen={openMember(projectId, item)} onError={onError} />}</div>}</li>;
+    {open && <div className="room-discuss-answer" id={id}><ResearcherAnswer item={item} name={name} end={end} team={team} projectId={projectId} onError={onError} /></div>}</li>;
 }
 
 // A member the Researcher started alone: the line of a discussion's researcher, by itself.
@@ -316,11 +361,13 @@ function LoneMember({ item, projectId, terminalId, onError, ...pause }: RunProps
   </div>;
 }
 
-// Several researchers on one question: one quiet group with a line for each.
+// Several researchers on one question: one quiet group with a line for each, and in the project on screen the button that opens its roundtable (again).
 function Discussion({ item, projectId, terminalId, onError, ...pause }: { item: DiscussionItem; paused?: boolean; pauseSignal?: PauseSignal } & Props) {
   const team = useTeam(projectId, terminalId), title = t('{count} 个研究员讨论：{question}', { count: item.of, question: item.question }), left = discussing(item) ? item.of - item.runs.length : 0;
+  const read = () => onScreen(projectId), shown = useSyncExternalStore(followTables, read, read);
   return <div className="room-wake-row room-discuss" role="group" aria-label={title}><span className="room-wake-mark" aria-hidden="true"><ChatsCircle size={14} /></span>
     <div className="room-discuss-body"><p title={title}>{title}</p>
+      {shown && <button type="button" className="room-wake-open" onClick={() => openTable(projectId, terminalId, item)}>{t('打开圆桌')}</button>}
       <ul>{item.runs.map(run => <Researcher key={run.runId} item={run} team={team} projectId={projectId} onError={onError} {...pause} />)}</ul>
       {left > 0 && <p className="room-discuss-left">{t('另有 {count} 个还没有开始', { count: left })}</p>}</div>
   </div>;
@@ -513,7 +560,7 @@ function useRoomSent(projectId: string, terminalId: string, paused: boolean) {
 // A run in progress is kept even when it began before the part of the conversation shown: it is never left to the earlier pages.
 // So is the line of a message of an earlier segment: those pages are never asked for it.
 function useBuiltInserts(projectId: string, terminalId: string, onError: (message: string) => void, sent: ReturnType<typeof roomSent>,
-  resend?: Resend, paused = false): readonly FeedInsert[] {
+  resend?: Resend, paused = false): { inserts: readonly FeedInsert[]; items: readonly LiveItem[] } {
   const key = paneKey(projectId, terminalId);
   const above = usePausableStore(subscribeShown, () => historyShown(projectId, terminalId), EMPTY_SHOWN, paused, key);
   const pauseSignal = usePauseSignal(paused), language = useSyncExternalStore(subscribeLanguage, currentLanguage, currentLanguage);
@@ -521,7 +568,9 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   if (!paused || activeResend.current.key !== key) activeResend.current = { key, value: resend };
   const shownResend = activeResend.current.value, alone = shownResend?.alone;
   const { items: rawItems, elsewhere } = usePaneLive(projectId, terminalId, sent, above, paused, alone);
-  const items = useStableItems(key, useMemo(() => isResearcher(projectId, terminalId) ? ownerItems(rawItems) : rawItems, [projectId, terminalId, rawItems]));
+  const doing = useRunsDoing(!paused && rawItems.some(item => item.kind === 'run' ? inProgress(item) : item.kind === 'discussion' && discussing(item)));
+  const items = useStableItems(key, useMemo(() => { const now = withDoing(rawItems, doing); return isResearcher(projectId, terminalId) ? ownerItems(now) : now; },
+    [projectId, terminalId, rawItems, doing]));
   const refused = useStable(key, useMemo(() => shownResend
     ? elsewhere.filter(item => refusedBy(item, shownResend).length > 0) : [], [elsewhere, shownResend]));
   const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
@@ -532,23 +581,24 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   // The messages the members' answers quote, by the id this window gave them.
   const quoted = useMemo(() => new Map(items.flatMap(item => item.kind === 'say' && item.replyTo ? [[roomKey(item.replyTo.entryId), item.replyTo.entryId] as const] : [])), [items]);
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
-  return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
+  const inserts = useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' ? !!item.dispatch && IN_PROGRESS.has(item.dispatch.state) : item.kind === 'discussion' && discussing(item),
     // A change of the team that waits for the owner stays at the end, as a request of the agent does; answered, it goes to its time.
     pending: asking(item),
-    // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
-    ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
-    ...(item.kind === 'discussion' ? { runId: item.runs[0].runId, dispatchedAt: item.runs[0].dispatch!.startedAt, urgent: item.runs.some(run => run.question?.block.awaiting === 'owner') } : {}),
+    // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner or is stuck (placeInserts).
+    ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: pressing(item) > 0 } : {}),
+    ...(item.kind === 'discussion' ? { runId: item.runs[0].runId, dispatchedAt: item.runs[0].dispatch!.startedAt, urgent: item.runs.some(run => pressing(run) > 0) } : {}),
     node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
       language={language} still={before.has(item.key)} /> })),
   sent, above, actions, alone, quoted, { projectId, onError: tell }),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
   [items, quoted, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);
+  return { inserts, items };
 }
 
 export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void, resend?: Resend, paused = false): readonly FeedInsert[] {
-  return useBuiltInserts(projectId, terminalId, onError, useRoomSent(projectId, terminalId, paused), resend, paused);
+  return useBuiltInserts(projectId, terminalId, onError, useRoomSent(projectId, terminalId, paused), resend, paused).inserts;
 }
 
 // The receipts of the members of the lead's messages that went to them as well, by the lead's message (RoomSent.lead), with the owner's 撤回: the lead's
@@ -577,19 +627,20 @@ function useHanded<T>(value: T, some: boolean, hand: ((value: T) => void) | unde
   return give;
 }
 // Runs in the commit it is drawn in: handed over after the paint instead, the room would be gone from the conversation that just opened for a frame or more.
-function BeforePaint({ run }: { run: () => void }) {
+function BeforePaint({ run, children }: { run: () => void; children?: ReactNode }) {
   useLayoutEffect(run);
-  return null;
+  return children;
 }
 
-// The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items to show and
+// The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing but the open roundtable and hands them the items to show and
 // the receipts the lead's bubbles draw. What main says of the owner's messages is nothing else to show: the send records and the bubbles hear it as it comes
 // (useRoomLive.ts).
 export function RoomLiveSource({ projectId, terminalId, onError, onInserts, onReceipts, resend, paused = false }: Props & { resend?: Resend; paused?: boolean;
   onInserts: (inserts: readonly FeedInsert[]) => void; onReceipts?: (receipts: LeadReceipts) => void }) {
   const sent = useRoomSent(projectId, terminalId, paused);
-  const inserts = useBuiltInserts(projectId, terminalId, onError, sent, resend, paused);
+  const { inserts, items } = useBuiltInserts(projectId, terminalId, onError, sent, resend, paused);
   const receipts = useLeadReceipts(projectId, terminalId, onError, sent);
   const giveInserts = useHanded(inserts, inserts.length > 0, onInserts, paused), giveReceipts = useHanded(receipts, receipts.size > 0, onReceipts, paused);
-  return <BeforePaint run={() => { giveInserts(); giveReceipts(); }} />;
+  return <BeforePaint run={() => { giveInserts(); giveReceipts(); }}>
+    <RoundtableHost projectId={projectId} terminalId={terminalId} items={items} parts={ROUNDTABLE} onError={onError} /></BeforePaint>;
 }

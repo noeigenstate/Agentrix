@@ -22,14 +22,16 @@ const inside = (root, folder) => {
   return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 };
 
-// The members the Engineering Manager has at work, from its own signed list. The call history knows an end the manager has not read yet.
+// The members the Engineering Manager has at work, from its own signed list. The call history knows an end the manager has not read yet,
+// and the run's saved record one the history no longer holds. Without a word from either, its status is unknown.
 async function managerMembers({ sessions, callsOf }, project) {
   const id = positionPanes(project)?.manager, session = sessions.get(id);
   if (!session?.bootstrapFile) return [];
   const calls = callsOf?.(session, project);
   const rows = await leadRunSnapshot(session.bootstrapFile, { terminalId: id, sessionKey: session.sessionKey, projectPath: project.path,
-    calls: calls && { get: run => calls.byId(`dispatch:${run}`) } });
-  return rows.filter(row => row.status === 'running').map(({ run_id: run, seat, title }) => ({ id: run, seat, title }));
+    calls: calls && { get: run => calls.byId(`dispatch:${run}`) },
+    readReceipt: (cwd, run) => calls?.readDispatchReceipt?.({ cwd, key: run }) });
+  return rows.filter(row => row.status !== 'ended').map(({ run_id: id, seat, title, status }) => ({ id, seat, title, status }));
 }
 
 // A lead control connection binds the pane's own conductor conversation to a local folder of its project, and nothing else.

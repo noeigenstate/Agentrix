@@ -211,8 +211,8 @@ async function openConversation(deps, id) {
 }
 
 function restoreTerminal(deps, id) {
-  // The app closed too long ago, or Setup closed it (carry-on.cjs): the turn it cut off waits for the owner, at every later start too.
-  if (deps.goesOn?.() === false && deps.store.findTerminal(id)?.record.restore?.interrupted) deps.store.setRestore(id, { interrupted: false });
+  // The owner quit, the app closed too long ago, or Setup closed it (carry-on.cjs): the turn it cut off waits for the owner, at every later start too.
+  if (deps.goesOn?.(id) === false && deps.store.findTerminal(id)?.record.restore?.interrupted) deps.store.setRestore(id, { interrupted: false });
   const found = deps.store.findTerminal(id), saved = found?.record.restore;
   const agent = saved?.agent || deps.legacyRestoreAgent, nativePolicy = deps.adapterOf(agent)?.nativePolicy;
   // Only the terminal opened by startup may carry on the interrupted conversation. The network check and the provider's

@@ -143,8 +143,8 @@ async function directory(t, projectId, calls) {
   seats ??= team();
   slots.length = 0;
   const { TeamDirectory } = source('features/agents/TeamDirectory.tsx');
-  const state = { terminals: [workTerminal(calls)], previewOpen: false, columnOpen: false, shown: 0, allow: true };
-  const element = () => React.createElement(TeamDirectory, { project: { id: projectId, name: 'Agentrix', terminals: state.terminals }, lead: state.terminals[0],
+  const state = { terminals: [workTerminal(calls)], previewOpen: false, columnOpen: false, shown: 0, allow: true, heldWork: null };
+  const element = () => React.createElement(TeamDirectory, { project: { id: projectId, name: 'Agentrix', terminals: state.terminals, heldWork: state.heldWork }, lead: state.terminals[0],
     previewOpen: state.previewOpen, columnOpen: state.columnOpen, onShowRoom: () => handed((async () => { state.shown++; return state.allow; })()) });
   const nodes = () => { cursor = 0; return deep(element()); };
   const html = () => { cursor = 0; return renderToStaticMarkup(element()); };
@@ -278,6 +278,43 @@ test('while the right column is open the directory lists nobody and keeps the 15
   assert.match(view.html(), /is-unread"[^>]*>(?:(?!<\/li>).)*?测试<\/b>/, 'the reply of meanwhile is unread');
 });
 
+test('with the right column open and nothing in the tab one calm line stands there, and it goes with a notice or as the list comes back', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+  const calls = workCalls(), view = await directory(t, 'quiet', calls), quiet = () => /team-directory-empty/.test(view.html());
+  assert.equal(quiet(), false, 'never beside the member list');
+  view.state.columnOpen = true;
+  assert.match(view.html(), /team-directory-empty"><svg data-icon="\w+"><\/svg><p>暂无待回答的问题<\/p><small>有新问题时会显示在这里<\/small>/);
+  calls[1].items.push(task('dispatch:late-2', 'backend', { state: 'starting', notice: 'unconfirmed', title: '修复记录保存' }));
+  assert.deepEqual([quiet(), /activity-call-notice/.test(view.html())], [false, true], 'the 15-second notice stands alone');
+});
+
+test('work that waits to go on stands at the top of the tab in place of the calm line, and over the member list', async t => {
+  const view = await directory(t, 'held', workCalls()), held = /class="held-work"><p[^>]*>这次没能自动接着做<\/p><button[^>]*>接着做</;
+  view.state.heldWork = { at: 1, reason: 'late' };
+  assert.match(view.html(), new RegExp(`${held.source}[^]*team-member-name`));
+  view.state.columnOpen = true;
+  assert.match(view.html(), held); assert.doesNotMatch(view.html(), /team-directory-empty/);
+  view.state.heldWork = null;
+  assert.match(view.html(), /team-directory-empty/); assert.doesNotMatch(view.html(), /held-work/);
+});
+
+test('the Orchestrator’s card says that another lead terminal waits for the owner, and which; its own wait comes first', async t => {
+  const view = await directory(t, 'leads', workCalls()), [lead] = view.state.terminals;
+  const other = more => ({ ...lead, id: 't2', title: '终端 2', cliActive: true, agentUsage: { calls: [] }, ...more });
+  const face = /<li class="team-member is-(\w+)[^>]*>(?:(?!<\/li>).)*?总指挥<\/b>(?:(?!<\/li>).)*?team-member-indicator">(.*?)<\/span><\/span><span class="team-member-preview">([^<]*)/s;
+  const card = () => view.html().match(face).slice(1).map(part => part.replace(/<[^>]*>/g, ''));
+  view.state.terminals = [lead, other({ needsInput: '允许运行 npm test？' })];
+  assert.deepEqual(card(), ['awaiting', '待批准', '终端 2 · 允许运行 npm test？']);
+  view.state.terminals = [lead, other({ awaitingDecision: { id: 'd', at: 1, excerpt: '选哪个？' }, mainTurn: { state: 'complete' } })];
+  assert.deepEqual(card(), ['awaiting', '待回答', '终端 2 · 选哪个？']);
+  view.state.terminals = [{ ...lead, cliActive: true, needsInput: '自己的' }, other({ needsInput: '别的' })];
+  assert.deepEqual(card(), ['awaiting', '待批准', '自己的']);
+  for (const more of [{ needsInput: 'x', ownerShell: true }, { needsInput: 'x', cliActive: false }, {}]) {
+    view.state.terminals = [lead, other(more)];
+    assert.notEqual(card()[0], 'awaiting', JSON.stringify(more));
+  }
+});
+
 // The roles' talk among themselves is private (their member windows draw it): the unread mark says only that a result waits for the owner.
 test('the roles’ private talk lights no unread mark: the directory never reads the room', async t => {
   touched.clear();
@@ -378,12 +415,12 @@ test('at rest the directory wakes itself when an age it shows moves on, and fini
 test('a single model keeps the detailed view, and 团队与模型 opens the routing dialog', async t => {
   stubWindow(t);
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), { MainModelGroup } = source('features/agents/MainModel.tsx');
-  const { CallsCard } = source('features/agents/AgentCalls.tsx');
+  const { CallsCard } = source('features/agents/AgentCalls.tsx'), { HeldWork } = source('features/manager-work/HeldWork.tsx');
   const panel = project => { let given; cursor = 0; slots.length = 0; AgentSidebar({ project, children: agent => { given = agent; return null; } }); return given.panel; };
   const single = { id: 'single', name: 'Agentrix', terminals: [workTerminal(workCalls())] }, conductor = { ...single, id: 'team' };
   seats = team({ conductor: false });
   panel(single); await settled();
-  assert.deepEqual(panel(single).props.children.map(node => node.type), [MainModelGroup, CallsCard], 'no team: the Orchestrator block and the calls by model');
+  assert.deepEqual(panel(single).props.children.map(node => node.type), [HeldWork, MainModelGroup, CallsCard], 'no team: what waits for the owner, the Orchestrator block and the calls by model');
   seats = team({ routing: { state: 'pending' } });
   panel(conductor); await settled();
   assert.equal(panel(conductor).type, React.Suspense, 'a team: the member directory, loaded on first use');
@@ -419,7 +456,7 @@ test('with the owner’s split shell focused, the lead card, 主模型 and the m
     AgentSidebar({ project, children: agent => { given = agent; return null; } });
     await settled(); slots.length = 0; cursor = 0;
     AgentSidebar({ project, children: agent => { given = agent; return null; } });
-    assert.equal(given.panel.props.children[0].props.terminal.id, 'lead', `${kind}: 主模型 describes the lead pane`);
+    assert.equal(given.panel.props.children[1].props.terminal.id, 'lead', `${kind}: 主模型 describes the lead pane`);
   }
   const second = { ...lead, id: 'lead-2' };
   assert.equal(leadInUse([lead, second, shell], 'shell', 'lead-2').id, 'lead-2', 'the lead pane picked before the shell stays');

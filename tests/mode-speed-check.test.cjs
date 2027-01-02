@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { gradingSeed } = require('../bench/lib/seed.cjs');
 
 let cli, report;
 before(async () => {
@@ -96,7 +97,7 @@ test('the summary of a folder of earlier bench runs lists each run, the medians 
     '| 01 | 团队 | 1 | done | 200 | 4 / 0 | 12 / 0 | 3 | 2：developer gpt-6.2-sol ×2 | 1800 | 280 |',
     '| 01 | 团队 | 2 | done | 139 | 4 / 0 | 12 / 0 | 3 | 1：developer gpt-6.2-sol ×1；总指挥子代理 haiku ×1 | 1507 | 251 |',
     '| 01 | 团队 | 中位数 | 2/2 完成 | 169 | 4 / 0 | 12 / 0 | 3 | 1.5 | 1654 | 266 |',
-    '| 02 | 单兵 | 1 | timeout | — | 4 / 0 | 3 / 7 | 3 | 0 | 1000 | 200 |',
+    '| 02 | 单兵 | 1 | timeout | ≥3600 | 4 / 0 | 3 / 7 | 3 | 0 | 1000 | 200 |',
     '| 02 | 团队 | 1 | error | — | 未知 / 未知 | 未知 / 未知 | 未知 | 未知 | 未取到 | 未取到 |', '- 题 02 团队：应用没有启动']);
   assert.equal(summary.split('- 单兵模式').length, 2, 'the same team with its seats in another order is one team');
   assert.ok(!summary.includes('dry-run-ok'));
@@ -113,7 +114,7 @@ test('--summarize turns earlier runs into a batch folder that --compare puts bes
   const table = report.compareTable(report.readGroup(out, { root: cli.ROOT }), report.readGroup(old, { label: '新版' }));
   has(table, ['对比：旧版 → 新版', '旧版 的团队：', '新版 的团队：', '| 题号 | 模式 | 旧版 用时中位数（秒） | 新版 用时中位数（秒） | 变化 |',
     '| 01 | 单兵 | 103 | 103 | +0% | 1/1 | 1/1 | 0 | 0 | 未取到 | 未取到 |', '| 01 | 团队 | 200 | 169 | -15% | 1/1 | 2/2 | 2 | 1.5 | 280 | 266 |',
-    '| 02 | 单兵 | — | — | — | — | 0/1 | — | 0 | — | 200 |']);
+    '| 02 | 单兵 | — | ≥3600 | — | — | 0/1 | — | 0 | — | 200 |']);
 });
 
 test('a batch runs bench/run.cjs once per run in schedule order and lists the results folder each announced', async t => {
@@ -126,12 +127,12 @@ fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({ task, mode, st
 console.log('[' + mode + '] 做题目录 w，结果目录 ' + dir);`);
   const done = await cli.runBatch({ tasks: ['01', '02'], modes: ['solo', 'team'], repeat: 2, label: '试', tasksDir: dir, sourceProfile: null, out, dryRun: false },
     { runner });
-  const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8')), seed = String(gradingSeed(batch.seed, '01', 1));
   assert.deepEqual(batch.runs.map(run => run.task + ' ' + run.mode + ' ' + run.round),
     ['01 solo 1', '01 team 1', '01 team 2', '01 solo 2', '02 solo 1', '02 team 1', '02 team 2', '02 solo 2']);
   assert.ok(batch.runs.slice(0, 4).every(run => run.dir && run.exitCode === 0));
   assert.deepEqual(batch.runs.slice(4).map(run => [run.dir, run.error]), Array(4).fill([null, 'bench/run.cjs 没有给出结果目录，退出码 2']));
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(batch.runs[0].dir, 'results.json'), 'utf8')).argv, ['--tasks', dir]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(batch.runs[0].dir, 'results.json'), 'utf8')).argv, ['--tasks', dir, '--seed', seed]);
   assert.equal(done.ok, false);
   has(fs.readFileSync(path.join(out, 'summary.md'), 'utf8'), ['标签：试 · 共 8 次运行', '| 01 | 单兵 | 中位数 | 2/2 完成 | 1 |',
     '| 02 | 团队 | 中位数 | 0/2 完成 | — |', '- 题 02 单兵：bench/run.cjs 没有给出结果目录，退出码 2']);
@@ -155,6 +156,7 @@ test('team-same runs (builder seats on the lead\'s model) are a third mode: summ
 test('--mode team-same runs bench/run.cjs as team --same-model; both stays solo and team', async t => {
   assert.deepEqual(cli.options(['--mode', 'team-same']).modes, ['team-same']);
   assert.deepEqual(cli.options(['--mode', 'both']).modes, ['solo', 'team']);
+  assert.deepEqual([cli.options(['--mode', 'full']).modes, cli.options(['--mode', 'full']).repeat], [['solo', 'team', 'solo-codex'], 3]);
   assert.deepEqual(cli.options(['--mode', 'team-wide']).modes, ['team-wide']);
   assert.deepEqual(cli.schedule({ tasks: ['05'], modes: ['solo', 'team-same'], repeat: 2 }).map(item => item.mode + item.round),
     ['solo1', 'team-same1', 'team-same2', 'solo2']);
@@ -168,7 +170,8 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
     { runner });
   const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
   assert.deepEqual(batch.runs.map(run => run.mode), ['team-same']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(batch.runs[0].dir, 'results.json'), 'utf8')).args, ['05', 'team', '--same-model', '--tasks', dir]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(batch.runs[0].dir, 'results.json'), 'utf8')).args,
+    ['05', 'team', '--same-model', '--tasks', dir, '--seed', String(gradingSeed(batch.seed, '05', 1))]);
   assert.equal(done.ok, true);
   has(done.summary, ['| 05 | 团队（开发席位同总指挥模型） | 1 | done | 1 |']);
 });
@@ -189,8 +192,9 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
   const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
   assert.deepEqual(batch.runs.map(run => run.mode + run.round), ['multi-claude1', 'multi-codex1', 'multi-agy1', 'multi-agy2', 'multi-codex2', 'multi-claude2']);
   const args = mode => JSON.parse(fs.readFileSync(path.join(batch.runs.find(run => run.mode === mode).dir, 'results.json'), 'utf8')).args;
-  assert.deepEqual(args('multi-claude'), ['05', 'solo', '--own-agents', '--tasks', dir]);
-  assert.deepEqual(args('multi-agy'), ['05', 'solo', '--own-agents', '--solo-agent', 'agy', '--tasks', dir]);
+  const seed = ['--seed', String(gradingSeed(batch.seed, '05', 1))];
+  assert.deepEqual(args('multi-claude'), ['05', 'solo', '--own-agents', '--tasks', dir, ...seed]);
+  assert.deepEqual(args('multi-agy'), ['05', 'solo', '--own-agents', '--solo-agent', 'agy', '--tasks', dir, ...seed]);
   assert.equal(done.ok, true);
   const name = mode => report.MODE_NAMES[mode] ?? mode;
   has(done.summary, ['| 05 | ' + name('multi-claude') + ' | 中位数 | 2/2 完成 | 12 |', '| 05 | ' + name('multi-codex') + ' | 中位数 | 2/2 完成 | 11 |',
@@ -214,6 +218,8 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
   await cli.runBatch(cli.options(args), { runner });
   const { runs } = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
   assert.deepEqual(runs.map(run => run.mode + run.round), ['solo1', 'team1', 'team2', 'team2', 'solo2']);
+  const resumed = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  assert.deepEqual(['seed' in resumed, 'taskHashes' in resumed], [false, false], 'an older batch goes on as it began');
   assert.throws(() => cli.options(['01', '--tasks', dir, '--resume']), /--resume 要和 --out/);
   await assert.rejects(cli.runBatch(cli.options([...args.slice(0, 6), path.join(dir, 'none'), '--resume']), { runner }), /没有可以续跑的批次/);
 });
@@ -324,12 +330,12 @@ test('two builds: every number, median, lowest and highest, and a difference onl
   const { summary } = cli.summarize({ summarize: [dir], out: path.join(dir, 'again') });
   assert.equal(summary, report.summaryMarkdown(report.readGroup(dir)), 'summing up a comparison again keeps its sides');
   has(summary, ['| 题号 | 模式 | 比什么 | A 每次 | A 中位数（最低–最高） | B 每次 | B 中位数（最低–最高） | 结论 |',
-    '| 10 | 团队 | 用时（秒） | 100、120、未取到（timeout，不算） | 110（100–120） | 110、130 | 120（110–130） | 没有可测出的差别 |',
+    '| 10 | 团队 | 用时（秒） | 100、120、≥5400 | 120（100–5400） | 110、130 | 120（110–130） | 没有可测出的差别 |',
     '| 10 | 团队 | 新输入 token | 1000、1200、9（timeout，不算） | 1100（1000–1200） | 500、600 | 550（500–600） | B 更低（1100 → 550，-50%） |',
     '| 300、340、9（timeout，不算） | 320（300–340） | 200、300 | 250（200–300） | 没有可测出的差别 |',
     '| 隐藏测试漏几条 | 0、0、0 | 0（0–0） | 0、12 | 6（0–12） | 没有可测出的差别 |',
     '| 更严验收漏几条 | 2、3、未取到 | 2.5（2–3） | 0、0 | 0（0–0） | B 更低（2.5 → 0，-100%） |',
-    '| 10 | 团队（软件 A） | 中位数 | 2/3 完成 | 110 |', '| 10 | 团队（软件 B） | 中位数 | 2/2 完成 | 120 |']);
+    '| 10 | 团队（软件 A） | 中位数 | 2/3 完成 | 120 |', '| 10 | 团队（软件 B） | 中位数 | 2/2 完成 | 120 |']);
   assert.throws(() => report.compareTable(report.readGroup(dir), report.readGroup(dir)), /里已经有 A、B 两个软件/);
 });
 
@@ -358,4 +364,95 @@ test('a run during which other programs took much of the processor is marked bus
   const group = report.readGroup(dir);
   has(report.summaryMarkdown(group), ['| 更严验收 漏/总 | 电脑忙不忙 |', '| 1 / 4 | 忙（其他程序占 52%） |', '| 这题没有 | 不忙（其他程序占 ']);
   has(report.compareTable(group, group), ['| 用时（秒） | 100（电脑忙）、100 |']);
+});
+
+// A stand-in for bench/run.cjs that notes what batch.json and summary.md said when it started; `body` sets `extra`, the run's own results.
+const recordingRunner = (dir, out, body) => {
+  const file = path.join(dir, 'runner.cjs');
+  write(file, `const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2), at = args.indexOf('--app'), app = at < 0 ? null : args[at + 1], nth = fs.readdirSync(${JSON.stringify(dir)}).filter(name => name.startsWith('run-')).length;
+const mode = args.includes('codex') ? 'solo-codex' : args[1], run = path.join(${JSON.stringify(dir)}, 'run-' + String(nth).padStart(3, '0'));
+fs.mkdirSync(run);
+const read = name => fs.readFileSync(path.join(${JSON.stringify(out)}, name), 'utf8');
+let extra = {};
+${body}
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task: args[0], mode, status: 'done', startedAt: nth + 1, endedAt: nth + 60001, elapsedMs: 60000,
+  args, batch: JSON.parse(read('batch.json')), rule: JSON.parse(read('batch.json')).rule, top: read('summary.md').split('\\n')[0], points: { score: 90, total: 10, passed: 9, missed: ['x'], guards: 0, lostGuards: [] }, ...extra }));
+console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
+  return file;
+};
+const resultsIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('run-')).sort().map(name => JSON.parse(fs.readFileSync(path.join(dir, name, 'results.json'), 'utf8')));
+
+test('the rule is in batch.json before the first run, summary.md says how far the batch is, and a resumed batch keeps its rule', async t => {
+  const dir = folder(t), out = path.join(dir, 'batch'), voidFirst = 'if (nth === 1) extra = { voided: "做题方碰了不该看的" };';
+  for (const id of ['01', '02']) write(path.join(dir, 'tasks', id, 'prompt.md'), '题目');
+  write(path.join(dir, 'tasks', '02', 'grade.json'), { command: 'x', timeoutSec: 1, time: false });
+  const runner = recordingRunner(dir, out, voidFirst), batch = (...args) => cli.runBatch(cli.options(['01', '02', '--tasks', path.join(dir, 'tasks'), '--out', out, ...args]), { runner });
+  const first = await batch('--mode', 'full', '--repeat', '1'), [run] = resultsIn(dir), { rule } = run;
+  assert.deepEqual([rule.base, rule.candidate, rule.beside, rule.tasks, rule.timeTasks, rule.runs, rule.shuffles, rule.points, rule.time, rule.chance],
+    ['solo', 'team', ['solo-codex'], ['01', '02'], ['01'], 1, 100000, 3, 0.9, 0.025]);
+  assert.match(run.top, /^第 1 \/ 6 次 · 题 01 单兵 · 正在准备/);
+  assert.match(resultsIn(dir)[2].top, /^第 3 \/ 6 次 · 题 01 单个 GPT 会话 · .*约还要 4 分钟/);
+  assert.equal(first.ok, false, 'a void run leaves the batch unfinished');
+  assert.match(fs.readFileSync(path.join(out, 'report.md'), 'utf8'), /^团队：还没有结论。还缺：题 01 团队 0\/1/);
+  await assert.rejects(batch('--mode', 'full', '--repeat', '2', '--resume'), /续跑不能改规则/);
+  await batch('--mode', 'full', '--repeat', '1', '--resume');
+  assert.deepEqual([resultsIn(dir).length, resultsIn(dir)[6].mode, resultsIn(dir)[6].rule.writtenAt], [7, 'team', rule.writtenAt]);
+  assert.doesNotMatch(fs.readFileSync(path.join(out, 'report.md'), 'utf8'), /还没有结论/);
+});
+
+test('--iteration runs the small set team only, a second batch only after a worse first one, and says keep or roll back', async t => {
+  for (const args of [['--iteration'], ['--iteration', '--compare-app', 'b.exe', '--mode', 'solo'], ['--iteration', '--compare-app', 'b.exe', '--repeat', '3'], ['--against', 'x'], ['--report']]) {
+    assert.throws(() => cli.options(args), Error, args.join(' '));
+  }
+  const small = cli.options(['--iteration', '--compare-app', 'b.exe']);
+  assert.deepEqual([small.tasks.filter(id => id !== '21'), small.modes, small.repeat], [['10', '14'], ['team'], 2]);
+  const check = async slow => {
+    const dir = folder(t), out = path.join(dir, 'batch'), exe = path.join(dir, 'Agentrix.exe');
+    write(path.join(dir, 'packed', 'package.json'), { version: '1.0.0' });
+    write(exe, '');
+    await require('@electron/asar').createPackage(path.join(dir, 'packed'), path.join(dir, 'resources', 'app.asar'));
+    write(path.join(dir, 'tasks', '10', 'prompt.md'), '题目');
+    const runner = recordingRunner(dir, out, 'if (!app) extra = { elapsedMs: (' + slow + ')(nth) };');
+    const done = await cli.runBatch(cli.options(['--iteration', '--compare-app', exe, '--tasks', path.join(dir, 'tasks'), '--out', out]), { runner });
+    return [done.decision, resultsIn(dir).length, fs.readFileSync(path.join(out, 'report.md'), 'utf8').split('\n')[0]];
+  };
+  const [[kept, few], [back, all, line], [spared, both]] = await Promise.all(['() => 66000', '() => 80000', 'nth => nth < 4 ? 80000 : 60000'].map(check));
+  assert.deepEqual([kept, few, back, all, spared, both], ['keep', 4, 'roll-back', 8, 'keep', 8]);
+  assert.match(line, /^退回这次改动：用时是 Agentrix 1\.0\.0（B） 的 133\.3%.*git revert/);
+});
+
+test('one seed and the tasks\' hashes stand in batch.json before the first run; a resume keeps them and refuses changed files', async t => {
+  const dir = folder(t), out = path.join(dir, 'batch'), tasks = path.join(dir, 'tasks'), file = (id, name) => path.join(tasks, id, name);
+  for (const id of ['01', '02']) for (const name of ['prompt.md', 'hidden/a.js', 'strict/a.js']) write(file(id, name), name);
+  const batch = (runner, ...args) => cli.runBatch(cli.options(['--tasks', tasks, '--out', out, '--repeat', '2', ...args]), { runner });
+  const voidLast = recordingRunner(dir, out, 'if (nth === 7) extra = { voided: "x" };');
+  await batch(voidLast, '01', '02');
+  const runs = resultsIn(dir), { seed, taskHashes } = runs[0].batch, seedOf = run => run.args[run.args.indexOf('--seed') + 1];
+  assert.deepEqual([runs[0].batch.runs, Object.keys(taskHashes), Number.isInteger(seed)], [[], ['01', '02'], true]);
+  assert.match(taskHashes['01'], /^[0-9a-f]{64}$/);
+  const wanted = ['01', '02'].flatMap(task => [1, 1, 2, 2].map(round => String(gradingSeed(seed, task, round))));
+  assert.deepEqual(runs.map(seedOf), wanted);
+  assert.match(fs.readFileSync(path.join(out, 'report.md'), 'utf8').trim().split('\n').at(-1), /各题的文件在第一次运行之前已经定下/);
+  const stored = fs.readFileSync(path.join(out, 'batch.json'), 'utf8');
+  for (const name of ['prompt.md', 'grade.json', 'starter/a.js', 'hidden/a.js', 'solution/a.js', 'strict/a.js']) {
+    const old = fs.existsSync(file('02', name)) ? fs.readFileSync(file('02', name), 'utf8') : null;
+    write(file('02', name), name === 'grade.json' ? '{"command":"x","timeoutSec":1}' : 'changed');
+    await assert.rejects(batch(voidLast, '01', '02', '--resume'), /题 02 的文件/, name);
+    if (old === null) fs.rmSync(path.join(tasks, '02', name.split('/')[0]), { recursive: true });
+    else write(file('02', name), old);
+  }
+  assert.equal(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'), stored, 'a refused resume leaves the batch as it was');
+  write(file('02', 'mapping.md'), 'not part of what is run');
+  await batch(voidLast, '01', '02', '--resume');
+  const again = resultsIn(dir).at(-1);
+  assert.deepEqual([resultsIn(dir).length, seedOf(again), again.batch.seed, again.batch.taskHashes], [9, wanted[7], seed, taskHashes]);
+});
+
+test('a task changed while its batch runs stops the batch before the next run of it', async t => {
+  const dir = folder(t), out = path.join(dir, 'batch'), prompt = path.join(dir, 'tasks', '01', 'prompt.md');
+  write(prompt, '题目');
+  const runner = recordingRunner(dir, out, 'fs.writeFileSync(' + JSON.stringify(prompt) + ', "改了");');
+  await assert.rejects(cli.runBatch(cli.options(['01', '--tasks', path.join(dir, 'tasks'), '--out', out]), { runner }), /题 01 的文件/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8')).runs.length, 1);
 });

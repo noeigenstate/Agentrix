@@ -36,7 +36,7 @@ import { boxFocused } from './composer-state.ts';
 import { nativeBridge, warmSession, type SwitchState } from './native-bridge.ts';
 import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, firstDraft, forMain, goOnTyping, hearLead, heldSends, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, mayHaveArrived, LEAD,
   leaveConversation, leaveTyping, loseTouch, nameTargets, needsTeam, openFirst, placeTyped, restoreDrafts, returnFirst, reviseDraft, sendOut, sendTurnsBy, setAside, standFor, takeHeld,
-  takeOut, takeUnsent, typedOf, waitTurn, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+  takeOut, takeUnsent, typedOf, underWay, waitTurn, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
   type ReturnedCard, type Sent, type TerminalDrafts } from './draft-handoff.ts';
 import { heldFirstMessage, takeFirstMessage, watchFirstMessage } from '../../shared/first-message.ts';
 import { hasContent, nativeEntries, nativePending, nextQueued, recipientsNow, roomMessages, runningStep, sentMessages, shellRound, wentOn, type NativePending, type Recipients,
@@ -363,6 +363,18 @@ function unquoted(message: string) {
   const { quote, who, rest } = splitQuote(message);
   return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: message, quote: null };
 }
+// What the lead gets of a draft: its words under its quote, with the marks the box showed where the lead is marked, and its pictures, video and files.
+function leadMessage(draft: Draft) {
+  const { quote, targets } = draft, lead = targets.filter(target => target.lead), marks = lead.length ? [...lead, ...targets.filter(target => !target.lead)] : [];
+  return together(draft, quoted({ quote, text: leadMarked(marks.map(({ name }) => name), draft.text.trim()) }));
+}
+// What the page before sent and main has said nothing of (underWay), as the view had it. Main's word takes it away as it does any other: in the conversation once it is there,
+// and hidden once it is a draft again. One whose receipt is here already is in the conversation, or soon a draft, and is not drawn.
+const sentBeforeReload = (terminalId: string, { receipts }: NativeModel) => underWay(terminalId).flatMap(({ messageId: id, at, draft }): SentMessage | [] => {
+  if (toldBy(receipts[id])) return [];
+  const { text, images } = leadMessage(draft), { missing } = draft;
+  return { id, text, at, images: images.length ? images : undefined, ...(missing && { missing }) };
+});
 const TALK_WAIT_MS = 10_000;
 // The owner's messages of a conversation, each as its draft had it.
 const ownerSaid = (entries: readonly ConversationEntry[]) =>
@@ -522,7 +534,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // it went: the draft is in the box again, and nobody asked for that to go.
   const pressAt = useRef(0), commanded = useRef<{ at: number; left: Draft | null }>({ at: 0, left: null });
   const takeCommand = () => { if (walk.current === null) edit(''); else settle(); commanded.current.left = draftsOf(terminalId).box; };
-  const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
+  const [sent, setSent] = useState(() => sentBeforeReload(terminalId, model)), [error, setError] = useState<string | null>(null);
   // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
   const [{ RoomHistory, RoomLiveSource }] = useState(() => ({ RoomHistory: roomHistory.now(), RoomLiveSource: roomLiveSource.now() }));
   const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]), [receipts, setReceipts] = useState(NO_RECEIPTS);
@@ -754,7 +766,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (!bridge) { answerSend(sending, LEAD, 'refused'); return false; }
     setError(null);
     // One held for a move waits among the unsent ones, not in the conversation it leaves.
-    if (!sending.move) setSent(list => [...list, { id, text: value, images: pictures.length ? pictures : undefined, at: Date.now() }]);
+    if (!sending.move) setSent(list => [...list, { id, text: value, images: pictures.length ? pictures : undefined, at: sending.at }]);
     const result = await bridge.send(terminalId, sessionId, id, value, pictures.length ? pictures : undefined, ...(sending.move ? [sending.move] as const : [])).catch(failure);
     const problem = refusalWords(result, sending.move ? agentLabel(sending.move.agent) : agent);
     if (problem !== null) setSent(list => list.filter(message => message.id !== id));
@@ -832,14 +844,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   // Sends a draft that is in no box and no list any more, to all it is for.
   const goOut = async (draft: Draft, to: Sent['move'], goBack: () => void) => {
-    const { quote: of, targets: marks } = draft, value = draft.text.trim(), lead = marks.some(target => target.lead), roles = marks.filter(target => !target.lead);
-    const words = quoted({ quote: of, text: value });
-    const marked = quoted({ quote: of, text: leadMarked(lead ? [...marks.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
+    const { quote: of, targets: marks } = draft, lead = marks.some(target => target.lead), roles = marks.filter(target => !target.lead);
+    const words = quoted({ quote: of, text: draft.text.trim() });
     const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(wayOf)];
     offerFile(draft.id, null);
     const { images: pictures, text: noted } = together(draft, words), sending = sendOut(terminalId, sessionId, draft, ways, undefined, to);
     follow(to);
-    const going = [ways.includes(LEAD) && post(sending, together(draft, marked).text, pictures), roles.length > 0 && talk(sending, noted, pictures, roles, lead)];
+    const going = [ways.includes(LEAD) && post(sending, leadMessage(draft).text, pictures), roles.length > 0 && talk(sending, noted, pictures, roles, lead)];
     if (!(await Promise.all(going)).some(Boolean)) goBack();
   };
   // What goes now waits in the window for the lead this conversation moves to: until main names that lead's access (move), and behind what waits here already.

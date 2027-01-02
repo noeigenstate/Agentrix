@@ -9,10 +9,10 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type { ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, RoutingStop, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace } from '../../shared/types';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
-  allowedEffortsFor, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
+  ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignListed, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
   firstRefusal, getSlot, isAvailable, mergeDraft, modelRow, seatOf, sameRoleConfig, saveSeats, startScope, swapSlots, agentOfModel, moveRole,
   displayedSeat, seatSettingText, keepSeat, listReadFailed, runningFast, savedDigest, withSavedDigest, infoFor, withTemplate, roleChanges, movesLead, draftLeads, isSplit, namedRoles, RESEARCHER,
-  privateDraft, projectDraft, takeQuit, takeTab, teamColumn, unsavedProjects, windowOpens, DISCUSSION, discussionProblem, discussionRefusal, sameDiscussion,
+  privateDraft, projectDraft, takeQuit, takeTab, teamColumn, unsavedProjects, windowOpens,
   type DraftBatch, type DraftMerge, type Drafts, type Edit, type RoleChange, type Scope, type ScopeDraft, type SlotId,
 } from './routing-seats';
 import { adapters, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -278,15 +278,14 @@ const elsewhereText = (change: RoleChange) => change.code === 'access' ? t('权�
 // Takes 恢复默认 back as any batch: what was set since stays. After it a role held nothing, so one set since counts as changed from an empty one.
 function undoReset(config: RoutingConfig, batch: DraftBatch): RoutingConfig {
   const after = Object.fromEntries(Object.keys(batch.before).map(id => [id, config.roles[id] && {}]));
-  const discussion = config.discussion ?? batch.discussion;
-  return { ...undoBatch(config, { ...batch, after }), ...(batch.conductor && { conductor: true }), ...(discussion && { discussion }) };
+  return { ...undoBatch(config, { ...batch, after }), ...(batch.conductor && { conductor: true }) };
 }
 
-// How many roles, with the mode, the order and how researchers discuss, differ between two cleaned drafts.
+// How many roles, with the mode and the order, differ between two cleaned drafts.
 function differences(a: RoutingConfig, b: RoutingConfig) {
   const ids = new Set([...Object.keys(a.roles), ...Object.keys(b.roles)]);
   return [...ids].filter(id => !sameRoleConfig(a.roles[id], b.roles[id])).length + Number(!!a.conductor !== !!b.conductor)
-    + Number(String(a.order ?? '') !== String(b.order ?? '')) + Number(!sameDiscussion(a.discussion, b.discussion));
+    + Number(String(a.order ?? '') !== String(b.order ?? ''));
 }
 
 // A draft's unsaved changes: against what is on its way to main while a save runs, else against what is saved.
@@ -414,7 +413,7 @@ function useMerge({ info, scope, setNotice }: ReturnType<typeof useCatalog>, { d
   const clashes = merge()?.clashes ?? [];
   const nameIn = (configs: RoutingConfig[]) => {
     const roles = configs.flatMap(config => draftRoles(info, config));
-    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id === RESEARCHER ? t('研究员') : id === DISCUSSION ? t('讨论') : id; };
+    return (id: SeatId) => { const role = roles.find(item => item.id === id); return role ? roleName(role) : id === RESEARCHER ? t('研究员') : id; };
   };
   // Each role by the name the owner knows, with what the other save did to it: keeping one's own undoes just that.
   const asked = ({ config, base }: ScopeDraft) => {
@@ -520,11 +519,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
   const researcherMoves = positions.wasSplit && (!positions.split || moves('project', RESEARCHER));
   const teamError = checkTeamRules(roles);
   // As main does, a save judges only the choices the roles hold themselves: one that follows another role's model has none.
-  const readers = enabled.filter(role => role.kind !== 'lead' && roleDefinition(role).access === 'read');
-  const discussion = { readers, problem: discussionProblem(clean.discussion, readers, model => modelRow(catalog, model), model => allowedEffortsFor(model, catalog)),
-    changed: !sameDiscussion(clean.discussion, cleanDraft(info, current.base.config).discussion) };
-  const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles)
-    ?? (discussion.changed ? discussionRefusal(discussion.problem) : null);
+  const refusal = firstRefusal(Object.fromEntries(Object.entries(live).filter(([id]) => config.roles[id]?.model)), catalog, original.roles);
   const createFile = scope === 'project' && !info.routing.remote && info.routing.state === 'absent';
   const { state: routingState, actions } = info.routing;
   const mayOverwrite = scope === 'template' || routingState === 'trusted' || routingState === 'absent' ||
@@ -568,7 +563,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
   const reset = () => {
     store.held[scope] = {};
     const next: RoutingConfig = { roles: {} }, names = namesOf(roles.filter(role => config.roles[role.id]));
-    putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor, discussion: config.discussion });
+    putConfig(next, false, { ...batchOf('set', names, { config, working, team }, next), reset: true, conductor: !!config.conductor });
     setDiscarding(false);
     setNotice(null);
   };
@@ -604,7 +599,7 @@ export function useDraft(source: ReturnType<typeof useCatalog>, props: DraftView
     // Nothing newer can be read, or the file is gone: only a reload goes on.
     outdated: stale && !clash && !current.editing, reload,
     unsaved, hasDrafts: unsaved.project + unsaved.template > 0, asks: unsaved.template > 0 || unsaved.project > 0 && !stays, store, shared, clean, saved: current.base.config,
-    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order || !!clean.discussion, discussion,
+    canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
     discardShown: discarding, setDiscarding, blocked, saveAndClose, modeTurnedOn, modeWithPositions,
     switchMode, setDraft, heldSeats, hold, setConfig, putConfig, changeScope: setScope, reset, save, stay, leave, drop, discard, slow,
   };
@@ -614,7 +609,7 @@ export function routingNames(source: ReturnType<typeof useCatalog>, draft: Retur
   // A temporary replica's memory entries (developer#2) name its base role with the number: 开发 #2.
   const seatName = (id: SeatId) => {
     const base = baseSeatId(id), role = draft.leads.find(item => item.id === base) ?? draft.roles.find(item => item.id === base) ?? source.roles.find(item => item.id === base);
-    return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id === DISCUSSION ? t('讨论') : id;
+    return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id;
   };
   return { seatName };
 }

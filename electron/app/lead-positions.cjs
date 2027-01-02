@@ -159,8 +159,8 @@ function createLeadPositions(host) {
   // Whether the lead owes an alert from the join on. Where such a letter still waits, that work is not over yet and its own turn tells it all.
   function owesEnd({ id, owedBefore }) {
     try {
-      if (POSITIONS.some(position => host.letters.waiting(id, position).some(letter => givesWork(id, letter)))) return false;
-      return owedBefore === true || host.letters.tasks(id).some(({ no, state }) => state === 'working' && fromOwner(id, no));
+      if (POSITIONS.some(position => host.letters.ready(id, position).some(letter => givesWork(id, letter)))) return false;
+      return owedBefore === true || host.letters.tasks(id).some(({ no, state, paused }) => state === 'working' && !paused && fromOwner(id, no));
     }
     catch (error) { host.report(error); return false; }
   }
@@ -234,7 +234,9 @@ function createLeadPositions(host) {
     const project = projectOf(projectId), panes = positionPanes(project);
     if (!project || !letters.length) return;
     if (!panes) {
-      if (!letters.some(letter => givesWork(projectId, letter))) return;
+      // What the owner's Stop paused stays so, and ends in no alert.
+      const paused = new Set(host.letters.paused(projectId).map(({ no }) => no));
+      if (!letters.some(letter => givesWork(projectId, letter) && !paused.has(letter.task))) return;
       host.store.expectCompletion(projectId);
       host.ownerRound(project, conversationPanes(project)[0]);
       return;
@@ -285,7 +287,7 @@ function createLeadPositions(host) {
         else attempt(() => {
           if (host.letters.waiting(project.id, 'researcher').length) host.letters.handOver(project.id);
           // Nothing else brings up what a join left to deliver.
-          if (host.letters.waiting(project.id, 'manager').length) return host.deliverLetters(project.id);
+          if (host.letters.waiting(project.id, 'manager').length || host.letters.paused(project.id).length) return host.deliverLetters(project.id);
         });
       }
       matchSaved(null);

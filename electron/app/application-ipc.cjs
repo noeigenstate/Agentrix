@@ -45,6 +45,8 @@ function registerApplicationIpc(host) {
   registerNativeRequests(host, handle);
   if (host.leadPositions) for (const action of ['split', 'join']) handle(`positions:${action}`, projectId => host.leadPositions[action](projectId));
   if (host.stopManager) handle('project:stop-manager', projectId => host.stopManager(projectId));
+  if (host.resumeTask) handle('project:resume-task', (projectId, no) => host.resumeTask(projectId, no));
+  if (host.goOn) handle('project:go-on', projectId => host.goOn(projectId));
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
   registerAgentsIpc({ handle, agents, openExternal: openOutside, getSession: id => sessions.get(id), findProject,
@@ -137,7 +139,7 @@ function registerCallFile(host, handle) {
   });
 }
 
-function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions, releaseProjectMemory, letters, teamFolders }, id) {
+function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, schedules, sessions, nativeSessions, releaseProjectMemory, letters, teamFolders }, id) {
   const leaving = store.projects?.find(project => project.id === id);
   ciWatch?.cancelProject(id);
   ownerDecisionsOf(sessions)?.clearProject(leaving, true);
@@ -146,6 +148,7 @@ function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, s
   clearDispatchAccount(id);
   nativeSessions?.forgetProject?.(id);
   store.remove(id);
+  schedules?.removeProject(id);
   // The memory thread lets go of the project's database connections and file watches; opening the project again opens them anew.
   if (leaving) void releaseProjectMemory?.(leaving);
   letters?.remove(id);

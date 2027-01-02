@@ -15,7 +15,7 @@ const ROLE_TOOLS = ['start_role', 'start_roles', 'discuss', 'suggest_scope', 'wa
 // The project record tools served beside them: the lead's (LEAD_MEMORY, with watch_ci and cancel_ci_watch: a CI run watched in the background until it
 // ends) and a role's own (ROLE_MEMORY and finish_role). A step says what it looks up or records; it tells no role run.
 const RECORD_TOOLS = ['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
-  'file_history', 'check_result', 'my_task', 'update_my_task', 'propose_memory', 'settle_memory', 'finish_role'] as const;
+  'file_history', 'check_result', 'my_task', 'update_my_task', 'propose_memory', 'settle_memory', 'schedule', 'finish_role'] as const;
 const TOOLS: readonly string[] = [...ROLE_TOOLS, ...RECORD_TOOLS];
 export type RoleTool = typeof ROLE_TOOLS[number] | typeof RECORD_TOOLS[number];
 // What a call's arguments name: the seat and title (start_role, plan_task), the run ids (the other role tools), or what a record step looks up
@@ -162,6 +162,7 @@ function recordLine(role: RoleCall, names: SeatNames, t: Translate) {
     case 'update_my_task': return t('更新任务状态');
     case 'propose_memory': return title ? t('提交待核实记录：{title}', { title }) : t('提交待核实记录');
     case 'settle_memory': return t('整理团队记忆');
+    case 'schedule': return t('安排定时任务');
     default: return t('交回最终结果');
   }
 }

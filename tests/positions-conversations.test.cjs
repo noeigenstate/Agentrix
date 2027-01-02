@@ -22,14 +22,17 @@ const RESEARCHER = 'r', MANAGER = 'p';
 
 function letterBox() {
   const rows = [];
-  return { rows, waiting: (_project, to) => rows.filter(row => row.to === to && row.state === 'waiting').sort((a, b) => !!b.first - !!a.first),
+  const box = { rows, waiting: (_project, to) => rows.filter(row => row.to === to && row.state === 'waiting').sort((a, b) => !!b.first - !!a.first),
     started(_project, ids) { for (const row of rows) if (ids.includes(row.id)) row.state = 'delivered'; },
+    ready: (project, to) => box.waiting(project, to).filter(row => !row.paused), paused: () => rows.filter(row => row.kind === 'task' && row.paused),
+    pause() { for (const row of rows) if (row.to === 'manager' && (row.kind === 'task' || row.state === 'waiting')) row.paused = true; },
     noticeText: letters => letters.map(letter => `[Agentrix] ${letter.text}`).join('\n'),
     add(to, kind, text, more = {}) {
       const row = { id: randomUUID(), no: rows.length + 1, from: to === 'manager' ? 'researcher' : 'manager', to, kind, text, at: 1000, state: 'waiting', ...more };
       rows.push(row);
       return row;
     } };
+  return box;
 }
 
 function app(t, { letters = letterBox(), directory, positions = { researcher: RESEARCHER, manager: MANAGER }, holdTurns = false, holdStart, agent = 'codex' } = {}) {
@@ -186,7 +189,7 @@ test('words to the Researcher leave a working manager alone, and a stop reaches 
   const manager = a.live(MANAGER);
   await a.say(RESEARCHER, 'how is it going?');
   assert.deepEqual([manager.sent.length, manager.stops, a.router.rest(MANAGER)], [1, 0, 'turn']);
-  letters.add('manager', 'task', 'waited', { owner: [{ text: 'old', images: [] }] });
+  letters.add('manager', 'task', 'waited', { title: 'Waited', owner: [{ text: 'old', images: [] }] });
   assert.equal((await a.stopPosition(MANAGER, 'manager')).stopped, true);
   assert.deepEqual([manager.stops, a.live(RESEARCHER).stops], [1, 0]);
   letters.add('manager', 'word', 'advice');
@@ -194,7 +197,10 @@ test('words to the Researcher leave a working manager alone, and a stop reaches 
   assert.equal(manager.sent.length, 1);
   letters.add('manager', 'task', 'again', { owner: [{ text: 'go on', images: [] }] });
   await a.deliverLetters(MANAGER);
-  assert.equal(manager.sent[1].text, '[Agentrix] waited\n[Agentrix] advice\n[Agentrix] again');
+  const [told, paused] = manager.sent[1].text.split('\n\n');
+  assert.equal(told, '[Agentrix] advice\n[Agentrix] again', 'what waited at the stop stays');
+  assert.match(paused, /Paused by the owner's Stop: [^]*task 2 "Waited"\. Do not touch them/);
+  assert.equal(letters.rows[1].state, 'waiting');
 });
 
 test('a stop holds over an app restart, and the stop button on the page counts as one', async t => {

@@ -268,12 +268,19 @@ export type Told = DeliveryTold;
 // answer to the call is in of.
 // resendOf: the room's message the roles' one sends again, for main to mark it (RoomSendInput). left: the terminal is in another conversation since (leftBehind).
 // cut: the page that made the call is gone, so its answer never comes.
+// at: when it went out, for its place in the conversation when it is drawn again (underWay).
 // move: the lead's message was sent during a move to another CLI, for the one named here: main holds it until the move is over (heldSends).
-export type Sent = { terminalId: string; showing: number; session: string; draft: Draft; messageId: string; roomId: string; ways: Map<string, Told | 'pending'>;
+export type Sent = { terminalId: string; showing: number; session: string; at: number; draft: Draft; messageId: string; roomId: string; ways: Map<string, Told | 'pending'>;
   answered: Set<string>; resendOf?: string; left?: true; cut?: true; move?: ShownTarget };
 const sendsOf = (terminalId: string) => sends.get(terminalId) ?? [];
 // Whether the lead's message went out as a send of this window, whose record tells what becomes of it.
 export const isRecorded = (terminalId: string, messageId: string) => sendsOf(terminalId).some(send => send.messageId === messageId);
+// The lead's messages a page before sent and nobody has answered for yet (cut), the oldest first: the view drawn anew shows them as on their way from here, and sends none.
+// One held for a move is in the unsent list (heldSends).
+export function underWay(terminalId: string) {
+  lookUp(terminalId);
+  return sendsOf(terminalId).filter(({ cut, move, ways }) => cut && !move && ways.get(LEAD) === 'pending');
+}
 const isOf = (send: Sent) => ({ from }: Draft) => from?.send === send;
 const everyDraft = (terminalId: string) => { const { box, unsent } = draftsOf(terminalId); return [box, ...unsent]; };
 // Whether main may still change something by it: a way it did not settle yet, or a draft of it. The lead can refuse even what was delivered to it, in its session.
@@ -316,7 +323,7 @@ export function takeHeld(send: Sent) {
 function recordOf(terminalId: string, session: string, { from, why, doubt, waits, first, notRead, unread, stands, gone, unchecked, ...draft }: Draft,
   ways: readonly string[], roomId: string = crypto.randomUUID(), messageId: string = crypto.randomUUID()): Sent {
   lookUp(terminalId);
-  const send: Sent = { terminalId, showing: showingOf(terminalId), session, draft, messageId, roomId,
+  const send: Sent = { terminalId, showing: showingOf(terminalId), session, at: Date.now(), draft, messageId, roomId,
     ways: new Map(ways.map(way => [way, 'pending'])), answered: new Set() };
   if (!terminalGone(terminalId)) sends.set(terminalId, [...sendsOf(terminalId).filter(other => lives(other)), send]);
   return send;
@@ -682,8 +689,8 @@ type KeptCopy = { box: KeptDraft; unsent: KeptDraft[]; hidden: string[]; again: 
 function copyOf(terminalId: string): KeptCopy {
   const typed = typedBack.get(terminalId);
   const { box, unsent, hidden, again, alone } = draftsOf(terminalId), linked = [...new Set([box, ...unsent].flatMap(({ from }) => from?.send ?? []))];
-  const keptSend = ({ session, draft, messageId, roomId, answered, resendOf, left, move }: Sent, ways: KeptSend['ways']): KeptSend =>
-    ({ session, draft: keptDraft(draft), messageId, roomId, answered: [...answered], resendOf, left, move, ways });
+  const keptSend = ({ session, at, draft, messageId, roomId, answered, resendOf, left, move }: Sent, ways: KeptSend['ways']): KeptSend =>
+    ({ session, at, draft: keptDraft(draft), messageId, roomId, answered: [...answered], resendOf, left, move, ways });
   // The end of the page or of the app ends every read and every wait, so the draft says there what it lacks and why it stands. reading: how many are read now, which alone
   // holds an update up; whoever takes the copy counts those as not read (ended).
   const lostOf = ({ id, unread }: Draft) => readsOf(id).length ? { reading: countRead(readsOf(id)), unread: [...unread ? [unread] : [], ...readsOf(id).map(({ lost }) => lost)].join('\n') } : {};

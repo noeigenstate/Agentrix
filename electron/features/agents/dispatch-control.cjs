@@ -117,6 +117,8 @@ const DISCUSSION_VALUES = { count: Number.isSafeInteger, members: fewOf(shortTex
 const discussionField = (key, value) => Object.hasOwn(DISCUSSION_VALUES, key) && DISCUSSION_VALUES[key](value);
 function leadPayload(method, payload) {
   if (Object.hasOwn(LETTER_FIELDS, method)) return Object.entries(payload).every(([key, value]) => LETTER_FIELDS[method].includes(key) && LETTER_VALUES[key](value));
+  // The jobs check every field themselves and refuse in words (schedules/index.cjs request).
+  if (method === 'schedule') return true;
   if (method === 'discussion.plan') return Object.entries(payload).every(([key, value]) => discussionField(key, value));
   if (method === 'team.edit') {
     return Object.entries(payload).every(([key, value]) => typeof value === 'string' || value === null && Object.hasOwn(DISCUSSION_VALUES, key) || discussionField(key, value));
@@ -131,7 +133,7 @@ function leadPayload(method, payload) {
 }
 
 // A lead control connection makes one request for its own pane. Only the desktop can bind a waiver or a team change to its conversation.
-async function leadRequest(ciWatch, letters, lead, { method, payload = {} }) {
+async function leadRequest({ ciWatch, letters, schedules }, lead, { method, payload = {} }) {
   if (Object.hasOwn(LETTER_FIELDS, method)) {
     const desk = typeof letters === 'function' ? letters() : letters;
     return desk?.[method.slice('letters.'.length)](lead, payload) ?? { available: false, reason: 'letters_unavailable' };
@@ -140,6 +142,7 @@ async function leadRequest(ciWatch, letters, lead, { method, payload = {} }) {
     if (lead.position === 'manager') return { refused: 'Only the Researcher brings researchers together: start a read-only member with start_role instead.' };
     return lead.planDiscussion?.(payload) ?? { available: false, reason: 'discussion_unavailable' };
   }
+  if (method === 'schedule') return schedules?.()?.request(lead, payload) ?? { available: false, reason: 'schedules_unavailable' };
   if (lead.position === 'researcher' && method !== 'team.edit') {
     return { available: false, reason: 'position_refused', refused: 'The Researcher does not do this: hand it to the Engineering Manager with hand_over.' };
   }
@@ -159,12 +162,14 @@ async function leadRequest(ciWatch, letters, lead, { method, payload = {} }) {
 // receives it, so a local helper names a worker's account as main does; an SSH host's account keeps its own channel.
 // ciWatch: the CI watch service, or a function returning it, for leadControl registrations; without it they read unavailable.
 // letters: the letter desk (native-session/letters.cjs createLetterDesk), or a function returning it, for the letters.* requests.
+// schedules: returns the scheduled jobs (schedules/index.cjs createSchedules), for the schedule request of any lead.
 // accept(socket, registration, via): `via`, an SSH pane's channel (ssh/control-tunnel.cjs) the run binds to in place of the pane's
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 // `pushMs`: how long a pushed control waits for the helper's answer before its caller hears `unknown`.
-function createDispatchControl({ resolveRun, ciWatch, letters, accountKey, now = Date.now, pushMs = 3000 }) {
+function createDispatchControl({ resolveRun, ciWatch, letters, schedules, accountKey, now = Date.now, pushMs = 3000 }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
   const drains = new Set(), disconnects = new Set(), receiptTimers = new Map();
+  const leaving = new AbortController();
   let server, address, socketDirectory, closed = false;
   function clearReceiptTimer(runId) {
     const timer = receiptTimers.get(runId);
@@ -260,7 +265,7 @@ function createDispatchControl({ resolveRun, ciWatch, letters, accountKey, now =
         if (!leadPayload(value.method, value.payload ?? {})) {
           return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
         }
-        const result = await leadRequest(ciWatch, letters, client.lead, { method: value.method, payload: value.payload ?? {} })
+        const result = await leadRequest({ ciWatch, letters, schedules }, client.lead, { method: value.method, payload: value.payload ?? {} })
           .catch(() => ({ available: false,
             reason: { 'risk.waive': 'risk_check_failed', 'team.edit': 'team_edit_failed', 'discussion.plan': 'discussion_failed' }[value.method] ?? 'ci_watch_failed' }));
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
@@ -349,6 +354,9 @@ function createDispatchControl({ resolveRun, ciWatch, letters, accountKey, now =
   }
   return {
     accept,
+    // Aborted as the app begins to quit (leave), before close: a broker then tells no role's helper what the quit does to its session.
+    leaving: leaving.signal,
+    leave() { leaving.abort(); },
     async listen() {
       if (server) return { address };
       const name = `agx-control-${randomUUID()}`;

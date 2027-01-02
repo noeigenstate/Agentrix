@@ -22,9 +22,7 @@ test('the working hammer moves with the other paced marks, a whole step of 40 ms
 });
 
 test('the hammer strikes as it did every 600 ms: up to 24 degrees back at 200, down to 16 at 320, held to 440, then home', () => {
-  const angles = new Map(strike.flatMap(({ selector, properties }) =>
-    selector.split(', ').map(at => [Math.round(parseFloat(at) * 60), parseFloat(properties.transform.slice('rotate('.length))])));
-  const one = { 0: 0, 40: -1.8, 80: -7.2, 120: -14.9, 160: -21.2, 200: -23.9, 240: -16.8, 280: 7.8, 320: 16, 480: 13.3, 520: 7.3, 560: 1.9 };
-  const ten = Array.from({ length: 10 }, (_, strike) => Object.entries(one).map(([at, angle]) => [strike * 600 + Number(at), angle])).flat();
-  assert.deepEqual([...angles].sort(([a], [b]) => a - b), [...ten, [6000, 0]]);
+  const angles = strike.flatMap(({ selector, properties }) => selector.split(', ').map(at => [Math.round(parseFloat(at) * 6), parseFloat(properties.transform.slice('rotate('.length))]));
+  const one = { 0: 0, 40: -1.8, 80: -7.2, 120: -14.9, 160: -21.2, 200: -23.9, 240: -16.8, 280: 7.8, 320: 16, 480: 13.3, 520: 7.3, 560: 1.9, 600: 0 };
+  assert.deepEqual(angles.sort(([a], [b]) => a - b), Object.entries(one).map(([at, angle]) => [Number(at), angle]));
 });

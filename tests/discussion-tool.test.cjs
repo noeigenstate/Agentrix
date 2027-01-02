@@ -27,7 +27,8 @@ test('a discussion asks main for its people and starts one read-only role for ea
   assert.match(discussion?.id ?? '', /^[\da-f-]{36}$/, 'the page knows by it which runs belong together');
   assert.deepEqual([discussion.of, [...discussion.question].length <= 200, discussion.question.startsWith('Should the list be paged or scrolled?')], [2, true, true]);
   assert.deepEqual(roles.map(role => [role.seat, role.readOnly, role[ROUTE], Object.keys(role)]), people.map(({ seat, ...route }) => [seat, true, { ...route, discussion }, ['seat', 'title', 'brief', 'readOnly']]));
-  assert.match(roles[1].title, /^Discussion 2\/2: Should the list be paged or scrolled\?/);
+  assert.equal(roles[1].title, roles[0].title);
+  assert.ok(roles[1].title.startsWith('Should the list be paged or scrolled?'), 'the topic alone, in the owner’s language');
   assert.ok(roles[1].title.length <= 80);
   assert.ok(roles[0].brief.endsWith(question));
   for (const words of [/on their own/, /recommendation first/i, /file and line/, /could not check/,

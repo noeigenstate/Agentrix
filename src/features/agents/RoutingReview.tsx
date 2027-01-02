@@ -24,7 +24,6 @@ const errors: Record<string, string> = {
   'invalid-model': '这个角色不能使用所选模型。',
   'invalid-effort': '此模型不支持这个思考强度。',
   'fast-not-allowed': '此模型不支持快速模式。',
-  'discussion-number': '讨论要 2 到 12 人；分了几个模型时，每个模型都要有人数，加起来就是总人数。',
   'role-text': '角色文字无效，或已启用角色的名称重复。',
   'lead-locked': '总指挥必须保留。',
   'ultracode-not-allowed': 'Ultracode 只支持 Claude 总指挥，而且只能设为开或关。',

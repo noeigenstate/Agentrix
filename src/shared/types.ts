@@ -32,6 +32,8 @@ export type Project = {
   positions?: PositionPanes | null;
   // What the manager of two positions works on (electron/app/manager-work.cjs); null or absent with one lead.
   work?: ManagerWork | null;
+  /** Work the last quit cut off, or that could not go on by itself in time: it waits for goOn (electron/app/carry-on.cjs). */
+  heldWork?: { at: number; reason: 'quit' | 'late' } | null;
 };
 // A message an agent opened with the owner's @ (@主人 / @Owner) that the owner has not answered yet (electron/app/owner-decisions.cjs): its id
 // (terminal:<pty>:<entry>, native:<session>:<item>, role:handback:<run> or role:message:<id>), when it came, its paragraph and who said it. Main
@@ -45,12 +47,13 @@ export type OwnerQuestion = { id: string; projectId: string; terminalId: string;
   task: number | null };
 // The tasks handed to the manager, the oldest first, each with the member runs started for it; a run continued or tried again is one part. no: null for the
 // work begun before the lead was split and runs that name no task. since: when its state last changed. waiting: never begun. question, objection: the two leads
-// are settling it; the owner is asked only where `asks` names a question, the oldest OwnerQuestion on it that is open and not written. letter: the newest letter on
+// are settling it; paused: the owner's Stop of the manager holds it, since then, until the owner resumes it;
+// the owner is asked only where `asks` names a question, the oldest OwnerQuestion on it that is open and not written. letter: the newest letter on
 // it. files: what its members and the manager itself changed, relative to the project, sorted, 200 at most; fileCount: how many there are; filesPartial: some
-// may be missing.
+// may be missing. unheard: the manager asks it while the owner has the Researcher stopped, so nobody reads it before the owner speaks.
 export type WorkPart = { runId: string; seat: string; title: string; state: 'waiting' | 'working' | 'done' | 'failed' | 'stopped'; startedAt: number; endedAt: number | null };
-export type WorkTask = { no: number | null; title: string; state: 'waiting' | 'working' | 'question' | 'objection' | 'done' | 'failed'; at: number | null; since: number | null;
-  last: { status: string; text: string; at: number } | null; parts: WorkPart[];
+export type WorkTask = { no: number | null; title: string; state: 'waiting' | 'working' | 'question' | 'objection' | 'paused' | 'done' | 'failed'; at: number | null; since: number | null;
+  last: { status: string; text: string; at: number; unheard?: boolean } | null; parts: WorkPart[];
   asks: string | null; letter: string | null; files: string[]; fileCount: number; filesPartial?: boolean };
 export type ManagerWork = { tasks: WorkTask[] };
 // A document, page or video an agent wrote, as its card in the reading view shows it.
@@ -565,6 +568,10 @@ type Bridge = {
   // Stops the Engineering Manager and every member it started, also while its own turn is over. Answers once the stop is kept and each was asked, not once
   // each has ended; an error names in the owner's words what did not stop.
   stopManager(projectId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** The owner's click on “Go on”: every conversation of the project that waits since the last quit goes on with its work. */
+  goOn(projectId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  // Lets one task of the manager that a Stop paused go on, by its number; the other paused ones stay so. One that is not paused is left as it is.
+  resumeTask(projectId: string, no: number): Promise<{ ok: true } | { ok: false; error: string }>;
   // The pane's earlier conversations, before the segment that runs now (src/features/room).
   room: RoomHistoryApi;
   nativeSession: {

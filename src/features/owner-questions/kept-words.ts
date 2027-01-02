@@ -1,23 +1,24 @@
 // What the owner has begun to answer and not sent, by the key of its card. Every project's column has cards of its own for the same questions, and a folded card
-// draws no field: what is typed stands here, in memory alone, until its question goes. A secret one goes too once no column is on screen, where nothing would
-// tell that its question has gone.
+// draws no field: what is typed stands here, in memory alone, until its question goes. Once the column has shown a request, its card in the conversation
+// has the same work: an answer on its way shuts both and half an answer is in both. A secret one goes too once neither a column nor that card is on screen, where nothing would tell that its
+// question has gone.
 import { useSyncExternalStore } from 'react';
 import type { RequestWork } from '../native-session/NativeRequestCard';
 
 const words = new Map<string, string>(), works = new Map<string, { work: RequestWork; secret: boolean }>(), listeners = new Set<() => void>();
-const follow = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+export const followWork = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const tell = () => listeners.forEach(listener => listener());
 
 export function useWords(key: string) {
   const now = () => words.get(key) ?? '';
-  return useSyncExternalStore(follow, now, now);
+  return useSyncExternalStore(followWork, now, now);
 }
 export function keepWords(key: string, text: string) { words.set(key, text); tell(); }
 
 export const workOf = (key: string) => works.get(key)?.work;
 export function useWork(key: string) {
   const now = () => workOf(key);
-  return useSyncExternalStore(follow, now, now);
+  return useSyncExternalStore(followWork, now, now);
 }
 export function keepWork(key: string, secret: boolean, change: (now: RequestWork | undefined) => RequestWork) { works.set(key, { work: change(workOf(key)), secret }); tell(); }
 
@@ -27,11 +28,23 @@ export function keepOnly(keys: ReadonlySet<string>) {
 }
 
 let columns = 0;
+const inConversation = new Set<string>();
+function dropSecrets() {
+  if (!columns) for (const [key, kept] of works) if (kept.secret && !inConversation.has(key)) kept.work = { ...kept.work, drafts: {} };
+}
+/** A request's card stands in its conversation until the answer is called. */
+export function cardShown(key: string) {
+  inConversation.add(key);
+  return () => {
+    inConversation.delete(key);
+    dropSecrets();
+  };
+}
 /** A column is on screen until the answer is called. From one project to the next the other column follows at once. */
 export function columnShown() {
   columns++;
   return () => {
     columns--;
-    queueMicrotask(() => { if (!columns) for (const kept of works.values()) if (kept.secret) kept.work = { ...kept.work, drafts: {} }; });
+    queueMicrotask(dropSecrets);
   };
 }

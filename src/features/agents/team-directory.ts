@@ -3,7 +3,7 @@
 // calls of roles outside the enabled team as 临时 members at the end. Pure apart from the small in-memory stores at the bottom (the unread marks
 // and the read of the team), so the tests drive it directly. Nothing here writes project.unread or touches completion notifications.
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { SeatsInfo, TeamRole } from '../../shared/types';
+import type { Phase, RunStepsChange, SeatsInfo, TeamRole } from '../../shared/types';
 import { callModelName } from '../../shared/call-model-name';
 import { knownTime } from '../../shared/time.ts';
 import { memberMark, stuckMinutes, timeRuns, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
@@ -149,21 +149,33 @@ export function seatModel(info: SeatsInfo | null | undefined, seat: string) {
 }
 
 // ---- unread replies: this window's own marks, never the project's unread count ---------------------------------------------------------
-// A reply is unread when it finished after the directory first saw the project and after the owner last looked at that member. Opening the
-// member's window counts as looking.
-const since = new Map<string, number>(), seen = new Map<string, number>(), listeners = new Set<() => void>();
+// A reply is unread when it finished after the owner last looked at that member. Opening the member's window counts as looking. Kept over restarts in this
+// window's storage, by project, so what ended while the project or the window was closed is unread too. since: of a project not kept yet, when the page began.
+type Looked = { since: number; seats: Readonly<Record<string, number>> };
+const LOOKED = 'agentrix:seen-members:', PAGE_BEGAN = Date.now(), looked = new Map<string, Looked>(), listeners = new Set<() => void>();
 let version = 0;
-const seenKey = (projectId: string, seat: string) => JSON.stringify([projectId, seat]);
-export const watchedSince = (projectId: string, now = Date.now()) => { if (!since.has(projectId)) since.set(projectId, now); return since.get(projectId)!; };
+function keepLooked(projectId: string, next: Looked) {
+  looked.set(projectId, next);
+  try { window.localStorage.setItem(LOOKED + projectId, JSON.stringify(next)); } catch { /* Refused: known until the window closes. */ }
+}
+export function watchedSince(projectId: string) {
+  if (!looked.has(projectId)) {
+    let saved: Partial<Looked> | null = null;
+    try { saved = JSON.parse(window.localStorage.getItem(LOOKED + projectId) ?? 'null'); } catch { /* Unreadable or no storage: as a project not seen before. */ }
+    keepLooked(projectId, { since: saved?.since ?? PAGE_BEGAN, seats: saved?.seats ?? {} });
+  }
+  return looked.get(projectId)!.since;
+}
+const lookedAt = (projectId: string, seat: string) => looked.get(projectId)?.seats[seat] ?? -Infinity;
 export function isUnread(projectId: string, seat: string, finished: CallRow) {
   const ended = finished.item.endedAt;
-  if (ended == null) return false;
-  return ended > Math.max(since.get(projectId) ?? Infinity, seen.get(seenKey(projectId, seat)) ?? -Infinity);
+  return ended != null && ended > Math.max(looked.get(projectId)?.since ?? Infinity, lookedAt(projectId, seat));
 }
-export function markSeen(projectId: string, member: Member) {
+export function markSeen(projectId: string, member: Pick<Member, 'seat' | 'finished'>) {
   const ended = member.finished?.item.endedAt;
-  if (ended == null || (seen.get(seenKey(projectId, member.seat)) ?? -Infinity) >= ended) return;
-  seen.set(seenKey(projectId, member.seat), ended);
+  if (ended == null || lookedAt(projectId, member.seat) >= ended) return;
+  const since = watchedSince(projectId);
+  keepLooked(projectId, { since, seats: { ...looked.get(projectId)!.seats, [member.seat]: ended } });
   version++; listeners.forEach(listener => listener());
 }
 const subscribeSeen = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -184,4 +196,23 @@ export function useDirectorySeats(projectId: string, terminalId: string | undefi
   const [listener] = useState(() => (next: SeatsInfo | null, ok: boolean) => { if (ok) setInfo(next); });
   useEffect(() => followSeats(projectId, terminalId ?? null, listener), [projectId, terminalId, listener]);
   return info;
+}
+
+// The phase each run is in, as main tells it with the run's steps (run-steps:changed), heard by one listener from the first row at work on; a run that
+// ended has none. Nothing is read for it: one that began before has its phase with its next step.
+const phases = new Map<string, Phase>(), phaseListeners = new Set<() => void>();
+let stopPhases: (() => void) | undefined;
+function hearPhase({ runId, current }: RunStepsChange) {
+  if ((phases.get(runId) ?? null) === current) return;
+  if (current) phases.set(runId, current); else phases.delete(runId);
+  phaseListeners.forEach(listener => listener());
+}
+export function subscribePhases(listener: () => void) {
+  stopPhases ??= window.agentrix.onRunSteps?.(hearPhase);
+  phaseListeners.add(listener);
+  return () => { phaseListeners.delete(listener); };
+}
+export function useRunPhase(runId: string): Phase | null {
+  const read = () => phases.get(runId) ?? null;
+  return useSyncExternalStore(subscribePhases, read, read);
 }

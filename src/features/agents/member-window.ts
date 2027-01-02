@@ -77,7 +77,7 @@ export function taskState(row: CallRow | null, view: RunView | null): TaskState 
 // work in the waiting colour, never a failure.
 export const leftOpenStep = (run: object | null | undefined) => !!run && 'openStep' in run && run.openStep === true;
 export const openStepWord = (t: Translate) => t('已交回，有一步等确认');
-export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: WAIT_WORDS.permission, done: '完成', failed: '未完成', stopped: '已停止' };
+export const STATE_WORDS: Record<TaskState, string> = { starting: '启动中', running: '运行中', waiting: WAIT_WORDS.permission, done: '完成', failed: '失败', stopped: '已停止' };
 // The run's state in words; a held one says what it waits for.
 export const heldFor = (row: CallRow | null) => row && isLiveRow(row) ? row.item.waitingFor ?? null : null;
 export function stateText(row: CallRow | null, state: TaskState, t: Translate, open = leftOpenStep(row?.item)) {

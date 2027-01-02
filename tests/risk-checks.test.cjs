@@ -99,7 +99,7 @@ async function pane(t, readRoleReceipt) {
     checkers: seats => { fresh = seats; }, get s() { return s; }, get tools() { return tools; }, state: () => JSON.parse(fs.readFileSync(file)),
     begin: (source = 'system') => router.send('pane', s.nativeRuntimeSessionId, { clientMessageId: randomUUID(), text: 'task' }, source),
     end(status = 'completed') { stream.publish('turn.completed', { status }); return sealing; },
-    async launch(name = 'build', wakeAlone = true, { brief = 'Check', readOnly = name === 'inspect', title = 'Task', allow = [randomUUID() + '.js'] } = {}) {
+    async launch(name = 'build', wakeAlone = true, { brief = 'Check all changes', readOnly = name === 'inspect', title = 'Task', allow = [randomUUID() + '.js'] } = {}) {
       return (await tools.start_role({ seat: name, title, brief, readOnly, wakeAlone, ...(!readOnly && { allow }) })).id;
     },
     finish(id, value, fields) {
@@ -686,7 +686,7 @@ test('reminders held back while members work go out as one that names every open
     else { await h.begin(); await h.end(); }
     const [text, ...rest] = h.sent.filter(notice);
     assert.deepEqual([rest, ids.map(id => text.includes(id)), isNoticeText(text)], [[], [true, false, true, true, true], true]);
-    assert.match(text, seats.length ? /does not ask for, call waive_check .*Give the rest now, without waiting for other parts, to a readOnly check by inspect or other\./ : /no seat that checks: .*record another review with waive_check/);
+    assert.match(text, seats.length ? /does not ask for, call waive_check .*Give the rest now, without waiting for other parts, to a readOnly check by inspect or other whose brief names their ids in full\./ : /no seat that checks: .*record another review with waive_check/);
     await h.host.resumeRoleBatches(h.s, h.project);
     assert.deepEqual([h.sent.filter(notice).length, h.shown], [1, []]);
     for (let i = 0; i < 3; i++) { await h.begin(); await h.end(); }
@@ -846,10 +846,10 @@ async function parts(t) {
   return { h, ids, open, check: async brief => { await h.finish(await h.launch('inspect', true, { brief }), []); return open(); } };
 }
 
-test('a check settles only the changes its brief asks it to look at, and all of them when it does not say', async t => {
+test('a check settles only the changes its brief ties it to, and none when it does not say', async t => {
   for (const [brief, left] of [
     [ids => `Check run ${ids.store} for data loss. The engine is in src/hub.js.`, ['engine', 'breaker']],
-    [ids => `Check the login. Run ${ids.store} was already checked, skip it.`, ['store']],
+    [ids => `Check the login. Run ${ids.store} was already checked, skip it.`, ['store', 'engine', 'breaker']],
     ['Check only src/store/** and test/store.test.js. Do not review other files.', ['engine', 'breaker']],
     ['只审 src/store/** 这次改动，不做全量重跑，不看仍在并行改写的 src/hub.js 与 src/delivery/**。只报阻断问题。', ['engine', 'breaker']],
     ['Audit only src/hub.js, src/delivery/** (except breaker.js, already checked), src/intake/accept.js. Report blocking problems only.', ['store', 'breaker']],
@@ -858,9 +858,11 @@ test('a check settles only the changes its brief asks it to look at, and all of 
     ['只检查端点保护的状态切换。', ['store', 'engine']],
     ['Check everything except src/store/**.', ['store']],
     ['审查全部改动。引擎在 src/hub.js。', []],
-    ['Check the rewrite for lost data. Settings are read in src/hub.js.', []],
-    ['Check only src/http/** and docs/notes.md.', []],
-    ['Check that accept/runDue keep their order.', []],
+    ['Check all changes except src/store/**.', ['store']],
+    ['Check the rewrite for lost data. Settings are read in src/hub.js.', ['store', 'engine', 'breaker']],
+    ['Check only src/http/** and docs/notes.md.', ['store', 'engine', 'breaker']],
+    ['Check everything in src/http/**.', ['store', 'engine', 'breaker']],
+    ['Check that accept/runDue keep their order.', ['store', 'engine', 'breaker']],
   ]) {
     const { ids, check } = await parts(t);
     assert.deepEqual(await check(typeof brief === 'string' ? brief : brief(ids)), left, String(brief));
@@ -881,12 +883,12 @@ test('checks side by side add up, one that repeats a part settles no other, and 
   await h.end();
   assert.deepEqual(h.sent.filter(notice).map(text => Object.keys(ids).filter(name => text.includes(ids[name]))), [['engine']]);
   await h.restart(); await h.begin();
-  assert.deepEqual(await check('Check'), []);
+  assert.deepEqual(await check('Check all changes'), []);
   await h.end();
   assert.deepEqual([h.sent.filter(notice).length, h.shown], [1, []]);
 });
 
-test('a check settles a change it was asked about that hands back later, and one from a record that kept no files', async t => {
+test('a check settles a change it was asked about that hands back later, but not one from a record that kept no files', async t => {
   const { h, ids, open, check } = await parts(t);
   const late = await h.launch('build', true, { allow: ['src/http/**'] }), endedAt = h.host.now(), old = randomUUID();
   const state = h.state();
@@ -894,11 +896,41 @@ test('a check settles a change it was asked about that hands back later, and one
   h.saveState(state);
   assert.deepEqual(await check('Check only src/http/**.'), ['store', 'engine', 'breaker']);
   await h.finish(late, risks, { endedAt });
-  assert.deepEqual(h.state().rounds.flatMap(round => round.risks).filter(risk => risk.checkedBy).map(risk => risk.id), [old, late]);
-  await h.tools.waive_check({ runIds: Object.values(ids), reason: 'Covered' });
+  assert.deepEqual(h.state().rounds.flatMap(round => round.risks).filter(risk => risk.checkedBy).map(risk => risk.id), [late]);
+  await h.tools.waive_check({ runIds: [...Object.values(ids), old], reason: 'Covered' });
   assert.deepEqual(open().length, 3);
   await h.end();
   assert.deepEqual(h.sent.filter(notice), []);
+});
+
+test('a check that cannot be tied to the open changes brings one more reminder, never a third; one told of other files brings none', async t => {
+  for (const [brief, more] of [['Check', 1], ['Check only src/http/**.', 0]]) {
+    const { h, ids, open, check } = await parts(t), turn = async () => { await h.begin(); await h.end(); };
+    await h.end();
+    await turn(); await turn();
+    assert.deepEqual([h.sent.filter(notice).length, h.shown.length], [1, 1], brief);
+    for (let i = 0; i < 3; i++) {
+      await h.begin();
+      assert.equal((await check(brief)).length, 3, brief);
+      await h.end(); await turn();
+      await h.restart();
+      assert.deepEqual([h.sent.filter(notice).length, h.shown.length], [1 + more, 1], `${brief} ${i}`);
+    }
+    assert.ok(Object.values(ids).every(id => h.sent.filter(notice).at(-1).includes(id)));
+    await h.begin();
+    assert.deepEqual(await check(`Check ${Object.values(ids).join(', ')}`), [], 'open until a check names them');
+    assert.deepEqual(open(), []);
+  }
+});
+
+test('a record of 1.7.6 still reads: what its checks settled stays settled, and its check of no named runs settles nothing more', async t => {
+  const { h, ids } = await parts(t), state = h.state(), [round] = state.rounds, done = randomUUID();
+  round.risks.push({ id: done, endedAt: 1, sent: true, checkedBy: 'old' });
+  round.check = { id: 'old', startedAt: h.host.now() + 100, endedAt: h.host.now() + 100 };
+  h.saveState(state);
+  await h.finish(await h.launch('inspect', true, { brief: 'Check only src/store/**.' }), []);
+  assert.deepEqual(h.state().rounds[0].risks.map(risk => [risk.id, risk.checkedBy === 'old', !!risk.checkedBy]),
+    [[ids.store, false, true], [ids.engine, false, false], [ids.breaker, false, false], [done, true, true]]);
 });
 
 test('a check started with depends_on settles the runs of those tasks', async t => {

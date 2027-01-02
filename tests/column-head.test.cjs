@@ -37,13 +37,14 @@ test('the folder button ends the first line: the conversation’s row, or the ta
   for (const nodes of [two, one]) assert.equal(nodes.some(node => node.type === 'h2' || node.props.children === 'Fixture'), false);
 });
 
-test('the column is 344px wide from 1440px of window and 300px below; the tabs are one bar of equal parts that cuts no word', () => {
+test('the column is 344px wide from 1440px of window and 300px below; the tabs are equal parts over one line, the open one marked on it, and cut no word', () => {
   const files = readCss('src/features/files/files.css'), head = readCss('src/features/files/column-head.css');
   assertRule(files, '.focus-sidebar', { width: '344px', flex: 'none' });
   assert.deepEqual(files.rule('.focus-sidebar', '@media (width < 1440px)'), { width: '300px' });
-  assertRule(files, '.explorer-tabs', { background: 'var(--soft)', padding: 'var(--space-1)', flex: '1 1 100%' });
+  assertRule(files, '.explorer-tabs', { padding: 'var(--space-1)', flex: '1 1 100%' });
   assertRule(files, '.explorer-tabs button', { flex: '1 1 0', 'white-space': 'nowrap' });
-  assertRule(files, '.explorer-tabs button[aria-pressed="true"]', { background: 'var(--bg-selected)', 'font-weight': 'var(--fw-strong)' });
+  assertRule(files, '.explorer-tabs button[aria-pressed="true"]', { background: 'transparent', 'font-weight': 'var(--fw-strong)' });
+  assertRule(files, '.explorer-tabs button[aria-pressed="true"]::after', { height: '2px', background: 'var(--accent-text)' });
   assert.deepEqual(head.declarations.filter(({ value }) => /#[0-9a-f]{3}|rgb/i.test(value)), [], 'only the theme’s colours');
   assertRule(head, '.explorer-foot', { flex: 'none' });
 });

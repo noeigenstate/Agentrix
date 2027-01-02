@@ -12,7 +12,7 @@ const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnostics.cjs');
 const { createStartGate } = require('./start-gate.cjs');
-const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, leadRunFile, readLeadRoles, readLeadTurn,
+const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, leadDiscussion, leadRunFile, readLeadRoles, readLeadRolesSync, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch, watchedLeadRunFile } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, draftLines, runProjectCheck, testScript, noCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
@@ -21,7 +21,7 @@ const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 const { createEventBatcher } = require('./event-batcher.cjs');
 const { namesInputs } = require('./arrivals.cjs');
 const { POSITIONS, positionPanes, positionOf } = require('../../shared/positions.mjs');
-const { createLetterDesk, noticeImages, oneNotice } = require('./letters.cjs');
+const { createLetterDesk, letterName, noticeImages, oneNotice, pausedNote } = require('./letters.cjs');
 const { createCutOffs } = require('./cut-off.cjs');
 
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
@@ -412,8 +412,13 @@ function leadRunState(bootstrap, terminalId, session) {
   } catch { return { hasRuns: true, hasLock: true }; }
 }
 
+// Whether the pane's conversation waits for the owner since the app closed (app/carry-on.cjs).
+const isHeld = (deps, id) => deps.carryOn?.holds(id) === true;
+
 // staysStopped: whether nothing may wake the pane now (createPositions). cutOffs: the members a stop of their lead ended (cut-off.cjs).
-function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCutOffs(deps)) {
+// isPausedRun: whether a member was started for a task the owner has paused (createPositions): its end waits until that one goes on. So does one that the message
+// after a quit still has to name (carry-on.cjs tells).
+function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCutOffs(deps), isPausedRun = () => false) {
   const risks = createRiskChecks(deps, id => roleRunning(deps, id));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
   const absentWatch = new Map();
@@ -668,7 +673,14 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
     try { if (deps.markRoleNotice?.(id, noticeKeyOf(end)) !== false) cutOffs.ended(id, end.event.id); } catch (error) { deps.report(error); }
     end.release?.(false);
   }
+  const isPausedEnd = (id, { system, members, event }) => !system && (members ?? [{ event }]).every(end => isPausedRun(id, end.event.id));
   function holdOwnerStopped(id, s, notice) {
+    if (isPausedEnd(id, notice)) {
+      notice.release?.(false);
+      // It keeps nothing behind it (drainRoleEnds).
+      hold(id, { ...notice, waitsIn: pendingFor(id).round, release: undefined });
+      return true;
+    }
     if (!staysStopped(id) && deps.nativeSessions?.isOwnerStopped?.(id, s.nativeRuntimeSessionId) !== true) return false;
     notice.release?.(false);
     hold(id, { ...notice, release: undefined });
@@ -779,6 +791,7 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
       const key = noticeKeyOf(end), runId = end.event.id;
       if (cutOffs.isEnd(id, end.event)) { dropCutOff(id, end); continue; }
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
+      if (members && isPausedRun(id, runId)) { waiting = true; continue; }
       const result = end.result ?? (!remote && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
       if (changed()) return forward();
       if (!remote && !result && s.bootstrapFile && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) {
@@ -1137,6 +1150,11 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
       const { sending, given } = pendingFor(id), find = names => names.map(lettersOf).find(ids => ids.some(waits)), going = find([...sending]);
       return { ids: going ?? find([...given.values()].flatMap(row => row.names)), sending: !!going };
     },
+    // Whether a notice waits for the pane or is on its way to it: the end of a member, of a whole batch, or a system notice. Those of paused tasks do not count.
+    holdsNotices(id) {
+      const pane = ends.get(id);
+      return !!([...pane?.held.values() ?? []].some(notice => !isPausedEnd(id, notice)) || pane?.resuming.size || pane?.sending.size || systems.get(id)?.size) || batches.has(id);
+    },
     // A letter is to the pane what the owner's own message is to one lead: an occasion for all that waited for that.
     nextRound(id) { const pane = pendingFor(id); pane.round++; pane.tookBack.clear(); },
     pendingRoleEnds: id => ends.get(id)?.held.size ? ends.get(id).held : undefined,
@@ -1246,9 +1264,10 @@ async function openControl(deps, state) {
   const { locateTeam } = deps.loadTeamLocator();
   const { resolveRegistration } = deps.loadDispatchRegistration();
   const letters = deps.letters && createLetterDesk({ letters: deps.letters, report: deps.report,
-    deliverLetters: projectId => deps.deliverLetters(projectId, { handedOver: true }), stopPosition: (...args) => deps.stopPosition(...args) });
+    deliverLetters: projectId => deps.deliverLetters(projectId, { handedOver: true }),
+    stopPosition: (...args) => deps.stopPosition(...args), whyNotRunning: projectId => managerFailure(deps, projectId) });
   // Bind each lead request to the admitted session, even if the pane changes before the request arrives.
-  const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch, letters,
+  const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch, letters, schedules: () => deps.schedules,
     async resolveRun(registration) {
       const s = deps.sessions.get(registration.projectId);
       const result = await resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
@@ -2196,7 +2215,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     },
     onOwnerStop: (id, options) => positions?.ownerStopped(id, options),
     programStarts: id => timeTakeover(deps, id),
-    staysStopped: id => positions?.isStopped(id) === true,
+    staysStopped: id => positions?.isStopped(id) === true || isHeld(deps, id),
     keptLetters: spec => positions?.keptLetters(spec) ?? [],
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
     // A lead's notice journal is keyed by its provider session; typed notice batches read as Agentrix's own words.
@@ -2445,7 +2464,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
 }
 
 // The positions the owner stopped, kept over an app restart with the letters that waited then: those wake it no more. `opening`: the stop
-// ended its start, so it has no conversation to wake. `manager`: it was the Engineering Manager's, whose members stop with it. owed: the panes that go on and have not been given what was held for them yet.
+// ended its start, so it has no conversation to wake. `manager`: it was the Engineering Manager's, whose members stop with it.
+// `paused`: its tasks are paused on the disk (letters.cjs). owed: the panes that go on and have not been given what was held for them yet.
 function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMembers, tellCutOff }) {
   const stops = new Map(), owed = new Set();
   const stopFile = id => { const directory = roleInputDirectory(deps, id); return directory && path.join(directory, 'stopped'); };
@@ -2453,7 +2473,10 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
     if (!stops.has(id)) {
       let saved = null;
       try { saved = stopFile(id) && readJson(stopFile(id), null); } catch (error) { deps.report(error); }
-      stops.set(id, Array.isArray(saved?.letters) ? saved : null);
+      const stop = Array.isArray(saved?.letters) ? saved : null, project = projectAt(id);
+      stops.set(id, stop);
+      // The disk did not take the pause then, or an earlier version kept the stop.
+      if (stop?.manager && !stop.paused && positionOf(project, id) === 'manager') keepStop(id, { ...stop, paused: pauseTasks(project, stop.letters) });
     }
     return stops.get(id);
   }
@@ -2467,10 +2490,18 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
     const file = stopFile(id);
     try { if (file && stop) retryFileOperation(() => writeJson(file, stop)); else if (file) fs.rmSync(file, { force: true }); return true; } catch (error) { deps.report(error); return false; }
   }
+  // What was under way and what waited stays so until the owner resumes it, task by task. False where the disk did not take it.
+  function pauseTasks(project, among) {
+    let isKept = true;
+    try { deps.letters?.pause(project.id, among); } catch (error) { deps.report(error); isKept = false; }
+    // Nothing has started, but what hears of starts (app/manager-work.cjs) lists the tasks anew.
+    try { deps.letters?.started(project.id, []); } catch (error) { deps.report(error); }
+    return isKept;
+  }
   function keepOwnerStop(id, { opening = false } = {}) {
-    const project = projectAt(id), position = positionOf(project, id);
+    const project = projectAt(id), position = positionOf(project, id), manager = position === 'manager';
     return !position || keepStop(id, { letters: waiting(project, position).map(letter => letter.id), opening: opening || stopOf(id)?.opening === true,
-      manager: position === 'manager' });
+      manager, ...(manager && { paused: pauseTasks(project) }) });
   }
   // The manager's members stop with it, whichever way the owner stopped it.
   function ownerStopped(id, options) {
@@ -2489,12 +2520,17 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
     const start = { agent: agent ?? positionSeat(deps, id, project).seats()?.leadAgent, resume: !!threadId };
     Promise.resolve(deps.nativeSessions.start(id, start)).catch(deps.report);
   }
-  // Whether letters may wake the pane: a stopped one only for work the owner asked for since.
+  // Whether letters, none of a paused task among them, may wake the pane: a stopped one only for work the owner asked for or resumed since, and one that
+  // waits for the owner after a quit (app/carry-on.cjs) only for such work of this run of the app.
+  const began = Date.now();
   function wakeable(project, id, letters) {
-    const stop = stopOf(id);
-    if (!stop) return true;
-    if (!letters.some(({ id: letter, kind, owner }) => ['task', 'change'].includes(kind) && owner?.length && !stop.letters.includes(letter))) return false;
-    letGo(project, id);
+    const stop = stopOf(id), held = isHeld(deps, id);
+    if (!stop && !held) return true;
+    const isAsked = ({ id: letter, kind, owner, resumes, at }) => (resumes || ['task', 'change'].includes(kind) && owner?.length)
+      && !stop?.letters.includes(letter) && (!held || at >= began);
+    if (!letters.some(isAsked)) return false;
+    if (stop) letGo(project, id);
+    if (held) deps.carryOn.letGo(id);
     return true;
   }
   // What was held goes out: into the turn of what woke the pane, or where nothing did, by itself. The members that were cut off come first.
@@ -2505,8 +2541,14 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
   return { owed, savedStop, stopOf, isStopped, keepStop, keepOwnerStop, ownerStopped, letGo, wakeable, handBack };
 }
 
-// The members of a stopped manager. cutOffs: who they were, on the disk (cut-off.cjs).
-function createMemberStops(deps, delivery, cutOffs, projectAt) {
+// The task a member of the pane was started for: as the manager's work has it (app/manager-work.cjs), else as its start was signed. Null where it names none.
+function taskOfRun(deps, project, id, runId) {
+  const known = deps.managerWork?.taskOfRun(project, runId) ?? null, s = deps.sessions.get(id);
+  return known ?? (s?.bootstrapFile ? readLeadRolesSync(s.bootstrapFile, s).find(run => run.id === runId)?.ownerTask ?? null : null);
+}
+
+// The members of a stopped manager. cutOffs: who they were, on the disk (cut-off.cjs). Those of a paused task are told of once it goes on.
+function createMemberStops(deps, delivery, cutOffs, projectAt, isPausedRun) {
   // unstopped: by pane, the members that could not be stopped. Only the owner's next stop asks them again. told: by pane, the notice last handed over.
   const unstopped = new Map(), told = new Map();
   const names = titles => titles.map(title => `“${title}”`).join('、');
@@ -2524,12 +2566,13 @@ function createMemberStops(deps, delivery, cutOffs, projectAt) {
         failed(run.title || run.seat || run.id, heard);
       } }) ?? 0).catch(error => { deps.report(error); return 0; });
   }
-  const keyOf = id => { const rows = cutOffs.untold(id); return rows.length ? `cut-off:${rows.at(-1).id}` : null; };
+  const untold = id => cutOffs.untold(id).filter(row => !isPausedRun(id, row.id));
+  const keyOf = id => { const rows = untold(id); return rows.length ? `cut-off:${rows.at(-1).id}` : null; };
   return {
     stopMembers, failure,
     owesNotice: id => { const key = keyOf(id); return !!key && told.get(id) !== key; },
     tellCutOff(id) {
-      const s = deps.sessions.get(id), key = keyOf(id), rows = cutOffs.untold(id);
+      const s = deps.sessions.get(id), key = keyOf(id), rows = untold(id);
       if (!key || told.get(id) === key || !s?.nativeRuntimeSessionId) return;
       told.set(id, key);
       return delivery.deliver(s, projectAt(id), { key, text: cutOffs.noticeText(rows), expired: () => told.get(id) !== key, taken: () => cutOffs.told(id, rows.map(row => row.id)) });
@@ -2569,6 +2612,78 @@ function createManagerOpening(deps, projectOf) {
   };
 }
 
+// Why a project's manager has no conversation now, as its card says it (app/public-state.cjs); null while it has one, or where nothing failed.
+function managerFailure(deps, projectId) {
+  const id = positionPanes(deps.store.projects.find(project => project.id === projectId))?.manager, s = deps.sessions.get(id);
+  return !id || s?.cliActive ? null : s?.error || (s?.nativeStructured ? null : deps.startupErrors?.get(id)) || null;
+}
+
+// What the Researcher hears of a task the manager left: once for each task and turn, in words it can pass on.
+const REASON_LENGTH = 300;
+const plainLine = text => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f\s]+/g, ' ').replaceAll('[Agentrix]', 'Agentrix').trim();
+// Worded as a wait's notice, which lead-runs.cjs isNoticeText reads back as Agentrix's own. wait: an id of that form, the task letter's.
+function stallText({ no, title }, { failed, reason }, wait) {
+  const why = plainLine(reason).slice(0, REASON_LENGTH).replace(/[.。]$/, '');
+  return `[Agentrix] Role wait ${wait}: the Engineering Manager ${failed ? 'was cut off by a failure' : 'ended its turn'} without a report on task ${no} "${plainLine(title)}", `
+    + `and nobody works on it now.${why ? ` Reason: ${why}.` : ''} Read manager_status, then tell the owner how the task stands.`;
+}
+// A task the manager left under way: its turn is over, or its program failed, and nothing that is still to come would wake it.
+function createStalls(deps, delivery, { isStopped, rest, ready }) {
+  // By the manager's pane: its last turn in this run of the app, the last error in it, and how it ended. told: the tasks the Researcher heard of for that turn.
+  // onWay: by the same pane, the ends of its members that came and were neither told nor let go yet, one entry for each report.
+  const turns = new Map(), onWay = new Map();
+  const isAsked = project => !!ownerDecisionsOf(deps.sessions)?.questions.of([project]).some(({ task, written }) => task != null && !written);
+  // What the Researcher heard of, over a restart too: the task as it stood then. An end with no turn of anybody's in this run of the app is the same one again.
+  const standOf = (project, { no }) => {
+    const letters = deps.letters.all(project.id).filter(letter => letter.task === no || letter.kind === 'task' && letter.no === no);
+    return { id: `stalled:${letters[0]?.id}:${letters.at(-1)?.id}`, kind: 'system' };
+  };
+  function left(project, id, end) {
+    const now = rest(id), tasks = (deps.letters?.tasks?.(project.id) ?? []).filter(({ paused }) => !paused);
+    const isOver = turns.get(id)?.end === end && !deps.quitting && !isStopped(id) && (now === 'idle' || now === null && end.failed);
+    if (!isOver || deps.nativeSessions.atWork(id) || roleRunning(deps, id) || onWay.get(id)?.size || delivery.holdsNotices(id) || deps.ciWatch?.list?.(id).length) return [];
+    if (POSITIONS.some(position => ready(project, position).length) || tasks.some(({ state }) => ['question', 'objection'].includes(state)) || isAsked(project)) return [];
+    const { researcher } = positionPanes(project);
+    return tasks.filter(task => task.state === 'working' && !end.told.has(task.no) && (end.fresh || !deps.hasRoleNotice?.(researcher, standOf(project, task))));
+  }
+  return {
+    event(s, { type, payload, turnId, runtimeSessionId }) {
+      const id = s.terminalId, last = turns.get(id) ?? {};
+      const ended = (failed, reason) => turns.set(id, { ...last, end: { turn: last.turn ?? runtimeSessionId, fresh: !!last.turn && !last.own, failed, reason,
+        told: last.end?.told ?? new Set() } });
+      // own: begun by the notice that the app closed alone.
+      if (type === 'turn.started') turns.set(id, { turn: turnId, own: deps.carryOn?.isNotice(payload.clientMessageId) === true });
+      if (type === 'error' && !payload.willRetry) turns.set(id, { ...last, error: payload.message });
+      // A turn cut short was stopped, by the owner or for a change after which the app lets it go on. One of a note alone did no work.
+      if (type === 'turn.completed' && payload.status !== 'interrupted' && (!s.quiet || s.quiet.turnId !== turnId)) {
+        const failed = payload.status !== 'completed';
+        ended(failed, failed ? payload.message ?? last.error : null);
+      }
+      if (type === 'session.state' && payload.state === 'failed') ended(true, last.error ?? payload.reason);
+    },
+    // `release` of a member's end, followed until it is called. over: looks again, as an end the manager had read already begins no turn.
+    follow(id, release, over) {
+      const end = {}, ends = onWay.get(id) ?? onWay.set(id, new Set()).get(id);
+      ends.add(end);
+      return replay => { release?.(replay); if (ends.delete(end)) over(); };
+    },
+    async tell(project) {
+      const { researcher, manager } = positionPanes(project) ?? {}, end = turns.get(manager)?.end;
+      if (!end || !left(project, manager, end).length || await deps.closeRoles?.running?.([manager])) return;
+      for (const task of left(project, manager, end)) {
+        const s = deps.sessions.get(researcher), letter = deps.letters.all(project.id).find(({ kind, no }) => kind === 'task' && no === task.no);
+        if (!s?.nativeRuntimeSessionId || !letter) return;
+        end.told.add(task.no);
+        const isMoot = () => turns.get(manager)?.end !== end || !deps.letters.tasks(project.id).some(({ no, state, paused }) => no === task.no && state === 'working' && !paused);
+        const sending = delivery.deliver(s, project, { key: `stalled:${end.turn}:${task.no}`, lasts: true, text: stallText(task, end, letter.id), expired: isMoot });
+        // By now it is on the disk, and goes out by itself after a restart.
+        deps.markRoleNotice?.(researcher, standOf(project, task));
+        await sending;
+      }
+    },
+  };
+}
+
 const feedLetter = ({ id, no, from, to, kind, title, text, task, state, result, at }) =>
   ({ id, no, from, to, kind, title, text, task, status: (typeof result === 'string' ? result : result?.status) ?? state, at });
 // Each letter as an item in the feeds of both conversations, sent again when its state changes or another session shows the feed.
@@ -2585,6 +2700,12 @@ function createLetterFeed(deps, receivers) {
       }
     }
   };
+}
+
+// Whether the pane is the one lead's. A split needs a single conversation and a join leaves its pane, so panes opened since come after it.
+function isOneLead(project, id) {
+  if (!project || project.kind === 'ssh' || positionPanes(project)) return false;
+  return id === (project.primaryTerminalClosed ? project.terminals?.find(pane => !pane.ownerShell)?.id : project.id);
 }
 
 const SAID = new Set(['turn.started', 'turn.completed', 'context.compacted', 'item.dropped']);
@@ -2604,12 +2725,22 @@ const LOOK_ON = new Set(['session.state', 'turn.completed', 'request.resolved', 
 function createPositions(deps, delivery, cutOffs) {
   // carried: by pane, the letters of the notice last handed over. due: the projects something waits in. blocked: those of them to look at again.
   // answering: by pane, the last stop that has not answered yet.
-  const renewals = new Set(), carried = new Map(), due = new Set(), blocked = new Set(), looks = new Map(), leads = new Map(), answering = new Map();
+  // reading: by pane, the turn that began with letters and still runs: { turnId, project, ids }.
+  const reading = new Map(), renewals = new Set(), carried = new Map(), due = new Set(), blocked = new Set(), looks = new Map(), leads = new Map(), answering = new Map();
+  // heard: the projects with one lead again whose owner has spoken since in this run of the app.
+  const heard = new Set();
   let timer = null, closed = false;
   const projectOf = id => deps.store?.projects?.find(project => project.id === id);
   const projectAt = id => deps.store?.findTerminal?.(id)?.project;
   const rest = id => deps.nativeSessions?.rest?.(id) ?? null;
-  const waiting = (project, position) => deps.letters?.waiting(project.id, position) ?? [];
+  const waiting = (project, position) => deps.letters?.waiting(project.id, position) ?? [], ready = (project, position) => deps.letters?.ready(project.id, position) ?? [];
+  function isPausedRun(id, runId) {
+    const project = projectAt(id), isManagers = positionOf(project, id) === 'manager' || !!project && !positionPanes(project) && !heard.has(project.id);
+    const paused = isManagers ? deps.letters?.paused?.(project.id) ?? [] : [];
+    if (!paused.length) return false;
+    const task = taskOfRun(deps, project, id, runId);
+    return paused.some(({ no }) => no === task);
+  }
 
   // The panes and what they are to the letters. After a join the one lead has the manager's.
   function receivers(project) {
@@ -2620,15 +2751,20 @@ function createPositions(deps, delivery, cutOffs) {
     return lead ? [['manager', lead]] : [];
   }
 
-  const { stopMembers, failure, owesNotice, tellCutOff, back } = createMemberStops(deps, delivery, cutOffs, projectAt);
+  const { stopMembers, failure, owesNotice, tellCutOff, back } = createMemberStops(deps, delivery, cutOffs, projectAt, isPausedRun);
   const { owed, savedStop, stopOf, isStopped, keepStop, keepOwnerStop, ownerStopped, letGo, wakeable, handBack } = createOwnerStops(deps, delivery,
     { waiting, projectAt, rest, stopMembers, tellCutOff });
   const isOwed = id => owed.has(id) || !savedStop(id) && owesNotice(id);
   const show = createLetterFeed(deps, receivers), opening = createManagerOpening(deps, projectOf);
+  const stalls = createStalls(deps, delivery, { isStopped: id => isStopped(id) || isHeld(deps, id), rest, ready });
+  deps.letters?.knowStops?.(projectId => !!stopOf(positionPanes(projectOf(projectId))?.researcher));
 
   // The turn that carries these letters has begun, or the saved conversation holds it.
-  function begun(project, id, letters) {
+  function begun(project, id, given) {
     carried.delete(id);
+    // One that waits again since this notice was written is another's to bring.
+    const names = new Map(deps.letters.all?.(project.id).map(letter => [letter.id, letterName(letter)]));
+    const letters = given.filter(letter => [undefined, letterName(letter)].includes(names.get(letter.id)));
     deps.letters.started(project.id, letters.map(letter => letter.id));
     show(project, letters.map(letter => ({ ...letter, state: 'delivered' })));
   }
@@ -2659,27 +2795,49 @@ function createPositions(deps, delivery, cutOffs) {
     return true;
   }
 
+  // After a join: the tasks the owner's Stop paused stay so, and the one lead hears of them once, with the letters on them nobody has read.
+  const owedPauses = (project, id) => {
+    const notice = !positionPanes(project) && deps.letters?.pausedNotice?.(project.id) || null;
+    return notice && (notice.letters.length || !deps.hasRoleNotice?.(id, { id: notice.key, kind: 'system' })) ? notice : null;
+  };
+  async function tellPaused(project, id, { key, letters, text }) {
+    const s = deps.sessions.get(id);
+    if (rest(id) !== 'idle' || !s?.nativeRuntimeSessionId) return rest(id) === 'busy';
+    const name = [key, ...letters.map(letterName)].join(',');
+    await delivery.deliver(s, project, { key: name, letters: true, text, images: noticeImages(letters),
+      expired: () => { const now = owedPauses(project, id); return !now || [now.key, ...now.letters.map(letterName)].join(',') !== name; },
+      sent: () => status => { if (status === 'rejected') lookAgain(project.id); },
+      taken() {
+        deps.letters.started(project.id, letters.map(letter => letter.id));
+        deps.markRoleNotice?.(id, { id: key, kind: 'system' });
+      } });
+    return false;
+  }
+
   // One look at a pane. True: something waits that no event of the session would bring up again.
   async function attend(project, position, id) {
-    let letters = waiting(project, position);
-    show(project, letters);
+    show(project, waiting(project, position));
     // What its turn began to start as the stop came.
     if (isStopped(id)) void stopMembers(id);
+    if (isHeld(deps, id) && !wakeable(project, id, ready(project, position))) return false;
     if (!await renewed(project, id)) return rest(id) !== 'turn';
-    letters = waiting(project, position);
+    const pauses = owedPauses(project, id);
+    if (pauses) return tellPaused(project, id, pauses);
+    const letters = ready(project, position);
     if (!letters.length && isOwed(id) && ['idle', 'turn'].includes(rest(id))) handBack(id);
     if (!letters.length) opening.settled(id);
     if (!letters.length || !wakeable(project, id, letters)) return false;
     const s = deps.sessions.get(id), now = rest(id);
     if (now === null) return opening.open(project.id, id);
     if (now !== 'idle' || !s?.nativeRuntimeSessionId) return now === 'busy';
-    const isWaiting = letter => letters.some(({ id: other }) => other === letter);
+    const isWaiting = name => letters.some(letter => letterName(letter) === name);
     const { ids, sending } = delivery.lettersUnderWay(id, isWaiting);
     if (sending) return false;
     // Letters written before go in the same notice again, so that the saved conversation can tell whether it was read.
-    const going = ids ? letters.filter(letter => ids.includes(letter.id)) : oneNotice(letters);
-    await delivery.deliver(s, project, { key: LETTERS + (ids ?? going.map(letter => letter.id)).join(','), letters: true, text: deps.letters.noticeText(going), images: noticeImages(going),
-      expired: () => !!stopOf(id) || !going.every(({ id: letter }) => waiting(project, position).some(({ id: other }) => other === letter)),
+    const going = ids ? letters.filter(letter => ids.includes(letterName(letter))) : oneNotice(letters);
+    const text = deps.letters.noticeText(going) + (positionPanes(project) && position === 'manager' ? pausedNote(deps.letters.paused(project.id)) : '');
+    await delivery.deliver(s, project, { key: LETTERS + (ids ?? going.map(letterName)).join(','), letters: true, text, images: noticeImages(going),
+      expired: () => !!stopOf(id) || !going.every(letter => ready(project, position).some(other => letterName(other) === letterName(letter))),
       sent(_s, clientMessageId) {
         carried.set(id, { clientMessageId, project, letters: going });
         // The session is idle and stays so: nothing else would bring them up again.
@@ -2687,6 +2845,13 @@ function createPositions(deps, delivery, cutOffs) {
       },
       taken: () => begun(project, id, going) });
     return false;
+  }
+  // Only a turn that completed dealt with the letters it began with.
+  function readingOver(id, { type, payload, turnId }) {
+    const read = reading.get(id), isEnd = type === 'turn.completed' && turnId === read?.turnId;
+    if (!read || !isEnd && !(type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state))) return;
+    reading.delete(id);
+    try { if (isEnd && payload.status === 'completed') deps.letters.dealt?.(read.project.id, read.ids); } catch (error) { deps.report(error); }
   }
   function lookAgain(projectId) {
     if (closed) return;
@@ -2714,7 +2879,9 @@ function createPositions(deps, delivery, cutOffs) {
         const panes = receivers(project), found = await Promise.all(panes.map(([position, id]) =>
           attend(project, position, id).catch(error => { deps.report(error); return false; })));
         left = found.includes(true);
-        if (positionPanes(project) || POSITIONS.some(position => waiting(project, position).length)) due.add(projectId); else due.delete(projectId);
+        if (positionPanes(project)) heard.delete(projectId);
+        if (positionPanes(project) || POSITIONS.some(position => waiting(project, position).length) || panes.some(([, id]) => owedPauses(project, id))) due.add(projectId); else due.delete(projectId);
+        await stalls.tell(project);
       } while (entry.again);
       if (left) lookAgain(projectId);
     })().catch(deps.report).finally(() => looks.delete(projectId));
@@ -2744,7 +2911,7 @@ function createPositions(deps, delivery, cutOffs) {
     try { return await answer; } finally { if (answering.get(id) === answer) answering.delete(id); }
   }
   return {
-    ownerStopped, isStopped, stopPosition,
+    ownerStopped, isStopped, isPausedRun, stopPosition,
     // For the page: { ok: true }, or what did not stop in the owner's words.
     async stopManager(projectId) {
       const { t } = deps, project = projectOf(projectId);
@@ -2754,21 +2921,51 @@ function createPositions(deps, delivery, cutOffs) {
         !kept && t('“停止”没能保存到磁盘，重启 Kapelo 后工程经理可能会接着做。')].filter(Boolean);
       return problems.length ? { ok: false, error: problems.join('') } : { ok: true };
     },
+    // The owner's Continue at a paused task of the list: { ok: true }, also for one that goes on already, or why not in the owner's words.
+    async resumeTask(projectId, no) {
+      const { t } = deps, project = projectOf(projectId);
+      if (!positionPanes(project)) return { ok: false, error: t(project ? '这个项目没有分成两个岗位。' : '项目不存在。') };
+      try {
+        const task = deps.letters.tasks(projectId).find(each => each.no === no);
+        if (!task) return { ok: false, error: t('没有这个任务。') };
+        if (!task.paused) return { ok: true };
+        deps.letters.add(projectId, { from: 'researcher', to: 'manager', kind: 'word', task: no, text: t('主人在任务列表里按了“继续”。'), resumes: true });
+      } catch (error) {
+        if (!error.refusal) deps.report(error);
+        return { ok: false, error: t('没能保存到磁盘，什么也没有变。请再试一次。') };
+      }
+      opening.want(project);
+      void look(projectId);
+      return { ok: true };
+    },
     // A run of the pane was declared or has begun: the stop may have come in the same moment.
     memberStarted(id) { if (isStopped(id)) void stopMembers(id); },
     membersBack: id => back(id, isStopped(id)),
-    // Every letter a position's conversation may show again when it is read from its history (kept-letters.cjs).
+    endCame(s, release) {
+      const id = s?.terminalId, project = projectAt(id);
+      return positionOf(project, id) === 'manager' ? stalls.follow(id, release, () => setImmediate(() => look(project.id))) : release;
+    },
+    // Every letter a position's conversation may show again when it is read from its history (kept-letters.cjs), after a join too.
     keptLetters({ terminalId: id }) {
       const project = projectAt(id);
-      if (!positionOf(project, id)) return [];
-      try { return (deps.letters?.all?.(project.id) ?? []).map(letter => ({ ...feedLetter(letter), notice: deps.letters.noticeText([letter]) })); }
-      catch (error) { deps.report(error); return []; }
+      try {
+        if (!positionOf(project, id) && !(isOneLead(project, id) && deps.letters?.has?.(project.id))) return [];
+        return (deps.letters?.all?.(project.id) ?? []).map(letter => ({ ...feedLetter(letter), notice: deps.letters.noticeText([letter]) }));
+      } catch (error) { deps.report(error); return []; }
     },
     ownerSpoke(id) {
       const project = projectAt(id);
-      if (!positionOf(project, id)) return;
+      if (!positionOf(project, id)) {
+        // The ends of members of a paused task waited for these words.
+        if (!project || positionPanes(project) || heard.has(project.id) || !deps.letters?.paused?.(project.id).length) return;
+        heard.add(project.id);
+        owed.add(id);
+        setImmediate(() => look(project.id));
+        return;
+      }
       if (stopOf(id)) letGo(project, id);
       opening.want(project);
+      try { deps.letters?.reopen?.(project.id, reading.get(positionPanes(project).researcher)?.ids); } catch (error) { deps.report(error); }
       setImmediate(() => look(project.id));
     },
     event(s, event) {
@@ -2776,10 +2973,13 @@ function createPositions(deps, delivery, cutOffs) {
       const { terminalId: id } = s, going = carried.get(id);
       if (event.type === 'turn.started' && going && going.clientMessageId === event.payload.clientMessageId) {
         try { begun(going.project, id, going.letters); } catch (error) { deps.report(error); }
+        reading.set(id, { turnId: event.turnId, project: going.project, ids: going.letters.map(letter => letter.id) });
         handBack(id);
       }
-      if (!LOOK_ON.has(event.type)) return;
+      readingOver(id, event);
       const project = projectAt(id);
+      if (positionOf(project, id) === 'manager') stalls.event(s, event);
+      if (!LOOK_ON.has(event.type)) return;
       // The router and the pane take the event in first.
       if (project && (positionOf(project, id) || due.has(project.id) || renewals.has(id) || isOwed(id))) setImmediate(() => look(project.id));
     },
@@ -2809,8 +3009,9 @@ function createPositions(deps, delivery, cutOffs) {
 
 function createNativeHost(deps) {
   const cutOffs = createCutOffs(deps);
-  const { trackSystemInput, lettersUnderWay, nextRound, ...roles } = createRoleDelivery(deps, id => positions.isStopped(id), cutOffs);
-  const positions = createPositions(deps, { lettersUnderWay, nextRound, trackSystemInput, deliver: roles.deliverSystemNotice, flush: roles.flushRoleEnds }, cutOffs);
+  const { trackSystemInput, lettersUnderWay, holdsNotices, nextRound, ...roles } = createRoleDelivery(deps, id => positions.isStopped(id) || isHeld(deps, id), cutOffs,
+    (id, runId) => positions.isPausedRun(id, runId) || deps.carryOn?.tells(id, runId) === true);
+  const positions = createPositions(deps, { lettersUnderWay, holdsNotices, nextRound, trackSystemInput, deliver: roles.deliverSystemNotice, flush: roles.flushRoleEnds }, cutOffs);
   // Main shares this provider's live catalog sources with the one-shot probe before the router loads.
   if (deps.seatModelRuntimes?.codex) {
     deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
@@ -2831,9 +3032,15 @@ function createNativeHost(deps) {
     registerUnavailableNative: registerUnavailableNative.bind(null, deps),
     ...roles,
     roleInputEvent(s, event) { roles.roleInputEvent(s, event); positions.event(s, event); },
+    roleEnded: (s, project, event, release, live) => roles.roleEnded(s, project, event, positions.endCame(s, release), live),
     closeRoleDelivery() { positions.close(); roles.closeRoleDelivery(); },
     resumeRoleBatches(s, project) { if (s) positions.membersBack(s.terminalId); return roles.resumeRoleBatches(s, project); },
-    cutOffEnd: cutOffs.endOf, memberStarted: positions.memberStarted, stopManager: positions.stopManager,
+    // Whether the pane's saved conversation has this message of the app; null where it cannot tell.
+    async savedInput(id, clientMessageId) {
+      if (!namesInputs(deps.sessions.get(id)?.agent)) return null;
+      return (await deps.nativeSessions.savedInputs(id, [clientMessageId]))?.has(clientMessageId) ?? null;
+    },
+    cutOffEnd: cutOffs.endOf, memberStarted: positions.memberStarted, stopManager: positions.stopManager, resumeTask: positions.resumeTask,
     deliverLetters: positions.deliverLetters, stopPosition: positions.stopPosition, positionStopped: positions.isStopped,
     renewPosition: positions.renewPosition, startPosition: positions.startPosition,
     tellMode: tellMode.bind(null, deps, trackSystemInput),

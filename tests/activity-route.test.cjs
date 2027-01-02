@@ -44,6 +44,7 @@ function compileFile(filename, language, hooks, overrides = {}) {
     if (name === './AgentCalls') return loadAgentsFile('AgentCalls.tsx', language);
     if (name === './team-directory.ts') return loadAgentsFile('team-directory.ts', language);
     if (name === '../../shared/time.ts') return compileFile(path.join(__dirname, '../src/shared/time.ts'), language);
+    if (name === '../manager-work/HeldWork') return loadFeatureFile('manager-work/HeldWork.tsx', language);
     if (name === './MainModel') return loadAgentsFile('MainModel.tsx', language);
     if (name === './Metric') return loadAgentsFile('Metric.tsx', language);
     if (name === './action-text') return loadAgentsFile('action-text.ts', language);

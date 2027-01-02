@@ -141,7 +141,7 @@ export function failureWord(failure: FailureFacts) {
   if (failure.reason === 'unconfirmed') return t('未能启动');
   if (failure.reason === 'capacity') return t('模型满载');
   // A run someone stopped reads 已停止; one whose process went away on its own did not finish, as its window says (member-window stoppedEnd).
-  if (failure.reason === 'killed') return stoppedEnd(failure) ? t('已停止') : t('未完成');
+  if (failure.reason === 'killed') return stoppedEnd(failure) ? t('已停止') : t('失败');
   if (failure.reason === 'scope') return t('改了允许范围外的文件');
   if (failure.reason === 'permission') return refusalWord(failure.refusal);
   return failure.exitCode == null ? t('出错退出') : t('出错退出（代码 {code}）', { code: failure.exitCode });

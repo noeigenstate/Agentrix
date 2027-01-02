@@ -111,7 +111,7 @@ function createQuestionTasks(host, taskOfRun) {
 // itself, which the host then hears of as `turnFiles`.
 function createManagerWork(host, { folder, userData, now = Date.now }) {
   if (userData) host.turnFiles = createTurnFiles(host, { folder, userData, now });
-  // By project: the saved runs by id, and the tasks last made of them, null once the letters changed. looked: when a run's record was last read.
+  // By project: the saved runs by id, and the tasks last made of them, null once the letters changed. looked: when a run's record was last read, by run and session file.
   const states = new Map(), looked = new Map(), { filesOf } = createTaskFiles(host, { changed: () => host.broadcast(), now });
   let told = null;
   const fileOf = projectId => path.join(folder, `work-${projectId}.json`);
@@ -169,13 +169,14 @@ function createManagerWork(host, { folder, userData, now = Date.now }) {
     return loose.length + gone.length > 0;
   }
 
-  // A run saved as at work that no board of this start knows: its own record says how it ended.
+  // A run saved as at work that no board of this start knows: its own record says how it ended, also before the manager is opened.
   async function settle(project, s, run) {
     const { view } = await host.readRunView(project, run.id, run.cwd) ?? {};
     let end = view?.endedAt != null && view;
     if (!end) {
-      const receipt = await host.readRoleReceipt(run.cwd, run.id, s.bootstrapFile);
-      if (receipt === null) end = { state: 'stopped', endedAt: null };
+      const receipt = await host.readRoleReceipt(run.cwd, run.id, s?.bootstrapFile);
+      // Without the manager's session a receipt not found proves nothing: the project's folder may be away.
+      if (receipt === null && s?.bootstrapFile) end = { state: 'stopped', endedAt: null };
       else if (receipt?.ended || receipt?.settled) end = { state: endOf(receipt.ended ?? { exitCode: receipt.exitCode }), endedAt: receipt.endedAt ?? receipt.ended?.at };
     }
     const state = states.get(project.id);
@@ -186,10 +187,11 @@ function createManagerWork(host, { folder, userData, now = Date.now }) {
     host.broadcast();
   }
   function settleLost(project, s, runs) {
-    if (!s?.bootstrapFile) return;
     for (const run of runs.values()) {
-      if (!isOpen(run) || s.calls?.calls?.has(run.id) || now() - (looked.get(run.id) ?? -Infinity) < LOOK_AGAIN_MS) continue;
-      looked.set(run.id, now());
+      // The manager's session can prove more, so its first look waits for no earlier one.
+      const look = `${run.id}\0${s?.bootstrapFile ?? ''}`;
+      if (!isOpen(run) || s?.calls?.calls?.has(run.id) || now() - (looked.get(look) ?? -Infinity) < LOOK_AGAIN_MS) continue;
+      looked.set(look, now());
       void settle(project, s, run).catch(host.report);
     }
   }

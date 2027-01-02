@@ -17,8 +17,8 @@ export const positionWait = (project: Partial<Pick<Project, 'work'>>, pane: Proj
 export const positionWord = (state: PositionState, ...given: Parameters<typeof positionWait>) =>
   state === 'decide' ? WAIT_WORDS[positionWait(...given)] : POSITION_WORDS[state];
 
-// The first that holds, the most pressing one. unread: an answer to the owner not seen yet.
-function stateOf(terminal: ProjectTerminal, unread: boolean): PositionState {
+// The first that holds, the most pressing one; of any terminal. unread: an answer to the owner not seen yet.
+export function stateOf(terminal: ProjectTerminal, unread: boolean): PositionState {
   const atWork = callsAtWork([terminal]), members = atWork.filter(item => item.seat), turn = terminal.mainTurn?.state ?? terminal.codexActivity;
   if (terminal.awaitingDecision || holdsRound(terminal) || members.some(item => item.awaiting)) return 'decide';
   if (members.some(item => item.stuck)) return 'stuck';
@@ -57,9 +57,9 @@ export function managerAtWork(project: Shown) {
   return !!own && (leadWorking(own) || !!own.waitingFor || holdsRound(own) || callsAtWork([own]).length > 0 || partsOf(project).some(isOpen));
 }
 
-// Its members were stopped after its last turn had ended: a stop that found it waiting for them leaves that turn as it was.
+// Its members were stopped after its last turn had ended: a stop that found it waiting for them leaves that turn as it was, and their tasks paused.
 function membersStopped(project: Shown, turnEnded: number) {
-  const parts = (project.work?.tasks ?? []).filter(({ state }) => state === 'working').flatMap(task => task.parts);
+  const parts = (project.work?.tasks ?? []).filter(({ state }) => state === 'working' || state === 'paused').flatMap(task => task.parts);
   return !partsOf(project).some(isOpen) && parts.some(({ state, endedAt }) => state === 'stopped' && endedAt !== null && endedAt >= turnEnded);
 }
 

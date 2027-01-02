@@ -51,8 +51,11 @@ function quitSteps(host, reportDispatchFailure) {
       }
     } catch (error) { onError(error); }
   };
+  // Before any session or member closes: what is at work now waits for the owner at the next start (carry-on.cjs).
+  run(() => host.keepWork?.());
   run(disposeDispatchInbox);
   run(() => host.ciWatch?.dispose());
+  run(() => host.schedules?.dispose());
   run(() => dashboardWindow?.dispose());
   clearTimeout(attentionTimer);
   run(() => host.clearTimers?.());
@@ -63,6 +66,9 @@ function quitSteps(host, reportDispatchFailure) {
   run(() => routing?.close());
   host.quitting = true;
   const nativeDrain = run(() => nativeSessions?.close());
+  // It ends the Claude members too, beside the leads, so that two that do not answer take the time of one. Their helpers hear no more
+  // of it: the control channel closes after the leads, and that tells them that the app closed, not that they failed.
+  run(() => dispatchControl?.leave?.());
   run(() => claudeRuntime?.close());
   run(() => updateManager?.dispose());
   run(() => host.cliUpdates?.dispose?.());

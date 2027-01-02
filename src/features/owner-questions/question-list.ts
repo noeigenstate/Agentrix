@@ -23,7 +23,7 @@ export function openRequests(all: ReadonlyMap<string, NativeEntry>) {
 }
 
 export const questionKey = (id: string) => `question:${id}`;
-export const requestKey = ({ sessionId, request }: OpenRequest) => `request:${sessionId}:${request.id}`;
+export const requestKey = ({ sessionId, request }: Pick<OpenRequest, 'sessionId' | 'request'>) => `request:${sessionId}:${request.id}`;
 
 // own: the project whose column it is. Its items come first, then those of all others, each by the newest; after them, in the same order, the questions the owner
 // has written about in their conversation without answering them.
@@ -48,6 +48,10 @@ export function waitOf({ question, asked }: QuestionItem): 'answer' | 'approve' 
   const { kind, questions, link } = asked!.request;
   return questions.length || link !== undefined || kind === 'question' || kind === 'elicitation' ? 'answer' : 'approve';
 }
+
+const MARKS = /^\s*(?:#{1,6}|>|[-*+])\s+|\*\*|~~|==|`/gm;
+/** Words as one line, without the marks they are written with. */
+export const plainWords = (text: string) => text.replace(MARKS, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
 
 // What stands in the column: an item that has left stays where it was, marked, until its fade is over.
 export type Row = { item: QuestionItem; leaving: boolean };
@@ -79,12 +83,15 @@ export const openKey = ({ first, picked, shut }: Opened, folded: boolean) => pic
 export const toggled = (opened: Opened, key: string, folded: boolean): Opened =>
   openKey(opened, folded) === key ? { ...opened, picked: null, shut: true } : { ...opened, picked: key, shut: false };
 
-// The project whose first card is asked for, until its column has opened it.
-let asked: string | null = null;
+// The project whose card is asked for, until its column has opened it. key: which card, null for its first one.
+let asked: { projectId: string; key: string | null } | null = null;
 const listeners = new Set<() => void>();
-const ask = (projectId: string | null) => { asked = projectId; listeners.forEach(listener => listener()); };
+const ask = (next: typeof asked) => { asked = next; listeners.forEach(listener => listener()); };
 export const followAsked = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-export const askedProject = () => asked;
+export const askedProject = () => asked?.projectId ?? null;
+export const askedKey = () => asked?.key ?? null;
 export const askDone = () => ask(null);
-/** Opens the project's first question card in its column and brings it into view. */
-export const askQuestion = (projectId: string) => ask(projectId);
+/** Opens a question's card in the project's column and brings it into view: the one of this id, which takes the focus too, else the project's first. */
+export const askQuestion = (projectId: string, id?: string) => ask({ projectId, key: id === undefined ? null : questionKey(id) });
+/** The same for a request's card, by its key. */
+export const askRequest = (projectId: string, key: string) => ask({ projectId, key });

@@ -929,13 +929,13 @@ test('an SSH run that ended when the connection went away, opened from the conve
   // A run whose process was lost with only main's words failed, in the window as in the room (electron/app/room-runs.cjs).
   const lost = await open(t, { items: [task('lost', 'frontend', { state: 'done', endedAt: NOW - 5_000,
     failure: { reason: 'killed', exitCode: null, detail: '角色进程已意外退出。' } })], runs: { lost: { remote: true } }, runId: 'lost' });
-  assert.equal(lost.ui.text(lost.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '未完成');
+  assert.equal(lost.ui.text(lost.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '失败');
 });
 
-// The owner: a role whose process went away read 已停止 in the list and its reason line, yet 未完成 in its window's head.
-test('a run whose process exited on its own reads 未完成 in its row, reason line and window head; one someone stopped reads 已停止 in each', async t => {
+// The owner: a role whose process went away read 已停止 in the list and its reason line, yet not in its window's head.
+test('a run whose process exited on its own reads 失败 in its row, reason line and window head; one someone stopped reads 已停止 in each', async t => {
   const lost = { reason: 'killed', exitCode: null, detail: '角色进程已意外退出。' }, stopped = { ...lost, detail: '负责人停止了它。', stoppedBy: 'lead' };
-  for (const [failure, word] of [[lost, '未完成'], [stopped, '已停止']]) {
+  for (const [failure, word] of [[lost, '失败'], [stopped, '已停止']]) {
     const win = await open(t, { items: [task('x', 'frontend', { state: 'done', endedAt: NOW - 5_000, failure })], runs: { x: { remote: true } }, runId: 'x' });
     assert.equal(win.ui.text(win.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), word);
     assert.equal(win.ui.text(win.ui.byClass('member-window-reason')[0]), `${word} · ${failure.detail}`);
@@ -1104,4 +1104,15 @@ test('with two positions a member’s head speaks of the lead that sent its run:
   assert.match(await head('manager'), /离线 · 工程经理没在运行/);
   assert.match(await head(undefined), /离线 · 工程经理没在运行/);
   assert.match(await head('researcher', true), /待命/, 'its own lead runs: the manager’s pane says nothing of it');
+});
+
+test('the head of a failed member says 失败 in red, as the task under it does: while main lists the run, and once it is over', async t => {
+  const failure = { reason: 'error', exitCode: 1 };
+  for (const end of [{ endedAt: NOW - 5_000, failure }, { state: 'done', endedAt: NOW - 5_000, failure }]) {
+    const items = [task('x', 'frontend', end)], win = await open(t, { items, runs: { x: { remote: true } }, seat: null });
+    win.windowRules.openMemberWindow({ projectId: 'p', seat: 'frontend', last: { terminalId: 't1', number: 1, call: call(items), item: items[0] } }); await win.redraw();
+    const head = win.ui.byClass('member-window-head')[0];
+    assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '失败');
+    assert.deepEqual(win.ui.all(head).filter(node => classes(node).includes('member-window-dot')).map(node => classes(node)[1]), ['is-stuck']);
+  }
 });

@@ -31,7 +31,7 @@ function rendererLoader(overrides = {}, shared, esModuleInterop = true) {
     const key = name => name.startsWith('.') ? './' + path.basename(name) : name;
     mod.require = name => Object.hasOwn(overrides, key(name)) ? overrides[key(name)]
       : Object.hasOwn(READERS, key(name)) ? READERS[key(name)]
-      : name.endsWith('.css') ? {} : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons|MessageOptions|QuestionOptions)$/.test(name))
+      : name.endsWith('.css') ? {} : (shared?.test(name) || /\/(ready-view|useSlow|BrandMark|VideoChip|FileChips|AttachedFiles|file-icons|MessageOptions|QuestionOptions|HeldWork)$/.test(name))
         ? compile(resolve(full, name)) : original(name);
     mod._compile(transpiled(full, esModuleInterop), full);
     return mod.exports;

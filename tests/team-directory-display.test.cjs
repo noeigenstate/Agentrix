@@ -206,7 +206,7 @@ test('a member who handed back with a step open reads as handed back in the wait
   const cardOf = name => html.split('<li ').find(part => part.includes(`${name}</b>`));
   assert.match(cardOf('设计师'), /^class="team-member is-awaiting is-unread"/);
   assert.match(cardOf('设计师'), /team-member-preview">已交回，有一步等确认 · Task d</);
-  assert.doesNotMatch(cardOf('设计师'), /待批准|未完成|出错需看/, 'the lead may settle it, so it does not claim the owner must');
+  assert.doesNotMatch(cardOf('设计师'), /待批准|未完成|失败/, 'the lead may settle it, so it does not claim the owner must');
   assert.match(cardOf('测试'), /^class="team-member is-failed is-unread"/);
   assert.match(cardOf('测试'), /未完成：尝试执行禁止的 Git 操作 · Task q/);
 });

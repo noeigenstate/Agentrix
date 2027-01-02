@@ -24,7 +24,8 @@ const TABLES = [
 const invalidBackup = () => memoryError('memory.invalid_backup', 'Memory backup is incomplete or invalid');
 const CHUNK_BYTES = 256 * 1024;
 const MIB = 1024 * 1024;
-// Layout 2 streams run facts and team memory as rows after TABLES. Team entries precede their anchors and events.
+// Layout 2 streams run facts and team memory as rows after TABLES. Team entries precede their anchors and events. Stage marks (db.cjs) are left out:
+// an older release refuses a whole backup that names a table it does not know, and the record does without them.
 const BACKUP_LAYOUT = 2;
 const EXTRA_TABLES = ['run_facts', 'team_entries', 'team_entry_anchors', 'team_entry_events'];
 const EXTRA_PRESENT = { run_facts: hasRunFacts, team_entries: hasTeamEntries, team_entry_anchors: hasTeamEntries, team_entry_events: hasTeamEntries };
@@ -1010,6 +1011,10 @@ const projectState = () => ({
 // ten times that at 80 MiB) and keeps exports to a fortieth of the time. A failed export has its own backoff.
 const PACE_BYTES = 8 * MIB, PACE_COST = 40;
 const quietWait = (state, debounceMs) => state.failures ? debounceMs : Math.max(debounceMs, debounceMs * state.bytes / PACE_BYTES, state.costMs * PACE_COST);
+// Steady work puts that wait off with every write. What ends it is ten minutes up to 20 MiB and grows with the file to an hour at 120 MiB;
+// the receipts in recovery-writes/ cover the time in between, and lookLater saves earlier when they pile up.
+const STEADY_BYTES = 20 * MIB, STEADY_MOST = 6;
+const steadyWait = (state, maxDelayMs) => maxDelayMs * Math.min(STEADY_MOST, Math.max(1, state.bytes / STEADY_BYTES));
 
 async function settleWithin(work, capMs, onTimeout) {
   let timer;
@@ -1034,7 +1039,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     if (disposed || projects.get(id) !== state || flushing || state.job || state.since == null) return;
     const now = Date.now();
     state.since = Math.min(state.since, now); // A clock set back leaves the first unsaved write in the future.
-    const wait = Math.max(0, Math.min(quietWait(state, debounceMs), maxDelayMs - (now - state.since)), (state.retryAt ?? 0) - now);
+    const wait = Math.max(0, Math.min(quietWait(state, debounceMs), maxDelayMs, steadyWait(state, maxDelayMs) - (now - state.since)), (state.retryAt ?? 0) - now);
     state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
     if (wait > debounceMs && !state.failures) lookLater(id, state);

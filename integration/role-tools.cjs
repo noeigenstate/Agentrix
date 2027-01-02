@@ -15,9 +15,10 @@ const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArti
   RETENTION, ORPHAN_RETENTION, validInput, words, PLACE, sameFile, contains } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
+const feature = name => require(path.join(runtime, `features/${name}.cjs`));
 const { directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { suggestScope, checkoutConflicts } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
-const { launchSeat, canonicalSeat, liveSeatMap, MAX_SEAT_REPLICAS, baseSeatId, replicaOfSeat, formatSeatReplica } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
+const { suggestScope, checkoutConflicts } = feature('agents/dispatch-scope');
+const { launchSeat, canonicalSeat, liveSeatMap, MAX_SEAT_REPLICAS, baseSeatId, replicaOfSeat, formatSeatReplica } = feature('agents/call-seat');
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome, placeAnchor } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
@@ -118,11 +119,11 @@ const SETTLE = definition('settle_memory',
   + 'ask the owner one question first, then settle.',
   { items: listOf(part({ id: str, verdict: oneOf('keep', 'drop', 'same_as'), into: str, reason: str, place: part({ file: str, line_text: str }, ['file', 'line_text']) },
     ['id', 'verdict']), 200, 1) }, ['items']);
-const editFile = path.join(runtime, 'features/team/edit-team.cjs');
-const EDIT = fs.existsSync(editFile) && require(editFile).editTeamTool(definition, validInput);
+// No server has their files.
+const LOCAL = fs.existsSync(path.join(runtime, 'features/schedules'))
+  ? [feature('team/edit-team').editTeamTool, feature('schedules/tool').scheduleTool].map(make => make(definition, validInput)) : [];
 // The model a start of a discussion names for its run alone, and that discussion: { agent, model, effort, discussion }. No argument of a model can hold a symbol.
 const ROUTE = Symbol.for('route');
-const discussFile = path.join(runtime, 'features/team/discuss-tool.cjs');
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD), then end your turn: Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
@@ -202,7 +203,7 @@ const TOOLS = [
   { name: 'stop_role', description: 'Stop a running role.', inputSchema: BY_ID },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
-  WAIVE, SETTLE, ...EDIT ? [EDIT.tool] : [],
+  WAIVE, SETTLE, ...LOCAL.map(({ tool }) => tool),
 ].map(tool => tool._meta ? tool : { ...tool, _meta: { 'anthropic/alwaysLoad': false } });
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
@@ -840,7 +841,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   const bootstrap = env.AGENTRIX_BOOTSTRAP;
   let runs = new Map();
   const localLead = !ssh && bootstrap && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
-    ? require(path.join(runtime, 'features/agents/lead-runs.cjs')) : null;
+    ? feature('agents/lead-runs') : null;
   let registry = localLead?.leadRunRegistry(bootstrap, tempRoot, runs, now);
   let channel = localLead?.roleConversation(bootstrap, cwd);
   function bindConversation() {
@@ -1404,10 +1405,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return control(bootstrap, { cwd, leadControl: true }, 'risk.waive', args)
       .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
   };
-  if (!ssh && EDIT) tools.edit_team = args => EDIT.run(args, conductor, control, bootstrap, cwd);
+  if (!ssh) for (const { tool, run } of LOCAL) tools[tool.name] = args => run(args, conductor, control, bootstrap, cwd);
   const position = localLead?.readLeadPosition(bootstrap);
   // Only a local lead that talks with the owner discusses, so its module is loaded for no other.
-  const discussTool = localLead && position !== 'manager' && fs.existsSync(discussFile) && require(discussFile).discussTool;
+  const discussTool = localLead && position !== 'manager' && feature('team/discuss-tool').discussTool;
   let listed = TOOLS;
   if (discussTool) {
     const { start_roles: start } = tools;
@@ -1421,7 +1422,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   }
   // All leads list them; they refuse in native mode: a CLI reads it only at its start.
   const roles = { tools, list: () => ssh ? TOOLS.filter(tool => ![WAIVE.name, SETTLE.name].includes(tool.name)) : listed };
-  return position ? require(path.join(runtime, 'features/team/letter-tools.cjs')).positionTools(roles,
+  return position ? feature('team/letter-tools').positionTools(roles,
     { position, bootstrap, cwd, conductor, control, definition, validInput }) : roles;
 }
 

@@ -1,4 +1,4 @@
-/* A question's options: one under the other, each as tall as its words. The recommended one is told by its tag alone. */
+/* A question's options: one under the other, each as tall as its words. The recommended one is the blue one, and its tag says so without the colour. */
 .question-options { display: grid; gap: var(--space-2); margin-top: var(--space-4); }
 .question-option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 40px; padding: var(--space-2) var(--space-3); border: 1px solid var(--border);
   border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: var(--fw-regular) var(--fs-body)/22px var(--font-ui); text-align: left; }
@@ -7,3 +7,8 @@
 .question-option:active:not([aria-disabled]), .question-option[aria-pressed="true"] { background: var(--bg-selected); }
 .question-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .question-option[aria-disabled]:not([aria-pressed="true"]) { color: var(--text-3); cursor: default; }
+.question-option.is-recommended { border-color: var(--accent-text); background: color-mix(in srgb, var(--accent-fill) 42%, var(--bg-input)); }
+.question-option.is-recommended > .soft-tag { --tone: var(--text-1); }
+.question-option.is-recommended:hover:not([aria-disabled]) { background: color-mix(in srgb, var(--accent-fill) 56%, var(--bg-input)); }
+.question-option.is-recommended:active:not([aria-disabled]), .question-option.is-recommended[aria-pressed="true"] { background: color-mix(in srgb, var(--accent-fill) 70%, var(--bg-input)); }
+.question-option.is-recommended[aria-disabled]:not([aria-pressed="true"]) { border-color: var(--border); background: var(--bg-input); }

@@ -1,6 +1,6 @@
 // The first tab of a project whose lead is two positions: the tasks handed to the manager, what needs the owner first, then under way, next, the results the owner
 // has not looked at, and the earlier ones folded. The rows are TaskRows.tsx, an opened result TaskResult.tsx, the manager itself stands at the column's foot
-// (ManagerFoot.tsx). Nothing here writes to a conversation or raises a notice.
+// (ManagerFoot.tsx). Nothing here writes to a conversation or raises a notice; Continue at a paused task asks main to let it go on.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { CaretRight, Clock } from '@phosphor-icons/react';
 import { openMemberWindow, runIdOf } from '../agents/member-window.ts';
@@ -9,10 +9,11 @@ import { directoryMembers, teamRoles, useDirectorySeats } from '../agents/team-d
 import { t } from '../../shared/i18n';
 import { jumpToMessage, lightMessage, onTaskAsked, revealMessage } from '../../shared/message-jump.ts';
 import { positionPanes } from '../../shared/position-panes.ts';
-import { managerState } from '../../shared/position-state.ts';
+import { managerState, positionStates } from '../../shared/position-state.ts';
 import type { Project, SeatsInfo } from '../../shared/types';
 import { useSeatNames } from '../../shared/useSeatNames.ts';
 import { showTalk } from './ManagerFoot';
+import { HeldWork } from './HeldWork';
 import { activeCalls, heldOf, questionOf } from './needs.ts';
 import { useSeenResults } from './seen-results.ts';
 import { Elapsed, startOf, TaskRow, type Acts } from './TaskRows';
@@ -53,6 +54,14 @@ function useWays(project: Project, onShowRoom: () => Promise<boolean>, unfolded:
   return { box, showTask };
 }
 
+// Null once main has let the task go on, else why it did not.
+const resumeIn = (projectId: string): Acts['resume'] => async ({ no }) => {
+  try {
+    const answer = await window.agentrix.resumeTask(projectId, no!);
+    return answer.ok ? null : answer.error;
+  } catch (error) { return error instanceof Error ? error.message : String(error); }
+};
+
 // The one result that is open. fresh: it was new as it was opened, and stays among the new ones until it is closed.
 function useResult(project: Project, box: { current: HTMLElement | null }, showTask: Acts['showTask']) {
   const [opened, setOpened] = useState<{ key: string | number; fresh: boolean } | null>(null), focus = useRef<string | number | null>(null), { isNew, look } = useSeenResults(project);
@@ -88,8 +97,8 @@ export function ManagerWorkPanel({ project, language, onShowRoom }: { project: P
   const { held, openPart, dialog } = useParts(project, info);
   const { box, showTask } = useWays(project, onShowRoom, earlier && allNext, () => { setEarlier(true); setAllNext(true); });
   const { isOpen, isNew, openResult, onKeyDown } = useResult(project, box, showTask);
-  acts.current = { showTask, openPart, openResult };
-  const { needs, under, waiting, ended } = groupsOf(rowsOf(project.work, held, managerState(project) ?? 'idle', manager));
+  acts.current = { showTask, openPart, openResult, resume: resumeIn(project.id) };
+  const { needs, under, waiting, ended } = groupsOf(rowsOf(project.work, held, managerState(project) ?? 'idle', manager, positionStates(project)?.researcher));
   const fresh = ended.filter(({ task }) => isNew(task)), old = ended.filter(row => !fresh.includes(row)), calm = !needs.length && !under.length;
   const starts = under.flatMap(({ task, mark }) => mark === 'working' ? startOf(task) ?? [] : []), more = waiting.length - MOST_NEXT;
   const list = (rows: readonly WorkRow[], place?: 'new' | 'earlier') => <ul className="work-list">{rows.map((row, index) =>
@@ -97,6 +106,7 @@ export function ManagerWorkPanel({ project, language, onShowRoom }: { project: P
       acts={acts} names={names} language={language} />)}</ul>;
   const head = (name: string, beside?: ReactNode) => <div className="work-group"><h3>{t(name)}</h3>{beside}</div>;
   return <div className="team-directory"><section ref={box} className="team-directory-members work-column" aria-label={t('任务')} onKeyDown={onKeyDown}>
+    <HeldWork project={project} />
     {!project.work?.tasks.length && <p className="work-empty">{t('还没有任务。把想改的告诉研究员，它交给工程经理的任务和进度会显示在这里。')}</p>}
     {needs.length > 0 && <>{head('需要你')}{list(needs)}</>}
     {under.length > 0 && <>{head(underWord(under), starts.length > 0 && <span className="work-clock"><Clock size={14} aria-hidden="true" /><Elapsed since={Math.min(...starts)} /></span>)}

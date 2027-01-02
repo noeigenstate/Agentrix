@@ -16,7 +16,7 @@ const directory = rendererLoader({ './i18n': words }, REAL)('src/features/agents
 const busy = { mainTurn: { state: 'working', updatedAt: 5 }, codexActivity: 'working' };
 
 // The panel as it is drawn and the foot under it, with the props of their buttons. session: the state of the manager's own session; looked: the ended tasks looked at, by their time.
-function panel(t, tasks, manager = busy, session = 'running', looked = {}) {
+function panel(t, tasks, manager = busy, session = 'running', looked = {}, more = {}) {
   const buttons = [], rows = [], opened = [], sent = [], shown = [], interrupts = [], went = [], files = [], runtime = require('react/jsx-runtime');
   const noted = make => (type, props, key) => { if (type === 'button') buttons.push(props); if (type.compare) rows.push({ type, props }); return make(type, props, key); };
   stubGlobals(t, { window: Object.assign(new EventTarget(), { localStorage: { getItem: () => JSON.stringify(looked) }, dispatchEvent: event => sent.push(event.detail),
@@ -31,7 +31,7 @@ function panel(t, tasks, manager = busy, session = 'running', looked = {}) {
     './team-directory.ts': { ...directory, leadPresence: none, useDirectorySeats: none },
     './useSeatNames.ts': { useSeatNames: () => new Map([['developer', { name: '开发', custom: false }]]) } }, REAL);
   const { ManagerWorkPanel, ManagerFoot } = load('src/features/manager-work/ManagerWork.tsx');
-  const project = { id: 'p', kind: 'local', unread: 0, positions: { researcher: 'r', manager: 'm' }, terminals: [pane('r'), pane('m', manager)], work: { tasks } };
+  const project = { id: 'p', kind: 'local', unread: 0, positions: { researcher: 'r', manager: 'm' }, terminals: [pane('r'), pane('m', manager)], work: { tasks }, ...more };
   const draw = (type, props) => renderToStaticMarkup(React.createElement(type, props)), text = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), given = { project, language: 'zh', onShowRoom: async () => true };
   const html = draw(ManagerWorkPanel, given), foot = text(draw(ManagerFoot, given));
   return { html, said: text(html), foot, buttons, rows, opened, sent, shown, interrupts, went, files, text, draw,
@@ -94,6 +94,12 @@ test('the finished ones looked at stay folded, and with no task at all a line sa
   assert.match(panel(t, [task(1, 'done'), task(2, 'failed')], busy, 'running', { 1: 2000, 2: 2000 }).said, /^ 更早 2 $/);
   assert.match(panel(t, []).said, /^ 还没有任务。把想改的告诉研究员/);
   assert.match(panel(t, [task(1, 'done', { last: report })]).said, /新结果 1 task 1 Two of three 有新结果 $/, 'a lone new result says what came of it');
+});
+
+test('work that waits to go on stands over the tasks, with its button, and with no task too', t => {
+  const draw = tasks => panel(t, tasks, busy, 'running', {}, { heldWork: { at: 1, reason: 'quit' } }).said;
+  assert.match(draw([task(1, 'question', { asks: 'q' })]), /^ 上次退出时停在这里 接着做 需要你 task 1/);
+  assert.match(draw([]), /^ 上次退出时停在这里 接着做 还没有任务/);
 });
 
 test('an opened result has its words, six changed files and the rest behind a button, the way to Git, and its members folded', t => {

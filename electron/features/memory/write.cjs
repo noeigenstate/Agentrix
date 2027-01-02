@@ -1,7 +1,7 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
-  bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, STAGE_KINDS, allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
+  bytes, getRow, hasStageMarks, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
   normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
   prepareReceipt, publishReceipt, runInTx, settleReceipt, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
@@ -654,6 +654,7 @@ function saveRunHandback(db, context, input) {
   if (run.ended_at == null && (JSON.parse(run.pending_handback_json ?? 'null')?.calls ?? 0) < row.calls) {
     updateRow(db, 'runs', run.id, { pending_handback_json: JSON.stringify(row) });
   }
+  recordStageMarks(db, [{ subject: run.id, kind: 'handback-ready', n: row.calls, at: stamp(row.at, context.at) }]);
   return { run_id: run.id };
 }
 
@@ -1412,6 +1413,61 @@ function recordRunFact(db, fact) {
   return { added: insertRow(db, 'run_facts', row, { duplicate: true }), dropped: 0 };
 }
 
+// Of a mark only ids, times, codes of its kind, counters and a seat or model name are kept, never words.
+const MARK_ID = /^[\w:.#~-]{1,200}$/, MARK_NAME = /^[\w:./@-]{1,100}$/;
+const MARK_NAMES = new Set(['seat', 'model']);
+const MARK_COUNTS = new Set(['queue', 'turn', 'memory', 'cpu', 'input', 'cached', 'output', 'costUsd', 'shared']);
+const MARK_COLUMNS = ['subject', 'kind', 'n', 'parent', 'at', 'until', 'code', 'ref', 'stats'];
+const INSERT_MARK = `INSERT INTO stage_marks(${MARK_COLUMNS}) VALUES (${MARK_COLUMNS.map(() => '?')}) ON CONFLICT(subject,kind,n) DO `;
+const KEEP_MARK = INSERT_MARK + 'NOTHING', EARLIER_MARK = INSERT_MARK
+  + `UPDATE SET ${MARK_COLUMNS.slice(3).map(name => `${name}=excluded.${name}`)} WHERE excluded.at<stage_marks.at`;
+
+const isMarkStat = ([name, value]) => MARK_NAMES.has(name) ? MARK_NAME.test(value) : MARK_COUNTS.has(name) && Number.isFinite(value) && value >= 0;
+// The stored columns of a mark, or null for one that holds anything else. n tells occurrences of a kind apart and is the same on a replay.
+function stageMarkRow(mark) {
+  const { subject, kind, n = 1, parent = null, at, until = null, code = null, ref = null, stats = null } = mark ?? {};
+  const isTime = value => Number.isSafeInteger(value) && value >= 0, isId = value => typeof value === 'string' && MARK_ID.test(value);
+  if (!Object.hasOwn(STAGE_KINDS, kind) || !isId(subject) || !isTime(n) || !isTime(at) || until !== null && !(isTime(until) && until >= at)
+    || code !== null && !STAGE_KINDS[kind].codes?.includes(code) || [parent, ref].some(id => id !== null && !isId(id))) return null;
+  const counters = Object.entries(stats ?? {});
+  return counters.every(isMarkStat) ? [subject, kind, n, parent, at, until, code, ref, counters.length ? JSON.stringify(Object.fromEntries(counters)) : null] : null;
+}
+
+function storeStageMark(db, row) {
+  const [subject, kind, n, , at] = row, { first } = STAGE_KINDS[kind];
+  if (rowStatement(db, first ? EARLIER_MARK : KEEP_MARK).run(...row).changes) return 'added';
+  const stored = first ? row : Object.values(rowStatement(db, `SELECT ${MARK_COLUMNS} FROM stage_marks WHERE subject=? AND kind=? AND n=?`).get(subject, kind, n));
+  if (stored.every((value, index) => value === row[index])) return null;
+  rowStatement(db, KEEP_MARK).run(subject, 'conflict', n, null, at, null, kind, null, null);
+  return 'conflicts';
+}
+
+// The one writer of the marks. It costs nobody anything: without the table, or with one that refuses a row, the mark is dropped and the
+// write it came with goes on. Only a record that cannot be written at all is told, as for every other write.
+function recordStageMarks(db, marks) {
+  const counts = { added: 0, dropped: 0, conflicts: 0 };
+  const isKept = hasStageMarks(db);
+  for (const mark of marks) {
+    const row = isKept ? stageMarkRow(mark) : null;
+    if (!row) { counts.dropped++; continue; }
+    try {
+      const change = storeStageMark(db, row);
+      if (change) counts[change]++;
+    } catch (error) {
+      if (isStorageError(error) || !db.isTransaction) throw error;
+      counts.dropped++;
+    }
+  }
+  return counts;
+}
+
+// A result somebody was given, while a revision of the handback is there: the first one of each revision is its proven read.
+function markResultRead(db, { type, id, found, empty, at }) {
+  if (type !== 'role-result-read' || !found || empty || !hasStageMarks(db)) return;
+  const revision = rowStatement(db, "SELECT max(n) AS n FROM stage_marks WHERE subject=? AND kind='handback-ready'").get(id).n;
+  if (revision !== null) recordStageMarks(db, [{ subject: id, kind: 'handback-read', n: revision, at, code: 'tool' }]);
+}
+
 // A run's steps, as run-steps.mjs folds them (already redacted there). They are a view of the run, not evidence: a busy
 // or unavailable database refuses a batch instead of queuing it, and the role keeps working.
 const STEP_LIMIT = 300;
@@ -1581,8 +1637,10 @@ const operations = {
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
+    markResultRead(db, fact);
     return result;
   },
+  stageMarks: (db, _payload, marks) => recordStageMarks(db, array(marks)),
 };
 
 // A durable queue written by an older release can still hold writes to the removed keyed memories: replay drops them.

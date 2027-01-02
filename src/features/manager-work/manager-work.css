@@ -14,6 +14,27 @@
 .work-task:not(.is-waiting) + .work-task { margin-top: var(--space-1); }
 .work-task + .is-result, .work-task.is-result + .work-task { margin-top: var(--space-2); }
 
+/* Work that waits for the owner to let it go on (HeldWork.tsx): its words at the left, its button at the right, what main refused under both. In a column it stands as a row does; on a
+   small card it is a line over the conversation, like the manager's (position-head.css), and takes a row of the grid. */
+.held-work { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-height: var(--h-control); margin-top: var(--space-2);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font-size: var(--fs-ui);
+  line-height: var(--lh-ui); }
+/* With one model its heading follows at once (AgentSidebar.tsx). */
+.held-work + .activity-main { margin-top: var(--space-3); }
+.held-work > p { flex: 1; min-width: 0; margin: 0; text-wrap: pretty; }
+.held-work > .button { position: relative; flex: none; }
+/* Drawn at 28px, it takes a press on 32. */
+.held-work > .button::before { content: ''; position: absolute; inset: -3px; }
+.held-work > .button.small[aria-disabled="true"] { background: var(--bg-control); color: var(--text-3); }
+.held-work > .held-work-error { flex-basis: 100%; color: var(--danger-text); overflow-wrap: anywhere; }
+.held-work.is-card { grid-column: 1 / -1; margin: 0; padding-left: var(--space-3); border-bottom: 1px solid var(--divider); border-radius: 0; background: none; color: var(--text-2);
+  font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.panel-terminal-area.terminal-grid.has-held { --held-slot: minmax(0, 1fr); grid-template-rows: auto repeat(var(--terminal-rows), var(--held-slot)); }
+.panel-terminal-area.terminal-grid.has-held.has-splits { --held-slot: minmax(170px, 1fr); }
+.panel-terminal-area.terminal-grid.has-held.has-positions { grid-template-rows: auto auto repeat(var(--terminal-rows), var(--held-slot)); }
+/* The start view of a card that runs nothing yet is a layer over the grid (reading.css): in an area of its own it begins under the line. */
+.terminal-grid.has-held > .lead-start { grid-area: 2 / 1 / -1 / -1; }
+
 /* A row: the mark, the title over its line of words, and what it opens at the right. */
 .work-head { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-content: center; column-gap: var(--space-3); row-gap: var(--space-1);
   min-height: var(--work-row);
@@ -142,4 +163,4 @@
 .is-working .work-manager-state > i { background: var(--running); }
 .is-decide .work-manager-state > i { background: var(--warning); }
 :is(.is-stuck, .is-error) .work-manager-state > i { background: var(--danger); }
-.work-stop { flex: none; gap: var(--space-1); padding: 0 var(--space-2); }
+.button.work-stop { flex: none; gap: var(--space-1); padding: 0 var(--space-2); }

@@ -9,6 +9,7 @@ import { followTeamMode, subscribeTeamMode, teamMode } from './team-mode.ts';
 import { memberSeat, roomMention } from './team-directory.ts';
 import { MEMBER_WINDOW, runIdOf, type MemberWindowRequest } from './member-window.ts';
 import { currentLanguage, t } from '../../shared/i18n';
+import { HeldWork } from '../manager-work/HeldWork';
 import { useNeeds } from '../manager-work/needs.ts';
 import { positionPanes } from '../../../electron/shared/positions.mjs';
 
@@ -105,6 +106,7 @@ export function AgentSidebar({ project, previewOpen = false, columnOpen = false,
     : conductor && Directory
     ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} columnOpen={columnOpen} onShowRoom={onShowRoom} /></Suspense>
     : <>
+      <HeldWork project={project} />
       <MainModelGroup terminal={selected} />
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />
     </>;

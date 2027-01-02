@@ -82,3 +82,16 @@
 .room-question-body .reading-markdown pre { max-width: 100%; overflow-x: auto; }
 .room-question-body .reading-markdown > :first-child { margin-top: 0; }
 .room-question-body .reading-markdown > :last-child { margin-bottom: 0; }
+
+/* The line of the lead's answer goes on through the members it started, from each avatar's foot to the next one's head, and ends at the last of them (data-rail:
+   ConversationFeed.tsx useRailEnd). An item without an avatar between them lets it pass, behind its own small mark. */
+.reading-step[data-rail]::before, .room-live[data-rail] > .reading-step::before { display: block; background: color-mix(in srgb, var(--accent-text) 55%, var(--bg-app)); }
+.room-live[data-rail]:not(:has(> .reading-step)) { position: relative; }
+.room-live[data-rail]:not(:has(> .reading-step))::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: 0; bottom: calc(-1 * var(--step-space)); width: 2px;
+  background: color-mix(in srgb, var(--accent-text) 55%, var(--bg-app)); }
+.room-live[data-rail] .room-wake-mark { position: relative; justify-self: center; padding: var(--space-1) 0; background: var(--reading-surface, var(--bg-app)); }
+/* A small card leaves most members out, and a narrow one has no column for the line (reading.css). */
+.project-panel:not(.is-focused) :is(.reading-step[data-rail], .room-live[data-rail] > .reading-step, .room-live[data-rail])::before { display: none; }
+@container project-slot (max-width: 480px) {
+  :is(.reading-step[data-rail], .room-live[data-rail] > .reading-step, .room-live[data-rail]:not(:has(> .reading-step)))::before { display: none; }
+}

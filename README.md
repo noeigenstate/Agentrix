@@ -117,7 +117,7 @@ With a project open, the title bar reads **All projects › project name**, on W
 
 <img src="docs/images/questions.jpg" alt="A question from another project being answered at the top of the left column while the storefront project stays open" width="100%" />
 
-**Questions and approvals** of every project are at the top of the left column, one card each, the open project's first. Open a card and answer it there, without leaving the project you are in. A button that has just appeared or moved ignores clicks for 0.7 seconds, so a double click never approves a command you have not read.
+**Questions and approvals** of every project are at the top of the left column, one card each, the open project's first. Open a card and answer it there, without leaving the project you are in; the conversation keeps one line that leads to it. A button that has just appeared or moved ignores clicks for 0.7 seconds, so a double click never approves a command you have not read.
 
 **SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews run over SSH, all three CLIs and conductor mode work there, and a dropped connection reconnects on its own.
 
@@ -131,9 +131,10 @@ Open a project and you are talking to the **orchestrator**, the model that leads
 - **`@` anyone, any number.** With a single orchestrator, type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work. Pasted screenshots go along, and for a simple request the role answers you directly.
 - **No idle waiting.** The orchestrator sends out several roles at once and does small tasks itself. Kapelo wakes it when a role finishes or gets stuck, or a GitHub CI run ends; in local projects the project tests run once after the last hand-back.
 - **Who works on what.** The right column shows who is working, on what and for how long, then who waits for you or is stuck, and who is standing by. Your usage is always at its foot.
-- **Two positions** (local projects). A switch in **Team & models** splits the orchestrator: you talk with the **Researcher**, who answers and looks things up, while the **Engineering Manager** runs the team in its own conversation. Talking never interrupts the work; the manager's Stop button ends it.
+- **Two positions** (local projects). A switch in **Team & models** splits the orchestrator: you talk with the **Researcher**, who answers and looks things up, while the **Engineering Manager** runs the team in its own conversation. Talking never interrupts the work. The manager's Stop button ends it, and each paused task waits for your **Continue**.
 - **A work list on the left.** With two positions, the left column sorts the tasks: what needs you, under way, next, new results, earlier. Click a finished task for its report and changed files.
-- **Discussions** (local projects). Ask for several researchers, and 2 to 12 read-only roles answer the same question, each on its own; you get one summary of where they agree and differ.
+- **Discussions** (local projects). Ask for several researchers, and 2 to 12 read-only roles answer the same question, each on its own. A roundtable opens by itself and shows who has answered and the newest answer; at the end you get one summary of where they agree and differ.
+- **Jobs at set times** (local projects). Ask for something every day, every week or once at a time you name. Kapelo keeps the job over restarts and updates, and tells the lead about one it missed.
 
 <img src="docs/images/positions.jpg" alt="Two positions: the Researcher's conversation, with the work list on the left and a finished task opened to its report and changed files" width="100%" />
 
@@ -179,8 +180,8 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 
 ### And also
 
-- **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder. On Windows the app opens again by itself after a crash.
-- **Automatic updates** (Windows, off by default): once no work runs and nothing is unsaved, a new version installs after a countdown you can cancel or postpone, and the last conversation goes on.
+- **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder. After a normal quit, unfinished work waits for **Go on**. After a crash, every conversation that was at work goes on; on Windows the app also opens again by itself.
+- **Automatic updates** (Windows, off by default): once no work runs and nothing is unsaved, a new version installs after a countdown you can cancel or postpone, and the conversations that were at work go on.
 - **Projects kept apart**: each project keeps its own sign-in and environment settings, and terminal commands run exactly as typed.
 - **Install in one click**: a missing Claude Code or Codex installs from the window; sign in to each CLI once in a terminal. Install Antigravity (`agy`) yourself.
 - **CLI updates on your terms**: Kapelo checks each CLI at startup and updates only when you click; for Antigravity it shows the command to copy.

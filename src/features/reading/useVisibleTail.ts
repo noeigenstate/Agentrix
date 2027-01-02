@@ -268,6 +268,43 @@ function useCardWindow(container: RefObject<HTMLElement | null>, drawn: RefObjec
   }, [cut, conversation]);
 }
 
+// How far from the view, in its own heights, a turn is left out.
+const FAR_VIEWS = 2;
+// Reading far up, a page that lands above has the browser style every turn drawn again: 0.5 s with 940 messages. So as a page is asked for, the turns far below
+// the view are left to the browser to skip (content-visibility: auto): each keeps the height it had (contain-intrinsic-block-size, workspace.css), so nothing
+// moves, and one with selected words or the focus in it is never skipped. They come back before the view gets to them, and all of them at the end.
+function useFarTurns(container: RefObject<HTMLElement | null>, stuck: boolean, conversation: string) {
+  const far = useRef(new Set<HTMLElement>()), watched = useRef<(() => void) | undefined>(undefined);
+  const show = (turn: HTMLElement) => { turn.style.contentVisibility = ''; far.current.delete(turn); };
+  const showAll = () => { far.current.forEach(show); watched.current?.(); watched.current = undefined; };
+  useLayoutEffect(() => { if (stuck) showAll(); }, [stuck]);
+  useLayoutEffect(() => showAll, [conversation]);
+  const watch = (node: HTMLElement) => {
+    // In the scroll event, so also a jump into the middle of them is painted whole: on its own the browser draws them a frame later.
+    const onScroll = () => {
+      if (!far.current.size) return;
+      const view = node.getBoundingClientRect(), reach = FAR_VIEWS * view.height;
+      const near = [...far.current].filter(turn => { const { top, bottom } = turn.getBoundingClientRect(); return bottom >= view.top - reach && top <= view.bottom + reach; });
+      near.forEach(show);
+    };
+    // At another width they have other heights.
+    const width = node.clientWidth, sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { if (node.clientWidth !== width) showAll(); });
+    node.addEventListener('scroll', onScroll, { passive: true }); sizes?.observe(node);
+    return () => { node.removeEventListener('scroll', onScroll); sizes?.disconnect(); };
+  };
+  return () => {
+    const node = container.current, view = node?.getBoundingClientRect?.();
+    if (!node || !view) return;
+    const below = [...node.querySelectorAll<HTMLElement>('.conversation-feed > .reading-step')].filter(turn => turn.getBoundingClientRect().top > view.bottom + FAR_VIEWS * view.height);
+    if (!below.length) return;
+    for (const turn of far.current) if (!turn.isConnected) far.current.delete(turn);
+    // Not the turn of the last message: it may be growing, and the scroll that follows the end reads its place (useStickToBottom).
+    const last = [...node.querySelectorAll('[data-reading-entry]')].at(-1)?.closest<HTMLElement>('.conversation-feed > .reading-step');
+    for (const turn of below.slice(0, last ? Math.max(0, below.indexOf(last)) : 0)) if (!far.current.has(turn)) { turn.style.contentVisibility = 'auto'; far.current.add(turn); }
+    if (far.current.size) watched.current ??= watch(node);
+  };
+}
+
 export function useVisibleTail(grouped: readonly ConversationBlock[], conversation: string, container: RefObject<HTMLElement | null>, stuck: boolean, holdPosition: () => void,
   remote?: { hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
   const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE, cut: false });
@@ -299,9 +336,11 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     if (stuck && shown > COMPACT_VISIBLE && !smallCard(container.current)) draw(INITIAL_VISIBLE, false);
   }, [stuck, shown, conversation]);
   useCardWindow(container, drawn, cut, conversation, count => draw(count, true));
+  const leaveFar = useFarTurns(container, stuck, conversation);
   // Asks for a longer window, with the reader's place held from now until it is drawn (draw) and has settled.
   const ask = (node: HTMLElement) => {
     prepend.current?.cancel();
+    leaveFar();
     let hold = holdPlace(node), wanted = Infinity;
     const request = { commit: (drawn: number) => hold.commit(drawn >= wanted), cancel: () => { hold.stop(); if (prepend.current === request) prepend.current = null; },
       // If the reader moved the view meanwhile (a gesture ends the hold while a page is on its way), it lands held where they are now. The streaming anchor

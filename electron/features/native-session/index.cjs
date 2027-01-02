@@ -310,7 +310,9 @@ function createNativeSessions(options) {
       return computeUsage(projectId, remote, key);
     },
   };
-  return { ...facade, remoteModels: options.remoteModels, remoteCheck: options.remoteCheck, getSettings: settings.get,
-    register: (handle, listen) => registerIpc({ handle, listen, router: facade, settings, claude: options.claude, remoteModels: options.remoteModels }) };
+  // The window speaks to this very object, so that whoever wraps its ways (schedules, carry-on.cjs) hears the window too.
+  const sessions = { ...facade, remoteModels: options.remoteModels, remoteCheck: options.remoteCheck, getSettings: settings.get,
+    register: (handle, listen) => registerIpc({ handle, listen, router: sessions, settings, claude: options.claude, remoteModels: options.remoteModels }) };
+  return sessions;
 }
 module.exports = { createNativeSessions, createNativeUsage: require('./agent-usage.cjs').createNativeUsage };

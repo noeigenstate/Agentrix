@@ -711,7 +711,7 @@ function saveRoleHandback(binding, env, result) {
   try {
     if (memory.dbPath !== binding.dbPath || !memory.writer) throw new Error('The role project record is unavailable.');
     const writer = memory.pendingRunWrites(binding.runId).size ? memory.deferWrites() : memory.writer;
-    const saved = writer.saveRunHandback({ run_id: binding.runId, task_id: binding.taskId, answer: result.answer, calls: result.calls,
+    const saved = writer.saveRunHandback({ run_id: binding.runId, task_id: binding.taskId, answer: result.answer, calls: result.calls, at: result.at,
       needsDecision: result.needsDecision, needsApproval: result.needsApproval, findings: result.findings, verification: result.verification,
       deadEnds: deadEndRows(result.deadEnds) });
     if (saved?.available === false && !saved.spooled) throw new Error('The project could not retain the role handback.');

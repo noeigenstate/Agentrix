@@ -60,14 +60,13 @@ test('the open menu is placed by its own ref, from its button and the grid’s r
   assertRule(readCss('src/shared/styles/styles.css'), '.panel-menu', { 'max-width': 'calc(100vw - 16px)' }, 'never wider than the window less its edges');
 });
 
-test('the sidebar’s open tab has the selected fill and strong words, no bar; the hover fill is the pointer’s alone', () => {
+test('the sidebar’s open tab has strong words and no fill, its line is in left-progress-look.test.cjs; the hover fill is the pointer’s alone', () => {
   const sheet = readCss('src/features/files/files.css');
   assertRule(sheet, '.explorer-tabs button:hover', { background: 'var(--bg-hover)' });
   assert.deepEqual(sheet.rule('.explorer-tabs button:is(:hover, [aria-pressed="true"])'), { color: 'var(--text-1)' });
   const open = '.explorer-tabs button[aria-pressed="true"]', at = selector => sheet.blocks.findIndex(block => block.selector === selector);
-  assertRule(sheet, open, { background: 'var(--bg-selected)', 'font-weight': 'var(--fw-strong)' });
-  assert.ok(at(open) > at('.explorer-tabs button:hover'), 'under the pointer the open tab keeps its own fill');
-  assert.deepEqual(sheet.blocks.filter(({ selector }) => /^\.explorer-tabs.*::/.test(selector)), []);
+  assertRule(sheet, open, { background: 'transparent', 'font-weight': 'var(--fw-strong)' });
+  assert.ok(at(open) > at('.explorer-tabs button:hover'), 'under the pointer the open tab stays as it is');
   assertRule(sheet, '.explorer-tabs button', { padding: '0 var(--space-2)' });
   assert.equal(sheet.rule('.focus-sidebar')['--bg-sidebar'], undefined, 'the sidebar keeps its own layer');
 });

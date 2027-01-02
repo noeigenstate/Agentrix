@@ -10,6 +10,7 @@ const { randomUUID } = require('node:crypto');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
+const { createCarryOn } = require('../electron/app/carry-on.cjs');
 const { createLeadPositions } = require('../electron/app/lead-positions.cjs');
 const { createRoomHistory } = require('../electron/app/room-history.cjs');
 const { createTypedDrafts } = require('../electron/app/typed-drafts.cjs');
@@ -50,7 +51,7 @@ function playedCli(agent, disk, runs, play) {
     const publish = (type, payload, { itemId = null, replay = false, at = null } = {}) => emit({ schemaVersion: 1, eventId: randomUUID(), connectionEpoch: spec.runtimeSessionId,
       provider: agent, transport: adapterOf(agent).nativePolicy.transport, projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
       providerSessionId: thread, runId: null, turnId: turn, itemId, sequence: ++sequence, receivedAtMs: tick(), occurredAtMs: at, replay, type, payload });
-    const become = next => { state = next; publish('session.state', { state, reason: null }); };
+    const become = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
     const keep = (kind, content) => {
       const item = { itemId: randomUUID(), at: tick(), payload: { kind, status: 'completed', content } };
       talk().push(item);
@@ -72,7 +73,7 @@ function playedCli(agent, disk, runs, play) {
       publish('routing.updated', { declared: route, effective: route, observed: null });
       return { providerSessionId: thread };
     };
-    const end = status => { if (!turn) return; publish('turn.completed', { status }); turn = null; become('idle'); };
+    const end = (status, message) => { if (!turn) return; publish('turn.completed', { status, ...(message && { message }) }); turn = null; become('idle'); };
     const run = { spec, sent: [], stops: 0, closed: false, start: open, resume: open, imagePrompts: play.pictures, replayHistory: replay, prepareResume: replay,
       status: () => ({ state, requests: [] }), snapshot: () => ({ state, events: [], requests: [] }), activity: () => ({ known: true, count: 0 }), models: async () => [], turn: () => turn,
       // Without an input it is a turn the CLI begins by itself.
@@ -96,7 +97,7 @@ function playedCli(agent, disk, runs, play) {
       },
       say: text => keep('agent-message', { text }),
       async call(name, given) { keep('tool', { name, tool: name, arguments: given, output: '' }); return run.tools.tools[name](given); },
-      finish: () => end('completed'), crash: () => { turn = null; become('failed'); },
+      finish: () => end('completed'), fail: message => end('failed', message), crash: reason => { turn = null; become('failed', reason); },
       async interrupt() { run.stops++; end('interrupted'); },
       historyCursor: ({ newest }) => newest ? String(talk().length) : talk().length > play.tail ? String(talk().length - play.tail) : null,
       async loadOlderHistory({ cursor, limit }) {
@@ -144,6 +145,7 @@ async function app(t, disk = {}, play = {}) {
     changed: (moves, saved) => { host.leadPositions.matchSaved(saved); return presentation.refreshRoutingNotes(moves, saved); } });
   Object.assign(host, createTurnActivity(host), createHostInputs(host), createTerminalLifecycle(host), { closeRoles: host.closeRoles, nativeEnvironment: () => ({}) });
   Object.assign(host, createRoleNotices(host), createPublicState(host), createShellEvents(host), createNativeHost(host));
+  const leave = play.carries ? carriesOn(host, dir, play.carries) : () => {};
   for (const agent of Object.keys(clis)) if (!disk.mocked) t.mock.method(adapterOf(agent).native, 'load', () => disk.load(agent));
   disk.mocked = true;
   let over = false;
@@ -164,7 +166,7 @@ async function app(t, disk = {}, play = {}) {
   }
   await host.initializeNativeSessions();
   const live = id => runs.findLast(run => run.spec.terminalId === id && !run.closed);
-  const a = { disk, host, project, runs, reports, shown, play, close, live, letters: host.letters, native: host.nativeSessions,
+  const a = { disk, host, project, runs, reports, shown, play, close, quit() { leave(); return close(); }, live, letters: host.letters, native: host.nativeSessions,
     told: () => [project.unread, alerts], get researcher() { return project.positions?.researcher; }, get manager() { return project.positions?.manager ?? project.id; },
     ready: id => waitFor(() => live(id) && sessions.get(id)?.nativeRuntimeSessionId === live(id).spec.runtimeSessionId && host.nativeSessions.rest(id) === 'idle' && live(id), `an idle session of ${id}`),
     say: (id, text, images) => host.nativeSessions.send(id, sessions.get(id).nativeRuntimeSessionId, { clientMessageId: randomUUID(), text, ...(images && { images }) }, 'owner'),
@@ -174,7 +176,15 @@ async function app(t, disk = {}, play = {}) {
   const panes = project.positions ? Object.values(project.positions) : store.findTerminal(project.id).record.restore?.threadId ? [project.id] : [];
   if (!play.closed) for (const id of panes) await host.nativeSessions.start(id, { agent: store.findTerminal(id).record.restore?.agent ?? legacyRestoreAgent, resume: true });
   host.leadPositions.start();
+  host.carryOn?.start();
   return a;
+}
+// With play.carries the app keeps what was at work for its next start, as main.cjs wires it, a second of its timers being 20 ms here. Returns what a quit does first.
+function carriesOn(host, dir, { ended = false } = {}) {
+  const carryOn = createCarryOn({ host, heldMessages: { unsent: () => [], keep() {} }, file: path.join(dir, 'carry-on.json'), version: '1.0.0', keeps: true, ended, report: host.report,
+    setTimer: (run, ms) => setTimeout(run, ms / 50) }), { createNativeSessions: create } = host;
+  Object.assign(host, { carryOn, goesOn: carryOn.goesOn, createNativeSessions: options => carryOn.hearStops(create(options)), rememberNativeInput: carryOn.hearOwner(host.rememberNativeInput) });
+  return carryOn.closing;
 }
 // Split while the one lead works for the owner; both conversations open and idle.
 async function split(t, disk, play) {
@@ -206,8 +216,9 @@ async function reopened(t, disk, play) {
   return a;
 }
 const starts = (a, id = a.manager) => a.runs.filter(run => run.spec.terminalId === id);
-// The owner's words to the Researcher, handed over in that turn.
+// The owner's words to the Researcher, handed over in that turn. What the app told it before is answered first: here no input joins a running turn.
 async function handOver(a, words, title, images) {
+  a.live(a.researcher).finish();
   await a.say(a.researcher, words, images);
   const saved = await a.live(a.researcher).call('hand_over', { title });
   a.live(a.researcher).finish();
@@ -279,7 +290,8 @@ test('stop_manager ends the turn at once and holds what waits; idle it says so; 
   assert.deepEqual([manager.stops, a.letterOf(a.manager).length, a.reports], [2, 2, []]);
 });
 
-const read = (a, title) => [...a.disk.talks.values()].flat().filter(({ payload: { kind, content } }) => kind === 'user-message' && content.text.includes(`"${title}"`)).length;
+const read = (a, title) => [...a.disk.talks.values()].flat()
+  .filter(({ payload: { kind, content } }) => kind === 'user-message' && isLetter(content.text) && content.text.includes(`"${title}"`)).length;
 for (const [when, dies, sentAgain] of [['before', null, 1], ['during, unread', 'before reading', 1], ['during, read', 'after reading', 0], ['after', null, 0]]) {
   test(`an app that ends ${when} a delivery has it read once after its next start`, async t => {
     const a = await split(t), before = when === 'before';

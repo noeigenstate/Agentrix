@@ -6,7 +6,7 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { markSeen, paceMarks, PACED, PACE_MS } = require('../src/shared/seen.ts');
 
 function pageOf(t) {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const clock = { now: 1000 }, marks = new Set(), timeline = {}, shown = [], timers = new Set();
   const { setInterval: set, clearInterval: clear } = globalThis;
   const document = Object.assign(new EventTarget(), { visibilityState: 'visible', timeline, getAnimations: () => shown,
@@ -26,16 +26,16 @@ function pageOf(t) {
   return { start, wait, timers };
 }
 
-test('a turning mark is taken off the screen’s refresh and moved by the time that passed; all share one timer, gone with the last', t => {
+test('a turning mark is taken off the screen’s refresh and moved by a timer from its beginning; all share one timer, gone with the last', t => {
   const { start, wait, timers } = pageOf(t), stop = paceMarks();
   assert.equal(timers.size, 0, 'nothing turns: no timer');
   const spinner = start('spinner-turn'), dot = start('reading-mark-pulse'), hammer = start('activity-routing-strike'), entrance = start('dropdown-in');
   assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.playState), ['paused', 'paused', 'paused', 'running']);
   assert.equal(timers.size, 1);
   wait(PACE_MS);
-  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.currentTime), [10 + PACE_MS, 10 + PACE_MS, 10 + PACE_MS, 10]);
+  assert.deepEqual([spinner, dot, hammer, entrance].map(mark => mark.currentTime), [PACE_MS, PACE_MS, PACE_MS, 10]);
   hammer.currentTime = spinner.currentTime = null; wait(PACE_MS);
-  assert.deepEqual([spinner.currentTime, dot.currentTime, timers.size], [null, 10 + 2 * PACE_MS, 1], 'one taken off the page is let go');
+  assert.deepEqual([spinner.currentTime, dot.currentTime, timers.size], [null, 2 * PACE_MS, 1], 'one taken off the page is let go');
   dot.currentTime = null; wait(PACE_MS);
   assert.equal(timers.size, 0);
   start('spinner-turn'); assert.equal(timers.size, 1); stop();
@@ -49,18 +49,18 @@ test('six hammers at work cost one styling of the page a step: none is asked for
   let asked = 0;
   const hammers = Array.from({ length: 6 }, () => start('activity-routing-strike', { pause() {}, get playState() { asked++; return 'paused'; } }));
   asked = 0; wait(PACE_MS);
-  assert.deepEqual([asked, hammers.map(({ currentTime }) => currentTime)], [0, Array(6).fill(10 + PACE_MS)]);
+  assert.deepEqual([asked, hammers.map(({ currentTime }) => currentTime)], [0, Array(6).fill(PACE_MS)]);
   stop();
 });
 
-test('a window nobody sees holds no timer; seen again, the time away counts once', t => {
+test('a window nobody sees holds no timer; seen again, the marks move from their beginning', t => {
   const { start, wait, timers } = pageOf(t), stop = paceMarks();
-  const spinner = start('spinner-turn');
+  const spinner = start('spinner-turn'); wait(5 * PACE_MS);
   markSeen(false); assert.equal(timers.size, 0);
   start('reading-mark-pulse'); assert.equal(timers.size, 0, 'one that starts meanwhile waits too');
   wait(5000); markSeen(true);
-  assert.deepEqual([spinner.currentTime, timers.size], [5010, 1]);
-  wait(PACE_MS); assert.equal(spinner.currentTime, 5010 + PACE_MS);
+  assert.deepEqual([spinner.currentTime, timers.size], [0, 1], 'no frame shows it halfway');
+  wait(PACE_MS); assert.equal(spinner.currentTime, PACE_MS);
   stop();
 });
 

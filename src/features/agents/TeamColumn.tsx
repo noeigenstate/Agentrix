@@ -12,8 +12,8 @@ import { followSeats } from './routing-store.ts';
 import { followUnsaved, unsavedOf } from './seats-draft.ts';
 import { useStuckDialog } from './StuckDialog';
 import { callSources, getSplits, projectCalls } from './subagent-splits.ts';
-import { directoryMembers, memberRequest, teamRoles } from './team-directory.ts';
-import { leadPeople, memberPeople, teamWork } from './team-work.ts';
+import { directoryMembers, isUnread, markSeen, memberRequest, teamRoles, useSeenVersion, watchedSince } from './team-directory.ts';
+import { leadOf, leadPeople, memberPeople, requestWords, teamWork } from './team-work.ts';
 import type { FocusAsk, TeamSettings } from './TeamSettings';
 import { TeamWorkList, useKept } from './TeamWork';
 import { UsageFoot } from './UsageFoot';
@@ -39,21 +39,34 @@ function useTeam(projectId: string, terminalId: string | null, sessionId: string
   return { info, failed: failed && !info };
 }
 
+// Draws the column again as a member's window, or its card on the left, marks what the member handed back read.
+function SeenFollower({ onSeen }: { onSeen: (version: number) => void }) {
+  const version = useSeenVersion();
+  useEffect(() => onSeen(version), [version, onSeen]);
+  return null;
+}
+
 function useWork({ projectId, terminal, terminals, work: tasks }: ColumnProps) {
   const researcher = paneOf(projectId, 'researcher'), manager = paneOf(projectId, 'manager'), panes = researcher && manager ? { researcher, manager } : null;
   const { info, failed } = useTeam(projectId, panes ? null : terminal.id, panes ? null : terminal.sessionId);
-  const asking = useNativeValue(all => askingPanes(terminals, all));
+  const asking = useNativeValue(all => askingPanes(terminals, all)), asked = useNativeValue(all => requestWords(terminals, all, t));
   const { groups, recent } = projectCalls(callSources(terminals), getSplits(), Date.now());
+  // What ended since the owner last looked is unread until it is opened, as on the left.
+  watchedSince(projectId);
   // Without conductor mode the lead works alone.
   const members = !info?.conductor && !panes ? []
-    : directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished: recent.map(({ call }) => call), t, unread: () => false });
-  const work = useKept(info && teamWork([...leadPeople({ info, terminal, terminals, panes, work: tasks, asking, t }), ...memberPeople(members, { split: !!panes, t })]));
+    : directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished: recent.map(({ call }) => call), t,
+      unread: (seat, row) => isUnread(projectId, seat, row) });
+  const work = useKept(info && teamWork([...leadPeople({ info, terminal, terminals, panes, work: tasks, asking, asked, t }), ...memberPeople(members, { split: !!panes, t })]));
   const stuck = useStuckDialog(projectId, members);
   // A lead's row leads to its conversation, a stuck member's to what the owner can do about it, any other's to its window.
   const show = (id: string, button: HTMLElement) => {
-    const lead = work && [...work.working, ...work.pressing, ...work.standby, ...work.offline].find(person => person.id === id)?.lead, member = members.find(({ seat }) => seat === id);
-    if (lead) { if (lead === 'only') setActiveTerminal(projectId, terminal.id); else showPosition(projectId, lead); }
-    else if (member?.status === 'stuck') stuck.open(member, button); else if (member) openMemberWindow(memberRequest(projectId, member, button));
+    const person = work && Object.values(work).flat().find(one => one.id === id), member = members.find(({ seat }) => seat === id);
+    if (person?.lead) { if (person.lead !== 'only') showPosition(projectId, person.lead); else if (person.terminal) setActiveTerminal(projectId, person.terminal); return; }
+    if (!member) return;
+    const request = memberRequest(projectId, member, button);
+    markSeen(projectId, member);
+    if (member.status === 'stuck') stuck.open(member, button); else openMemberWindow(request);
   };
   return { info, failed, work, show, dialog: stuck.dialog };
 }
@@ -81,8 +94,11 @@ function SettingsLater(props: ComponentProps<typeof TeamSettings>) {
 }
 
 export function TeamColumn(props: ColumnProps) {
-  const { projectId, terminal, terminals, installations, onError } = props, { info, failed, work, show, dialog } = useWork(props), settings = useSettings();
-  const read = useProjectUsage(projectId), busy = useKept(work?.working.map(({ id }) => id) ?? []), language = currentLanguage();
+  const { projectId, terminals, installations, onError } = props, lastLead = useRef<string | null>(null);
+  const terminal = leadOf(props.terminal, terminals, lastLead.current), { info, failed, work, show, dialog } = useWork({ ...props, terminal });
+  if (!terminal.ownerShell) lastLead.current = terminal.id;
+  const settings = useSettings(), [, setSeen] = useState(0);
+  const read = useProjectUsage(projectId), busy = useKept(work ? Object.values(work).flat().filter(person => person.busy).map(({ id }) => id) : []), language = currentLanguage();
   const latest = useRef({ show, settings });
   latest.current = { show, settings };
   const onShow = useCallback((id: string, button: HTMLElement) => latest.current.show(id, button), []);
@@ -101,5 +117,6 @@ export function TeamColumn(props: ColumnProps) {
     {settings.asked && <SettingsLater projectId={projectId} onError={onError} busy={busy} language={language} focus={settings.asked} onClose={settings.close}
       usage={{ read, terminal, terminals, projectId, installations }} />}
     {dialog}
+    <SeenFollower onSeen={setSeen} />
   </div>;
 }

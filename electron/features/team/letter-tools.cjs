@@ -1,7 +1,7 @@
 // The tools of a project's two positions, carried beside the local helper only: no server gets them. Here a position's list and calls are
 // kept to its rights; main decides once more, by the bound pane, on all that reaches it (dispatch-registration.cjs, letters.cjs).
 const READS = ['memory_search', 'memory_get', 'task_board', 'file_history', 'check_result', 'propose_memory'];
-const RESEARCHER = new Set(['start_role', 'start_roles', 'discuss', 'roles_status', 'wait_roles', 'role_result', 'stop_role', 'edit_team', ...READS]);
+const RESEARCHER = new Set(['start_role', 'start_roles', 'discuss', 'roles_status', 'wait_roles', 'role_result', 'stop_role', 'edit_team', 'schedule', ...READS]);
 const WRITES = ['readOnly', 'allow', 'autoAllowTests', 'worktree', 'from'];
 // A task letter on its way to start_role (role-tools.cjs): the owner's words, and the number the run is saved with (`link`). No argument of a model can hold a symbol.
 const LETTER = Symbol.for('letter');
@@ -27,9 +27,10 @@ function letterTools(definition) {
         { text, task: task('The task it is about; needed to answer a question or objection') }, ['text']),
       ({ text: said, task: no }) => ['letters.send', { kind: 'word', text: said, task: no }]],
       [definition('stop_manager', 'Stop the Engineering Manager and every member it started at once, as the stop button does; your own members go on. '
-        + 'Changed files stay as they are, and nothing starts again until you hand over the owner\'s next words. Only when the owner asked for it.', { reason: words(1000) }, ['reason']),
+        + 'Changed files stay as they are, and nothing starts again until you hand over the owner\'s next words; '
+        + 'tasks under way or waiting then stay paused until you hand them over by number. Only when the owner asked for it.', { reason: words(1000) }, ['reason']),
         ({ reason }) => ['letters.stop', { reason }]],
-      [definition('manager_status', 'Read the handed-over tasks with their state and last report, and the manager\'s running members. Wakes nobody.', {}, [], true),
+      [definition('manager_status', 'Read the handed-over tasks with their state and last report, and the manager\'s members at work (status unknown: their record cannot be read). Wakes nobody.', {}, [], true),
         () => ['letters.status', {}]],
     ],
     manager: [

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motionReduced, observeMotion } from '../../shared/motion';
 import { holdTurns, spread } from '../../shared/held-turns.ts';
+import { markWords, putWords, type Mark } from '../reading/keep-words.ts';
 
 type Bounds = { left: number; top: number; width: number; height: number };
 type Flight = { id: string; from: Bounds; opening: boolean };
@@ -32,6 +33,8 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
   // Where the overview was scrolled as a project opened, and which one; `moved` is another one the overview is gone back to from.
   const overviewScroll = useRef<{ top: number; left: number; id: string | null }>({ top: 0, left: 0, id: null });
   const moved = useRef<string | null>(null);
+  // The words at the top of the card's conversations as it last left for its other size.
+  const words = useRef<Mark[]>([]);
 
   const focus = useCallback((nextId: string | null) => {
     if (currentId.current === nextId) return;
@@ -43,6 +46,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     const area = shell?.querySelector('.grid-area');
     if (!currentId.current) overviewScroll.current = { top: area?.scrollTop ?? 0, left: area?.scrollLeft ?? 0, id: nextId };
     moved.current = nextId || id === overviewScroll.current.id ? null : id;
+    words.current = markWords(panel?.querySelectorAll?.<HTMLElement>('.reading-scroll') ?? [], words.current);
     // Held before the flight in hand is stopped, so a quick return does not lay out what that flight still held.
     const hold = shell ? holdTurns(shell) : null;
     // A quick return starts at the current animated bounds, without snapping.
@@ -64,6 +68,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     // Its card can lie out of the view the overview was left at.
     if (moved.current) shell?.querySelector(`[data-project-id="${CSS.escape(moved.current)}"]`)?.scrollIntoView({ block: 'nearest' });
     moved.current = null;
+    putWords(words.current);
     const flight = pending.current; pending.current = null;
     const land = () => { release.current?.(); release.current = null; };
     if (!shell || !flight) { land(); return; }

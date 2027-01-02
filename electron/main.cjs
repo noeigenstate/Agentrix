@@ -53,6 +53,7 @@ const { createNativeHost } = require('./features/native-session/host.cjs');
 const { createProcessBudget } = require('./features/resources/process-budget.cjs');
 const { registerRoleStarts } = require('./features/resources/role-starts.cjs');
 const { createCiWatch } = require('./features/ci-watch/index.cjs');
+const { createSchedules } = require('./features/schedules/index.cjs');
 const { createRoleWaits } = require('./features/role-waits/index.cjs');
 const { createNativeSessions, createNativeUsage } = require('./features/native-session/index.cjs');
 const { id: validNativeId } = require('./features/native-session/validate.cjs');
@@ -206,7 +207,7 @@ const { findProject, folderOf, publicState: readPublicState, reorderTerminals, d
   app, t, sessions, startupErrors, restorePlans, getBranch, processBudget,
   get store() { return store; }, get windowZoom() { return windowZoom; },
   get localShell() { return localShell; }, get dispatchedOnly() { return dispatchedOnly; }, get disposeTerminal() { return disposeTerminal; },
-  get nativeSessions() { return nativeSessions; }, get managerWork() { return host.managerWork; },
+  get nativeSessions() { return nativeSessions; }, get managerWork() { return host.managerWork; }, get carryOn() { return host.carryOn; },
 });
 const previewResources = new PreviewResources({ remote: project => remoteFor(project.id), getProjects: () => store?.projects || [] });
 const { thumbnail, small, pictureOf, thumbnailProjectImage, pictureFrom, roomPreview } = createImageTools({ nativeImage, BrowserWindow, previewResources });
@@ -337,8 +338,8 @@ const host = {
   get agents() { return agents; },
   claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
   isStartupRestore, startRestored, startsWithApp: id => startupRestores?.covers(id) === true, get updating() { return updating; },
-  createNativeSessions: options => attachedFiles.hearSends(carryOn.hearStops(createNativeSessions({
-    ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }))),
+  createNativeSessions: options => host.schedules.hearStops(attachedFiles.hearSends(carryOn.hearStops(createNativeSessions({
+    ...options, heldMessages, processBudget, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore })))),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerRoleStarts({ control: options.control, processBudget });
@@ -397,13 +398,18 @@ const abnormalExit = createAbnormalExit({ file: path.join(app.getPath('userData'
 process.once('exit', abnormalExit.leave);
 const carryOn = createCarryOn({ host, heldMessages, file: path.join(app.getPath('userData'), 'carry-on.json'), version: app.getVersion(),
   keeps: abnormalExit.enabled, ended: abnormalExit.ended, closedAt: abnormalExit.closedAt });
-host.goesOn = carryOn.goesOn;
+Object.assign(host, { carryOn, goesOn: carryOn.goesOn, pendingStartupRestore });
 const attachedFiles = createAttachedFiles({ profile: app.getPath('userData'), findProject, remoteFor: id => remoteFor(id), send, translate: t,
   waiting: () => [...sessions.keys()].flatMap(id => heldMessages.unsent(id)).map(({ text }) => text).join('\n') });
 host.rememberNativeInput = attachedFiles.hearInput(carryOn.hearOwner(host.rememberNativeInput));
 const wakeLead = (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice);
 host.ciWatch = createCiWatch({ report, wakeLead,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd) });
+host.schedules = createSchedules({ folder: path.join(app.getPath('userData'), 'schedules'), report, wakeLead,
+  store: { get projects() { return store.projects; }, findTerminal: id => store.findTerminal(id) },
+  rest: id => routing?.seatsInfo(store.findTerminal(id)?.project.id)?.conductor === true ? nativeSessions?.rest(id) ?? null : null,
+  isStopped: id => host.positionStopped(id) || carryOn.holds(id) || nativeSessions?.isOwnerStopped(id) === true, hasNotice: (id, key) => host.hasRoleNotice(id, { id: key, kind: 'system' }) });
+host.rememberNativeInput = host.schedules.hearInput(host.rememberNativeInput);
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting } = host;
 const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
   uploadRemoteImages, stashBrokerImages, clearBrokerImages } = host;
@@ -702,7 +708,7 @@ app.whenReady()
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls,
       publicState: () => { stateBroadcaster.reset(); return publicState(); },
-      projectImageAuto, fs, projectData, teamFolders,
+      projectImageAuto, fs, projectData, teamFolders, schedules: host.schedules,
       takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
@@ -710,7 +716,7 @@ app.whenReady()
       registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       typedDrafts, heldMessages, draftsFile: typedDraftsFile, holdTurns, openRoles: ids => host.closeRoles.running(ids),
-      leadPositions: { split: host.leadPositions.splitAndOpen, join: host.leadPositions.join }, letters: host.letters, stopManager: host.stopManager,
+      leadPositions: { split: host.leadPositions.splitAndOpen, join: host.leadPositions.join }, letters: host.letters, stopManager: host.stopManager, resumeTask: host.resumeTask, goOn: carryOn.goOn,
       rooms, roomHost, memberPresence: (info, ...question) => memberAvailability.tell(host.memberPresence(info, ...question), ...question), waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get nativeSessions() { return nativeSessions; },
@@ -748,7 +754,7 @@ app.whenReady()
     // The main window closes only as the app quits, and once it has closed nothing holds that up any more.
     for (const event of ['closed', 'session-end']) window.on(event, abnormalExit.leave);
     // Windows shuts down without a before-quit.
-    window.on('session-end', () => nativeSessions?.leaveWaiting());
+    window.on('session-end', () => { carryOn.closing(); nativeSessions?.leaveWaiting(); });
     window.webContents.prependListener('did-finish-load', () => stateBroadcaster.reset());
     const installPages = new Set(adapters().flatMap(({ manifest: { install } }) =>
       install.commands && install.page.startsWith('https://') ? [install.page] : []));
@@ -776,13 +782,14 @@ app.whenReady()
       startTerminal: restoreAtStartup, startupRestores });
     host.leadPositions.start();
     carryOn.start();
+    host.schedules.start();
     heldMessages.start(() => nativeSessions);
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => startFailed({ quitting, leave: abnormalExit.leave, dialog, t, app }, error));
 registerQuit({
   app, platform: process.platform, showWindow, requestQuit, disposeDispatchInbox, projectAccounts, codexAccounts, claudeAccounts,
   report: error => { console.error('Shutdown cleanup:', error); report(error); },
-  sessions, disposeTerminal, cleanupAskpass, fs, path, retryFileOperation, dashboard, ciWatch: host.ciWatch,
+  keepWork: carryOn.closing, sessions, disposeTerminal, cleanupAskpass, fs, path, retryFileOperation, dashboard, ciWatch: host.ciWatch, schedules: host.schedules,
   flushRestore: () => store?.flushRestore(),
   flushRooms: rooms.flush,
   flushMemory: memory.flush,

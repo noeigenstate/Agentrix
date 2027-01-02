@@ -16,7 +16,7 @@ const OTHER = 'other:';
 export const mark = (family: string) => <i className="seats-mk" data-family={family} aria-hidden="true" />;
 
 // The window's list in one menu: older releases and a name of one's own stay in the window, where 其他模型… (other) leads.
-export function modelOptions({ source }: Pick<SettingsState, 'source'>, lead: boolean, selected?: string, other = true): SelectOption[] {
+function modelOptions({ source }: Pick<SettingsState, 'source'>, lead: boolean, selected?: string): SelectOption[] {
   const { catalog } = source, { groups, unread } = offeredModels(source, lead);
   const rows = groups.flatMap(({ lines }) => lines.flatMap(line => [...(line.latest ? [line.latest] : []), ...line.shown, ...line.older.filter(row => row.model === selected)]));
   const named = (family: string, text: string) => <span className="team-model">{mark(family)}<span>{text}</span></span>;
@@ -25,7 +25,7 @@ export function modelOptions({ source }: Pick<SettingsState, 'source'>, lead: bo
       ? [{ value: selected, label: named(modelRow(catalog, selected)?.family ?? agentOfModel(selected) ?? 'none', source.label(selected)) }] : []),
     ...rows.map(row => ({ value: row.model, disabled: !row.available, label: named(row.family, choiceLabel(catalog, row.model, true)), description: row.available ? undefined : row.reason })),
     ...unread.map(({ family, notes }) => ({ value: `none:${family}`, disabled: true, label: named(family, agentShortLabel(family)), description: notes.join(t('；')) })),
-    ...(other ? [{ value: OTHER, label: t('其他模型…') }] : []),
+    { value: OTHER, label: t('其他模型…') },
   ];
 }
 

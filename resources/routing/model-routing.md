@@ -304,9 +304,9 @@ These tools call the team; they are yours alone, and a role cannot call them.
   A part without such a risk gets no check of its own, also when others do.
   Limit a check's brief to this change and the named risks, not a rerun of every test.
 - A role names the risks of its own change in `finish_role.risks`. In a local project, a `Risk check` notice means such a
-  change is neither checked nor waived: start one independent check, or call `waive_check` with the run ids and a
-  concrete reason, before you report the task done. The project card and completion alert follow the turn as usual; a
-  change still unchecked after one reminder shows one warning in the conversation. Waive what the run's own tests
+  change is neither checked nor waived: start one independent check whose brief names those run ids in full, or call
+  `waive_check` with them and a concrete reason, before you report the task done. The project card and completion alert follow the turn as usual; a
+  change still unchecked after the reminders shows one warning in the conversation. Waive what the run's own tests
   show or the task does not ask for, and have the rest checked once. After a check, fix what breaks the owner's words
   and every loss of data it reproduced, however rare. Send no optional fix along: all else goes to the owner as open
   items, not to a builder. The builder turns the finding into a test that fails first; that test

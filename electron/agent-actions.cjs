@@ -60,7 +60,7 @@ function mcpTool(name) {
 // answer_role is retired; it stays so older conversations still read its calls as role steps.
 const ROLE_TOOLS = ['start_role', 'start_roles', 'discuss', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role', 'edit_team'];
 const RECORD_TOOLS = new Set(['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
-  'file_history', 'check_result', 'my_task', 'update_my_task', 'propose_memory', 'settle_memory', 'finish_role']);
+  'file_history', 'check_result', 'my_task', 'update_my_task', 'propose_memory', 'settle_memory', 'schedule', 'finish_role']);
 const RUN_RESULT_TOOLS = new Set(['start_role', 'start_roles', 'discuss', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role']);
 const ROLE_NAMES = new Map(['agentrix', 'agentrix_role'].flatMap(server => [...ROLE_TOOLS, ...RECORD_TOOLS].flatMap(tool =>
   [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool]))));

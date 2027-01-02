@@ -39,7 +39,7 @@ test('a list that main did not take apart, read otherwise or cut stays whole', (
 });
 
 function options(list, props) {
-  const Buttons = () => null, drawn = [], view = hookHarness('src/features/reading/MessageOptions.tsx', { './QuestionOptions': { QuestionOptions: Buttons },
+  const Buttons = () => null, drawn = [], view = hookHarness('src/features/reading/MessageOptions.tsx', { '@phosphor-icons/react': {}, './i18n': {}, './QuestionOptions': { QuestionOptions: Buttons },
     './message-questions.ts': { useAsked: () => list }, './option-place.ts': require('../src/features/reading/option-place.ts') });
   const { result } = view.render('MessageOptions', { projectId: 'p', entryId: 'item', onError() {}, children: (...said) => { drawn.push(said); return null; }, ...props });
   view.dispose();
