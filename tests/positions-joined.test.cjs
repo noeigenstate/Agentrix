@@ -117,6 +117,8 @@ async function app(t, disk = {}, play = {}) {
     t.after(() => fs.promises.rm(disk.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   }
   play = Object.assign({ tail: 100, pictures: undefined, dies: null }, play);
+  // The app tells by the real clock which letters are older than its start; the played one, a step for every event, may be ahead of it on a fast machine.
+  await waitFor(() => Date.now() > clock, 'the real clock passes the played one');
   const { dir } = disk, runtimeDir = path.join(dir, `runtime-${++disk.runs}`), store = new WorkspaceStore(path.join(dir, 'workspace.json'));
   fs.mkdirSync(runtimeDir, { mode: 0o700 });
   const project = store.projects[0] ?? store.add(fs.mkdtempSync(path.join(dir, 'project-'))).project;
