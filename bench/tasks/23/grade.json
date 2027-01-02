@@ -1,0 +1,5 @@
+{
+  "command": "node --test hidden/acceptance.test.js",
+  "timeoutSec": 300,
+  "runTimeoutSec": 14400
+}

@@ -1,0 +1,7 @@
+{
+  "remark": "Customers with the gold card.",
+  "charges": {
+    "tyre": { "eachCents": 95 },
+    "loyalty": { "percent": -11.5 }
+  }
+}

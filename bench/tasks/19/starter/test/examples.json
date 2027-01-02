@@ -1,0 +1,98 @@
+{
+  "ardenfell": [
+    { "order": {"date":"2026-08-06","service":"standard","from":"76781","to":"50699","customer":"K9973","tier":"bronze","channel":"api","payment":"prepaid","coupon":"FALCON69","value":4071,"options":[],"parcels":[{"kind":"box","count":1,"grams":8704,"length":23,"width":9,"height":11}]},
+      "expected": {"currency":"ARC","lines":{"BASE":1900,"FUEL":266,"SPARE":-76,"LOYALTY":-38,"TAX":390},"total":2442} },
+    { "order": {"date":"2026-08-17","service":"express","from":"89314","to":"35957","customer":"K6804","tier":"silver","channel":"desk","payment":"prepaid","coupon":null,"value":160601,"options":["fragile","call"],"parcels":[{"kind":"box","count":1,"grams":649,"length":29,"width":13,"height":8},{"kind":"box","count":6,"grams":7289,"length":70,"width":27,"height":15}]},
+      "expected": {"currency":"ARC","lines":{"BASE":4530,"SAFETY":420,"CALL":110,"FUEL":693,"PIECES":80,"DESK":200,"PAPERWORK":200,"LOYALTY":-227,"TAX":1141,"ROUNDING":-2},"total":7145} },
+    { "order": {"date":"2026-03-15","service":"express","from":"58099","to":"99112","customer":"K3836","tier":"silver","channel":"api","payment":"account","coupon":null,"value":945644,"options":[],"parcels":[{"kind":"pallet","count":1,"grams":927,"length":23,"width":18,"height":8},{"kind":"box","count":4,"grams":13878,"length":28,"width":13,"height":36},{"kind":"tyre","count":6,"grams":3993,"length":25,"width":5,"height":27},{"kind":"box","count":1,"grams":97,"length":32,"width":50,"height":32}]},
+      "expected": {"refused":"no-pallets"} }
+  ],
+  "brackwater": [
+    { "order": {"date":"2025-06-21","service":"courier","from":"17042","to":"85300","customer":"K7297","tier":"gold","channel":"web","payment":"prepaid","coupon":"JASPER","value":58474,"options":["signature","fragile","return"],"parcels":[{"kind":"plant","count":1,"grams":659,"length":48,"width":12,"height":38}]},
+      "expected": {"currency":"BWT","lines":{"BASE":1210,"FFL":139,"PLN":460,"LYL":-139,"TTX":351},"total":2021} },
+    { "order": {"date":"2026-04-16","service":"freight","from":"32599","to":"42070","customer":"K3320","tier":"gold","channel":"api","payment":"prepaid","coupon":null,"value":27361,"options":["fragile"],"parcels":[{"kind":"tyre","count":1,"grams":31006,"length":124,"width":74,"height":13}]},
+      "expected": {"currency":"BWT","lines":{"BASE":4280,"HVY":2495,"FFL":556,"LYL":-492,"CLN":-2839,"TTX":840},"total":4840} },
+    { "order": {"date":"2025-07-23","service":"freight","from":"25385","to":"83440","customer":"K1375","tier":"gold","channel":"desk","payment":"cod","coupon":null,"value":32610,"options":["return"],"parcels":[{"kind":"battery","count":6,"grams":2868,"length":29,"width":39,"height":14}]},
+      "expected": {"refused":"return-cod"} }
+  ],
+  "calderune": [
+    { "order": {"date":"2024-07-06","service":"saver","from":"40057","to":"38178","customer":"K6316","tier":"silver","channel":"web","payment":"prepaid","coupon":"KITE60","value":48920,"options":["evening"],"parcels":[{"kind":"box","count":1,"grams":43554,"length":28,"width":10,"height":30}]},
+      "expected": {"currency":"CDR","lines":{"BASE":1075,"Custody":410,"Fuel":137,"Loyalty":-45,"Tax":315},"total":1892} },
+    { "order": {"date":"2024-10-30","service":"overnight","from":"43273","to":"37899","customer":"K6573","tier":"silver","channel":"api","payment":"cod","coupon":null,"value":601632,"options":["signature"],"parcels":[{"kind":"battery","count":1,"grams":5613,"length":39,"width":42,"height":38}]},
+      "expected": {"currency":"CDR","lines":{"BASE":2490,"Signature":335,"Guard":2450,"Battery":790,"Fuel":299,"Paperwork":90,"Loyalty":-110,"Tax":1269},"total":7613} },
+    { "order": {"date":"2024-04-14","service":"standard","from":"75430","to":"18951","customer":"K3388","tier":"silver","channel":"web","payment":"cod","coupon":null,"value":991778,"options":["evening","insured","return"],"parcels":[{"kind":"box","count":1,"grams":43580,"length":156,"width":73,"height":14}]},
+      "expected": {"refused":"cod-limit"} }
+  ],
+  "dunmarrow": [
+    { "order": {"date":"2025-10-15","service":"priority","from":"39557","to":"58399","customer":"K4003","tier":"silver","channel":"desk","payment":"prepaid","coupon":"VELVET","value":50452,"options":[],"parcels":[{"kind":"box","count":1,"grams":5125,"length":59,"width":44,"height":6}]},
+      "expected": {"currency":"DMK","lines":{"BASE":2145,"S145":273,"S046":40,"S103":175,"S154":-75,"S160":448},"total":3006} },
+    { "order": {"date":"2026-10-02","service":"priority","from":"64752","to":"20692","customer":"K7579","tier":"bronze","channel":"web","payment":"prepaid","coupon":"GARDEN","value":20818,"options":["signature","insured","call"],"parcels":[{"kind":"tyre","count":1,"grams":164,"length":26,"width":6,"height":7}]},
+      "expected": {"currency":"DMK","lines":{"BASE":1745,"S037":180,"S055":160,"S133":255,"S145":270,"S142":480,"S154":-52,"S160":532},"total":3570} },
+    { "order": {"date":"2026-10-06","service":"economy","from":"04571","to":"12335","customer":"K7516","tier":"bronze","channel":"api","payment":"prepaid","coupon":null,"value":25482,"options":["evening"],"parcels":[{"kind":"plant","count":1,"grams":20554,"length":20,"width":11,"height":50}]},
+      "expected": {"refused":"no-evening"} }
+  ],
+  "eastmere": [
+    { "order": {"date":"2024-09-16","service":"standard","from":"31256","to":"95180","customer":"K5907","tier":"gold","channel":"desk","payment":"prepaid","coupon":null,"value":3299,"options":["insured","return","call"],"parcels":[{"kind":"box","count":6,"grams":37101,"length":52,"width":59,"height":29}]},
+      "expected": {"currency":"ESM","lines":{"BASE":9510,"heavy-fee":1555,"call-fee":135,"desk-fee":45,"label-fee":24,"fuel":856,"agreement":-1300,"return-fee":-2760,"card":-761,"vat":1680},"total":8984} },
+    { "order": {"date":"2024-10-15","service":"saver","from":"68246","to":"02900","customer":"K3276","tier":"silver","channel":"api","payment":"cod","coupon":null,"value":23429,"options":["signature"],"parcels":[{"kind":"battery","count":1,"grams":22020,"length":153,"width":43,"height":66}]},
+      "expected": {"currency":"ESM","lines":{"BASE":775,"fuel":81,"agreement":-90,"girth-fee":2300,"signature-fee":165,"card":-35,"vat":735},"total":3931} },
+    { "order": {"date":"2025-01-22","service":"express","from":"54078","to":"07599","customer":"K4688","tier":"gold","channel":"api","payment":"prepaid","coupon":null,"value":33837,"options":[],"parcels":[{"kind":"battery","count":5,"grams":22413,"length":12,"width":54,"height":16}]},
+      "expected": {"refused":"battery-air"} }
+  ],
+  "fenholt": [
+    { "order": {"date":"2024-01-07","service":"standard","from":"55304","to":"06199","customer":"K2686","tier":"silver","channel":"web","payment":"account","coupon":null,"value":39077,"options":["evening","cold","pickup"],"parcels":[{"kind":"box","count":1,"grams":2521,"length":45,"width":21,"height":32}]},
+      "expected": {"currency":"FHL","lines":{"BASE":1120,"PCK":760,"EVN":880,"CLD":710,"LYL":-45,"FFL":217,"TTX":583},"total":4225} },
+    { "order": {"date":"2024-10-18","service":"economy","from":"00714","to":"80112","customer":"K7533","tier":"gold","channel":"web","payment":"prepaid","coupon":null,"value":27981,"options":["fragile","return"],"parcels":[{"kind":"box","count":8,"grams":5052,"length":23,"width":13,"height":22}]},
+      "expected": {"currency":"FHL","lines":{"BASE":1520,"PCS":400,"RTR":-137,"FRG":281,"LYL":-129,"FFL":73,"TTX":321,"RND":1},"total":2330} },
+    { "order": {"date":"2024-10-08","service":"standard","from":"45108","to":"77192","customer":"K1873","tier":"bronze","channel":"web","payment":"account","coupon":"VELVET","value":31493,"options":["saturday","call"],"parcels":[{"kind":"box","count":4,"grams":43118,"length":100,"width":80,"height":60}]},
+      "expected": {"refused":"no-saturday"} }
+  ],
+  "greywater": [
+    { "order": {"date":"2024-01-02","service":"express","from":"51876","to":"84718","customer":"K4294","tier":"none","channel":"desk","payment":"cod","coupon":null,"value":42370,"options":["call"],"parcels":[{"kind":"box","count":8,"grams":44290,"length":34,"width":70,"height":16},{"kind":"box","count":1,"grams":679,"length":10,"width":7,"height":7},{"kind":"box","count":1,"grams":899,"length":14,"width":18,"height":4},{"kind":"plant","count":1,"grams":7558,"length":67,"width":41,"height":2}]},
+      "expected": {"currency":"GWD","lines":{"BASE":56235,"pieces":105,"cod":1265,"desk":120,"label":154,"fuel":4499,"tax":11228},"total":73606} },
+    { "order": {"date":"2026-05-07","service":"freight","from":"47647","to":"16501","customer":"K9302","tier":"none","channel":"desk","payment":"prepaid","coupon":"GINGER41","value":751714,"options":[],"parcels":[{"kind":"box","count":1,"grams":1119,"length":25,"width":14,"height":8},{"kind":"box","count":1,"grams":6627,"length":56,"width":43,"height":22},{"kind":"box","count":1,"grams":8101,"length":31,"width":23,"height":38},{"kind":"box","count":1,"grams":916,"length":19,"width":10,"height":6}]},
+      "expected": {"currency":"GWD","lines":{"BASE":2740,"desk":120,"contract":-65,"fuel":308,"promo":-300,"tax":505},"total":3308} },
+    { "order": {"date":"2025-03-31","service":"economy","from":"69531","to":"75020","customer":"K7903","tier":"none","channel":"desk","payment":"cod","coupon":null,"value":187671,"options":["evening"],"parcels":[{"kind":"document","count":1,"grams":4652,"length":23,"width":46,"height":17},{"kind":"plant","count":1,"grams":3181,"length":45,"width":39,"height":11},{"kind":"battery","count":1,"grams":28149,"length":77,"width":10,"height":39},{"kind":"box","count":1,"grams":3266,"length":64,"width":24,"height":3}]},
+      "expected": {"refused":"no-evening"} }
+  ],
+  "hollinsea": [
+    { "order": {"date":"2026-06-29","service":"economy","from":"14223","to":"46194","customer":"K4039","tier":"bronze","channel":"web","payment":"prepaid","coupon":null,"value":50782,"options":["call"],"parcels":[{"kind":"box","count":1,"grams":7492,"length":65,"width":28,"height":34}]},
+      "expected": {"currency":"HSP","lines":{"BASE":980,"FSC":113,"CALL":115,"FRIENDS":-29,"DUTY":259,"COINS":2},"total":1440} },
+    { "order": {"date":"2024-08-24","service":"courier","from":"89367","to":"51577","customer":"K2886","tier":"bronze","channel":"api","payment":"account","coupon":"JUBILEE","value":7559,"options":["cold"],"parcels":[{"kind":"box","count":1,"grams":5826,"length":21,"width":38,"height":8}]},
+      "expected": {"currency":"HSP","lines":{"BASE":2315,"FSC":289,"TERMS":-415,"COLD":770,"FRIENDS":-69,"DUTY":636,"COINS":-1},"total":3525} },
+    { "order": {"date":"2025-09-28","service":"standard","from":"26977","to":"76534","customer":"K9758","tier":"gold","channel":"api","payment":"cod","coupon":null,"value":34183,"options":["saturday"],"parcels":[{"kind":"glass","count":3,"grams":42397,"length":124,"width":49,"height":65}]},
+      "expected": {"refused":"no-saturday"} }
+  ],
+  "islemoor": [
+    { "order": {"date":"2024-06-28","service":"standard","from":"27300","to":"84066","customer":"K5118","tier":"gold","channel":"api","payment":"cod","coupon":null,"value":53881,"options":[],"parcels":[{"kind":"box","count":1,"grams":786,"length":10,"width":7,"height":8}]},
+      "expected": {"currency":"ISM","lines":{"BASE":525,"COD":1290,"FUEL":54,"LOYALTY":-37,"TAX":348},"total":2180} },
+    { "order": {"date":"2026-06-26","service":"express","from":"06154","to":"96890","customer":"K2404","tier":"bronze","channel":"api","payment":"account","coupon":null,"value":32549,"options":["pickup","call"],"parcels":[{"kind":"box","count":4,"grams":43530,"length":132,"width":11,"height":58}]},
+      "expected": {"currency":"ISM","lines":{"BASE":23485,"GIRTH":2520,"CALL":75,"PICKUP":370,"FUEL":3906,"LOYALTY":-235,"TAX":5723},"total":35844} },
+    { "order": {"date":"2025-08-26","service":"saver","from":"69863","to":"85346","customer":"K2748","tier":"none","channel":"api","payment":"cod","coupon":"HARVEST90","value":6559,"options":["saturday","insured","cold"],"parcels":[{"kind":"pallet","count":1,"grams":6708,"length":22,"width":32,"height":21}]},
+      "expected": {"refused":"cod-desk"} }
+  ],
+  "jorvane": [
+    { "order": {"date":"2026-07-26","service":"economy","from":"63017","to":"88933","customer":"K5852","tier":"none","channel":"desk","payment":"prepaid","coupon":null,"value":44017,"options":["cold"],"parcels":[{"kind":"box","count":1,"grams":502,"length":29,"width":8,"height":3}]},
+      "expected": {"currency":"JRV","lines":{"BASE":720,"Cold":1180,"Desk":135,"Sunday":220,"Fuel":75,"Tax":326},"total":2656} },
+    { "order": {"date":"2025-06-23","service":"priority","from":"02982","to":"04347","customer":"K6003","tier":"bronze","channel":"api","payment":"cod","coupon":"CLOVER","value":229043,"options":["insured","cold"],"parcels":[{"kind":"document","count":6,"grams":3028,"length":160,"width":8,"height":63},{"kind":"plant","count":1,"grams":9194,"length":108,"width":79,"height":20},{"kind":"box","count":1,"grams":1129,"length":24,"width":11,"height":5},{"kind":"pallet","count":1,"grams":7131,"length":24,"width":20,"height":4}]},
+      "expected": {"currency":"JRV","lines":{"BASE":10425,"Envelope":360,"Cold":2790,"Wire":-150,"Girth":2260,"Pallet":3960,"Pieces":160,"Monday":310,"Safety":150,"Fuel":795,"Loyalty":-156,"Tax":2927,"Levy":281},"total":24112} },
+    { "order": {"date":"2025-09-17","service":"economy","from":"60038","to":"53316","customer":"K2506","tier":"silver","channel":"api","payment":"prepaid","coupon":"ACORN","value":479365,"options":["signature","evening","cold"],"parcels":[{"kind":"box","count":1,"grams":717,"length":12,"width":8,"height":5}]},
+      "expected": {"refused":"no-evening"} }
+  ],
+  "kestrelby": [
+    { "order": {"date":"2025-02-07","service":"freight","from":"15204","to":"46560","customer":"K4333","tier":"gold","channel":"desk","payment":"account","coupon":null,"value":27342,"options":["signature","insured"],"parcels":[{"kind":"box","count":5,"grams":30294,"length":53,"width":16,"height":55}]},
+      "expected": {"currency":"KSB","lines":{"BASE":5285,"LABEL":70,"DESK":190,"FUEL":402,"LOYALTY":-581,"ROUNDING":4,"TAX":1074},"total":6444} },
+    { "order": {"date":"2025-09-22","service":"express","from":"03602","to":"27770","customer":"K2013","tier":"bronze","channel":"web","payment":"prepaid","coupon":null,"value":17599,"options":["signature","saturday","fragile","cold","return"],"parcels":[{"kind":"tube","count":1,"grams":13700,"length":47,"width":16,"height":18}]},
+      "expected": {"currency":"KSB","lines":{"BASE":2950,"SATURDAY":890,"COLD":1080,"SIGNATURE":370,"FUEL":484,"LOYALTY":-74,"CONTRACT":-229,"ROUNDING":-1,"TAX":1094},"total":6564} },
+    { "order": {"date":"2025-01-15","service":"economy","from":"90570","to":"29917","customer":"K7022","tier":"none","channel":"api","payment":"cod","coupon":null,"value":421102,"options":[],"parcels":[{"kind":"box","count":1,"grams":4663,"length":35,"width":42,"height":38},{"kind":"box","count":1,"grams":1826,"length":23,"width":43,"height":39}]},
+      "expected": {"refused":"cod-desk"} }
+  ],
+  "lowmarch": [
+    { "order": {"date":"2024-09-03","service":"overnight","from":"91442","to":"04000","customer":"K8411","tier":"gold","channel":"desk","payment":"account","coupon":"OLIVE","value":343,"options":["pickup"],"parcels":[{"kind":"glass","count":1,"grams":3167,"length":36,"width":13,"height":14}]},
+      "expected": {"currency":"LMC","lines":{"BASE":1905,"F01":338,"S025":335,"C03":-152,"T01":497,"X02":-3},"total":2920} },
+    { "order": {"date":"2024-08-18","service":"saver","from":"21736","to":"76799","customer":"K1919","tier":"gold","channel":"web","payment":"cod","coupon":"ACORN","value":56943,"options":["cold"],"parcels":[{"kind":"document","count":1,"grams":791,"length":34,"width":33,"height":34}]},
+      "expected": {"currency":"LMC","lines":{"BASE":735,"S109":340,"S010":665,"S118":770,"C03":-59,"T01":502,"X02":-3},"total":2950} },
+    { "order": {"date":"2025-01-18","service":"standard","from":"82392","to":"54700","customer":"K5758","tier":"gold","channel":"web","payment":"prepaid","coupon":null,"value":40636,"options":["saturday"],"parcels":[{"kind":"box","count":1,"grams":536,"length":23,"width":7,"height":2}]},
+      "expected": {"refused":"no-saturday"} }
+  ]
+}

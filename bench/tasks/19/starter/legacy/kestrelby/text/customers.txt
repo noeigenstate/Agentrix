@@ -1,0 +1,564 @@
+# Customers with a card, customers with a name.
+
+Loyalty
+  -- The card in their wallet. On the wall in Watton there is an older sheet.
+  if card is not none
+  charge LOYALTY by card (bronze -2.5%, silver -4%, gold -11%, others 0%) of BASE
+
+Duckett Lamps
+  -- They asked for less and we heard more.
+  if customer is K2780
+  charge CONTRACT -20.5% of BASE
+
+Cartmel Lamps
+  -- Their lawyer is paid by the comma.
+  if customer is K9304
+  charge CONTRACT -23% of BASE
+
+Tordoff Optics
+  -- They collect at our counter when it is urgent. Cartmel in accounts signs for this.
+  if customer is K2739
+  drop HEAT, WORKS, EVENING
+
+Lathom Saddlery
+  -- Paid in advance for a whole year once. New since April 2019.
+  if customer is K4437
+  and service is express
+  and zone is green or white
+  set BASE to 18.40
+
+Varley Nurseries
+  -- Their goods smell, so they ride alone. Dates from before Skelminster was ours.
+  if customer is K8469
+  and dated ..2025-09-16
+  charge CONTRACT -5.25% of BASE
+
+Ambler Coffee
+  -- They pay by cheque and the cheque is good. Boothroyd worked this out on paper first.
+  if customer is K9733
+  and service is express
+  and weight up to 25 kg
+  set BASE to 9.90
+
+Ambler Coffee (2)
+  -- They pay by cheque and the cheque is good.
+  if customer is K9733
+  drop HARBOUR
+
+Swithenbank Games
+  -- Took three meetings. Waldminster had its own figure until 2020.
+  if customer is K7188
+  charge CONTRACT -9.5% of BASE
+
+Crabtree Coffee
+  -- The bank wanted to see this in writing. Ticket 1744.
+  if customer is K1974
+  drop GUARD, PEAK
+
+Crabtree Coffee (2)
+  -- The bank wanted to see this in writing.
+  if customer is K1974
+  and zone is not green
+  drop STAIRS
+
+Shackleton Pharmacy
+  -- Goes with the yellow contract, not the white one. First for Herncliffe only, for everybody since 2023.
+  if customer is K5045
+  and pieces from 5
+  charge CONTRACT -0.50 for every 1 of pieces above 4, at least -8.50
+
+Greenhalgh Paper
+  -- They prefer to be billed at the end of the month. Came up at the depot meeting in Elmthorpe.
+  if customer is K7036
+  and service is express
+  and weight up to 5 kg
+  set BASE to 11.90
+
+Bagley Dental Supplies
+  -- Valid for the main store only, whatever their branch says. Printed on page 10 of the brochure.
+  if customer is K5393
+  and card is none or bronze
+  charge CONTRACT -17% of BASE
+
+Micklethwait Optics
+  -- They had it from the carrier before us. Typed in by Winstanley on a Friday.
+  if customer is K4522
+  charge CONTRACT -13% of BASE
+
+Chadwick Bindery
+  -- A tie between two offers, settled like this. Ticket 4077.
+  if customer is K7562
+  and zone is white
+  charge CONTRACT -16% of BASE
+
+Boothroyd Joinery
+  -- They want it delivered to the back door.
+  if customer is K6683
+  drop PEAK, LENGTH
+
+Cobbold Linen
+  -- Written by hand on the margin of the contract.
+  if customer is K8326
+  and service is economy
+  and zone is orange
+  set BASE to 17.35
+
+Hardcastle Printing
+  -- They send more back than they send out.
+  if customer is K2619
+  and payment is account
+  charge CONTRACT -7.5% of BASE + FUEL
+
+Ormerod Textiles
+  -- Theirs as long as the old hall stands.
+  if customer is K3597
+  drop HARBOUR, CREDIT, PICKUP
+
+Thackray Electrical
+  -- The discount was theirs before we had a tariff.
+  if customer is K5455
+  and pieces up to 7
+  charge CONTRACT -15.75% of BASE
+
+Chadwick Glassworks
+  -- A present for their hundredth year. Half as much until 2019.
+  if customer is K3460
+  and dated ..2024-09-26
+  charge CONTRACT -11% of BASE
+
+Wadsworth Dental Supplies
+  -- They send a list on Friday and it is always right. Clegg asked, nobody objected.
+  if customer is K9766
+  and service is economy or freight
+  and pieces from 5
+  charge CONTRACT -0.30 for every 1 of pieces above 4, at least -11.50
+
+Longbottom Brewery
+  -- The accounts department asked for it in writing. Asked for by the Dalton depot in September 2020.
+  if customer is K4861
+  and card is none or bronze
+  charge CONTRACT -11% of BASE + FUEL
+
+Longbottom Brewery (2)
+  -- The accounts department asked for it in writing.
+  if customer is K4861
+  and service is express or freight
+  drop ISLAND
+
+Aldous Footwear
+  -- The director plays cards with ours. Ask Birtwistle before you change it.
+  if customer is K7736
+  and zone is green or orange or white
+  charge CONTRACT -19% of BASE, at least -20.50
+
+Varley Valves
+  -- Their shop is small, their cellar is not. Confirmed again in November 2014.
+  if customer is K1091
+  drop TAIL
+
+Oddy Nurseries
+  -- Written down here because nobody could find the letter. Left over from the 2015 reform, still right.
+  if customer is K6619
+  and zone is yellow or orange or red
+  charge CONTRACT -11.25% of BASE
+
+Barraclough Instruments
+  -- The price of being late three times in a row. Asked for by the Cleeveford depot in February 2014.
+  if customer is K6430
+  and pieces from 6
+  charge CONTRACT -0.70 for every 1 of pieces above 5, at least -3.50
+
+Threlfall Saddlery
+  -- They sort by street before we come. Aldous (Barrowhaven) knows why.
+  if customer is K7616
+  charge CONTRACT -21% of BASE
+
+Widdop Dental Supplies
+  -- Moved here from the exceptions list. Confirmed again in November 2018.
+  if customer is K2766
+  drop HEAT
+
+Winstanley Paper
+  -- They once paid for our new scale. Sedgebridge wanted more, head office wanted less.
+  if customer is K5319
+  drop WAREHOUSE
+
+Jessop Seeds
+  -- They were owed a favour by the old board. Tested in Coldthorpe during July 2021.
+  if customer is K4743
+  charge CONTRACT -7% of BASE + ENVELOPE
+
+Garside Tiles
+  -- The number was given out twice; this is the right one.
+  if customer is K7577
+  charge CONTRACT -6.5% of BASE + MIXED, at least -19.00
+
+Boothroyd Paper
+  -- The sum was argued over, the clause was not. Agreed with the drivers in November 2016.
+  if customer is K1774
+  charge CONTRACT -4% of BASE + PICKUP
+
+Barraclough Kitchens
+  -- They had this in mind from the start.
+  if customer is K8956
+  charge CONTRACT -18% of BASE
+
+Rishworth Bindery
+  -- Counted among the founding customers. The Glenby office asks about it every May.
+  if customer is K9638
+  charge CONTRACT -20.5% of BASE + WORKS
+
+Arkwright Ceramics
+  -- We lost the first copy and they never said a word. Went wrong twice in 2019, so do not simplify.
+  if customer is K6381
+  and pieces up to 11
+  charge CONTRACT -17.5% of BASE + FUEL
+
+Arkwright Ceramics (2)
+  -- We lost the first copy and they never said a word.
+  if customer is K6381
+  and zone is red or white
+  drop EVENING
+
+Murgatroyd Coffee
+  -- They would rather pay less than get a present at the end of the year.
+  if customer is K8470
+  and payment is account
+  and pieces from 2
+  charge CONTRACT -0.30 for every 1 of pieces above 1, at least -14.00
+
+Priestley Pumps
+  -- We print their delivery notes, they print our labels.
+  if customer is K4545
+  and pieces from 6
+  charge CONTRACT -0.20 for every 1 of pieces above 5, at least -9.00
+
+Murgatroyd Nurseries
+  -- They seal everything twice.
+  if customer is K1535
+  and service is economy
+  and zone is yellow or white
+  set BASE to 16.55
+
+Padgett Nurseries
+  -- They pay on the day the invoice arrives. Ticket 2420, closed in 2014.
+  if customer is K2200
+  charge CONTRACT -3.25% of BASE
+
+Priestley Toys
+  -- They need the van for ten minutes a day.
+  if customer is K6028
+  charge CONTRACT -7.5% of BASE + FUEL
+
+Hebden Books
+  -- Last customer of the old night line. In the price list since 2019.
+  if customer is K8002
+  set FUEL to 100% of FUEL, at most 1.25
+
+Oldroyd Orchards
+  -- They had to be asked twice to sign.
+  if customer is K6925
+  charge CONTRACT -4.5% of BASE + FUEL
+
+Appleyard Bindery
+  -- Nobody remembers what we got in return.
+  if customer is K6349
+  charge CONTRACT -18% of BASE
+
+Goodall Pumps
+  -- The one contract everybody here knows by heart.
+  if customer is K3173
+  charge CONTRACT -19.25% of BASE + CALL
+
+Sagar Dental Supplies
+  -- In their contract it is called a partnership.
+  if customer is K2013
+  charge CONTRACT -7.75% of BASE
+
+Pickersgill Nurseries
+  -- Their accountant adds everything up again. Minutes of 3 January 2020.
+  if customer is K6330
+  charge CONTRACT -5% of BASE
+
+Pickersgill Nurseries (2)
+  -- Their accountant adds everything up again. New since November 2019.
+  if customer is K6330
+  and weight from 3 kg
+  drop HILLS
+
+Duckett Bearings
+  -- Their forklift unloads our lorry as well. Minutes of 27 January 2020.
+  if customer is K5004
+  charge CONTRACT -24% of BASE + FUEL, at least -18.50
+
+Horrocks Coffee
+  -- They want the invoice split, never the price.
+  if customer is K1571
+  and card is not gold
+  drop WORKS, MONDAY
+
+Ramsden Instruments
+  -- Half of the staff there used to work here.
+  if customer is K9821
+  and pieces from 3
+  charge CONTRACT -0.40 for every 1 of pieces above 2, at least -13.50
+
+Ramsden Instruments (2)
+  -- Half of the staff there used to work here. Checked with Coombestoke after the complaints of 2016.
+  if customer is K9821
+  drop COAST
+
+Brockbank Seeds
+  -- They are on the way to everywhere. Dates from before Carncombe was ours.
+  if customer is K7290
+  and service is economy
+  and weight up to 20 kg
+  set BASE to 10.00
+
+Ingham Joinery
+  -- They close for the whole of August.
+  if customer is K8288
+  charge CONTRACT -4.25% of BASE + FUEL
+
+Bellamy Hardware
+  -- Their warehouse is next to our yard.
+  if customer is K5468
+  charge CONTRACT -10.5% of BASE, at least -17.50
+
+Arkwright Toys
+  -- They take the parcels of the whole arcade.
+  if customer is K8875
+  set FUEL to 80% of FUEL, at most 2.40
+
+Arkwright Toys (2)
+  -- They take the parcels of the whole arcade.
+  if customer is K8875
+  and dated 2024-02-07..
+  drop SUNDAY
+
+Copeland Pottery
+  -- Two lines in the contract, two weeks of talks.
+  if customer is K1551
+  set FUEL to 100% of FUEL, at most 1.30
+
+Haworth Joinery
+  -- The first customer of the new depot. Chadwick asked, nobody objected.
+  if customer is K4447
+  drop MIXED, SIGNATURE
+
+Fothergill Dental Supplies
+  -- They share the lorry with the dairy. Upperworth wanted more, head office wanted less.
+  if customer is K5392
+  and service is economy
+  and weight up to 20 kg
+  set BASE to 4.20
+
+Wadsworth Furniture
+  -- Their parcels leave on the first lorry. Asked for by the Skeldale depot in July 2016.
+  if customer is K6927
+  set FUEL to 100% of FUEL, at most 1.35
+
+Walmsley Dairy
+  -- Started as a favour to the mayor.
+  if customer is K3288
+  set FUEL to 100% of FUEL, at most 2.00
+
+Hebden Tiles
+  -- The sales office promised it at the trade fair. Tested in Elmworth during January 2020.
+  if customer is K8233
+  drop STAIRS, PEAK, QUARTER
+
+Whitaker Glassworks
+  -- Their goods are heavy and their patience is short. First for Torminster only, for everybody since 2014.
+  if customer is K6500
+  set FUEL to 100% of FUEL, at most 1.60
+
+Oldroyd Pottery
+  -- They deal only with the same two drivers.
+  if customer is K1789
+  charge CONTRACT -12.5% of BASE
+
+Oldroyd Pottery (2)
+  -- They deal only with the same two drivers.
+  if customer is K1789
+  and card is not gold
+  drop COD
+
+Fairclough Joinery
+  -- They move twice a year and take it with them. Askew (Cleevebridge) knows why.
+  if customer is K8141
+  and zone is yellow
+  charge CONTRACT -8.5% of BASE + HILLS
+
+Sutcliffe Joinery
+  -- The figure comes from their purchasing department. New since March 2018.
+  if customer is K1448
+  and card is none
+  charge CONTRACT -22% of BASE + FUEL
+
+Beckwith Bindery
+  -- They let us park there on Sundays. Ambler in accounts signs for this.
+  if customer is K3744
+  and service is express
+  and weight up to 5 kg
+  set BASE to 16.60
+
+Garside Textiles
+  -- They ring before they come.
+  if customer is K4203
+  and payment is account
+  and pieces from 2
+  charge CONTRACT -0.50 for every 1 of pieces above 1, at least -14.50
+
+Garside Textiles (2)
+  -- They ring before they come. Half as much until 2017.
+  if customer is K4203
+  drop WAREHOUSE
+
+Bagley Seeds
+  -- They know the price list better than we do. Looked at in 2017 and left alone.
+  if customer is K4126
+  and service is express
+  and zone is orange
+  set BASE to 8.50
+
+Micklethwait Instruments
+  -- They were the only bidder who read the terms. Confirmed again in July 2017.
+  if customer is K1196
+  and dated ..2025-09-15
+  charge CONTRACT -11% of BASE
+
+Askew Toys
+  -- Signed after the tender of the previous autumn. On the wall in Stonewell there is an older sheet.
+  if customer is K9780
+  and service is economy
+  and weight up to 20 kg
+  set BASE to 18.10
+
+Ormerod Books
+  -- Their parcels are all the same size, which helps.
+  if customer is K3719
+  and zone is red
+  charge CONTRACT -6.5% of BASE
+
+Padgett Knitwear
+  -- The clause is older than the company name.
+  if customer is K4625
+  and pieces up to 12
+  charge CONTRACT -11% of BASE
+
+Lofthouse Pottery
+  -- Settled over lunch, confirmed by letter. Was done by hand until 2018.
+  if customer is K5879
+  charge CONTRACT -20% of BASE + FUEL
+
+Haworth Cutlery
+  -- This survived two changes of owner. Asked for by the Eagleshaw depot in February 2021.
+  if customer is K1257
+  and weight from 3 kg
+  charge CONTRACT -13.5% of BASE, at least -20.00
+
+Lathom Toys
+  -- It was this or the whole account. The Oakcombe office asks about it every August.
+  if customer is K1910
+  set FUEL to 100% of FUEL, at most 1.85
+
+Pickersgill Bearings
+  -- The letter was lost, the copy is in the blue folder.
+  if customer is K3082
+  drop STAIRS, REMOTE
+
+Scholes Books
+  -- They pay the toll themselves. Confirmed again in April 2021.
+  if customer is K4840
+  and pieces from 2
+  charge CONTRACT -0.90 for every 1 of pieces above 1, at least -5.00
+
+Cullen Knitwear
+  -- Old terms, never cancelled. Typed in by Hebden on a Friday.
+  if customer is K6656
+  set FUEL to 100% of FUEL, at most 1.25
+
+Whitaker Toys
+  -- They are better at forms than we are. Minutes of 11 July 2015.
+  if customer is K1931
+  charge CONTRACT -15% of BASE + FUEL
+
+Whitaker Toys (2)
+  -- They are better at forms than we are.
+  if customer is K1931
+  drop LABEL
+
+Fothergill Brewery
+  -- Their buyer changes every year, the terms do not.
+  if customer is K7784
+  and card is none
+  charge CONTRACT -12% of BASE + FUEL
+
+Abernathy Saddlery
+  -- Agreed after two damaged consignments.
+  if customer is K3781
+  charge CONTRACT -5% of BASE
+
+Widdop Hardware
+  -- They send us their trainees in summer. Printed on page 31 of the brochure.
+  if customer is K5236
+  set FUEL to 100% of FUEL, at most 1.85
+
+Rawstron Dental Supplies
+  -- Nine pages of annex, none of them about money. In the price list since 2019.
+  if customer is K4287
+  set FUEL to 100% of FUEL, at most 1.70
+
+Rawstron Dental Supplies (2)
+  -- Nine pages of annex, none of them about money. Ticket 4572.
+  if customer is K4287
+  and card is none
+  drop DEPOSIT
+
+Oddy Paper
+  -- Our training department practises on their parcels.
+  if customer is K2966
+  and weight up to 5 kg
+  drop MONDAY, PALLET, DESK
+
+Fenwick Nurseries
+  -- They fill the lorry that would go back empty.
+  if customer is K2096
+  set FUEL to 100% of FUEL, at most 1.50
+
+Fawcett Electrical
+  -- Good payers, bad packers.
+  if customer is K7099
+  and service is economy
+  and zone is white
+  set BASE to 7.50
+
+Beckwith Games
+  -- The first customer of the new depot. New since August 2023.
+  if customer is K8720
+  and channel is web
+  charge CONTRACT -23% of BASE + FUEL
+
+Greenhalgh Knitwear
+  -- Their own software expects exactly this. Murgatroyd worked this out on paper first.
+  if customer is K1719
+  and pieces up to 7
+  drop PICKUP
+
+Greenhalgh Knitwear (2)
+  -- Their own software expects exactly this.
+  if customer is K1719
+  drop LENGTH
+
+Redfearn Pumps
+  -- Began with one box a week.
+  if customer is K8970
+  and zone is green or orange
+  charge CONTRACT -20% of BASE + TOWN, at least -23.50
+
+Cobbold Brewery
+  -- In exchange for fixed collection times. Came up at the depot meeting in Coldhaven.
+  if customer is K9030
+  and service is economy
+  charge CONTRACT -24% of BASE

@@ -6,6 +6,7 @@ const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
 const { seatsOffLead, leadMismatch } = require('./profile.cjs');
 const { driverEnv } = require('./driver.cjs');
+const { withoutSeed } = require('./seed.cjs');
 const { root, appPathOf } = require('./program.cjs');
 
 const scripts = name => import(require('node:url').pathToFileURL(path.join(root, 'scripts', name)).href);
@@ -24,7 +25,7 @@ const watchFromInside = (app, watch) => app.evaluate(({ app: self }, { file, pid
 // The window watches this driver and quits when it is gone; the note about it goes into the run's results folder.
 async function launchApp(program, profile, resultsDir) {
   const { isolatedEnv } = await scripts('real-roles-check.mjs');
-  const watch = driverEnv(resultsDir), env = { ...isolatedEnv(process.env, profile, null), ...watch };
+  const watch = driverEnv(resultsDir), env = { ...isolatedEnv(withoutSeed(process.env), profile, null), ...watch };
   const start = program.packaged ? { executablePath: program.path, cwd: profile, args: [] }
     : { executablePath: require('electron'), cwd: root, args: [path.join(__dirname, 'electron-entry.cjs')] };
   const app = await electron.launch({ ...start, env, timeout: 60000 });

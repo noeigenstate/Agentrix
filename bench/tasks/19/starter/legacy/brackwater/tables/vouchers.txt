@@ -1,0 +1,53 @@
+# word | when | code | amount       One voucher, one rebate: the first line that fits. Turn: see desk.js.
+ACORN     | date=2026-03-04..2026-07-10; zone=2                  | PRM  | -24%BASE min-7.00
+EMBER     | date=2024-03-27..2024-07-30; via!=api                | PRM  | -8.5%BASE min-13.50
+SADDLE    | date=2026-06-24..2026-12-29                          | PRM  | -20.5%BASE
+SADDLE    | date=2025-07-27..2025-12-03; svc=courier,freight     | PRM  | -2.90
+NUTMEG    | date=2025-08-22..2025-11-23; sum>=45.00              | PRM  | -1.20
+LEMON     | date=2026-01-04..2026-06-11; svc=standard,courier    | PRM  | -9.5%BASE
+ORCHARD   | date=2025-08-18..2025-09-20                          | PRM  | -20.5%BASE min-10.50
+IRIS      | date=2024-06-22..2024-08-09; kg<=15                  | PRM  | -16%BASE min-14.50
+TROMBONE  | date=2023-03-18..2023-09-23; svc=freight             | PRM  | -3.30
+MITTEN    | date=2021-07-29..2021-08-30                          | PRM  | -12.5%BASE
+ZEPHYR    | date=2024-12-31..2025-02-10; card=none,bronze; sum>=47.50 | BND  | free
+ZEPHYR    | date=2024-04-20..2024-06-30; sum>=17.50              | CCD  | free
+BISCUIT   | date=2026-03-25..2026-06-04; sum>=30.00              | HVY  | free
+PARADE    | date=2024-09-11..2024-11-16; zone!=3                 | PRM  | -2.70
+COPPER    | date=2025-06-06..2025-10-07; kg>=5                   | PRM  | -17.5%BASE min-9.00
+COPPER    | sum>=60.00                                           | PRM  | -1.70
+TEACUP    | date=2024-04-19..2024-09-25; svc=courier             | SPR  | free
+OPENING   | date=2022-08-24..2022-11-05                          | PRM  | -7.5%BASE
+TEACUP    | -                                                    | PRM  | -21.5%BASE min-11.00
+CLAPPING  | date=2023-02-12..2023-03-13; svc=standard            | PRM  | -4.50
+INKWELL   | date=2026-01-09..2026-05-29; via!=api                | PRM  | -5.20
+FIFTY     | date=2021-03-23..2021-09-16                          | PRM  | -18%BASE
+JASPER    | date=2025-06-30..2025-08-18; sum>=22.50              | PRM  | -18.5%BASE min-9.00
+SKYLARK   | date=2021-03-31..2021-06-03                          | PRM  | -17%BASE
+JASPER    | date=2026-03-06..2026-08-29; sum>=52.50              | PRM  | -10.5%BASE
+CLOVER    | date=2024-12-20..2025-03-13; sum>=30.00              | PRM  | -16%BASE
+YARN      | date=2025-01-01..2025-02-12; kg>=3; sum>=55.00       | RMT  | free
+COBWEB    | date=2021-02-04..2021-07-13; svc=courier             | PRM  | -1.30
+YARN      | kg>=5                                                | PRM  | -21.5%BASE
+ANCHOR    | date=2024-05-10..2024-07-15; kg>=5; sum>=17.50       | PRM  | -18%BASE min-10.00
+OLIVE     | date=2024-06-14..2024-11-12; sum>=60.00              | PRM  | -6.5%BASE min-6.00
+OLIVE     | date=2025-06-13..2025-12-03; svc=standard,courier; sum>=30.00 | PRM  | -14%BASE min-15.50
+UMBRA     | date=2024-10-01..2025-03-25; card=none; sum>=60.00   | PRM  | -23%BASE min-17.50
+DAISY     | date=2024-11-03..2025-01-22; card=none,bronze        | PCS  | free
+GARDEN    | date=2024-12-23..2025-01-16                          | PLN  | free
+RIBBON    | date=2025-08-05..2026-01-18                          | PRM  | -6%BASE
+FALCON    | date=2025-05-24..2025-10-02                          | TTB  | free
+DRIFT     | date=2025-05-18..2025-07-15; sum>=57.50              | PRM  | -24%BASE min-3.00
+BALLOON   | date=2022-07-08..2022-11-01; svc=standard            | PRM  | -1.00
+LOYAL     | date=2024-10-24..2024-12-07; sum>=55.00              | PRM  | -22.5%BASE
+HAMPER    | date=2025-02-16..2025-05-06; svc=standard            | PRM  | -9.5%BASE min-12.00
+MEADOW    | date=2025-01-08..2025-07-09; zone=1,3,5; sum>=50.00  | PRM  | -19%BASE
+ROBIN     | date=2025-07-03..2025-12-17                          | PRM  | -1.10
+DOORSTEP  | date=2024-11-23..2025-05-26; card=none; sum>=57.50   | PRM  | -1.20
+HOMESTAY  | date=2022-02-10..2022-05-29                          | PRM  | -19%BASE
+DOORSTEP  | date=2025-06-08..2025-07-17                          | PRM  | -3.20
+CARNIVAL  | date=2024-05-14..2024-08-12; svc=standard,courier    | PRM  | -2.80
+MOSAIC    | date=2025-10-17..2026-04-06                          | PRM  | -1.20
+NORTH     | date=2025-06-25..2025-10-18; sum>=35.00              | PRM  | -2.90
+SUNDAY    | date=2024-10-03..2024-11-13                          | PRM  | -3.20
+KITE      | date=2025-05-16..2025-09-02; sum>=50.00              | PRM  | -12.5%BASE
+KITE      | date=2024-06-10..2024-08-12; card!=gold              | PRM  | -21%BASE

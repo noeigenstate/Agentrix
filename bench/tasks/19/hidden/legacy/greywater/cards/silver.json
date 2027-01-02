@@ -1,0 +1,8 @@
+{
+  "remark": "Customers with the silver card.",
+  "charges": {
+    "warehouse": { "cents": 35 },
+    "bulky": { "cents": 150 },
+    "loyalty": { "percent": -5.5 }
+  }
+}

@@ -1,0 +1,86 @@
+* REFUSALS. THE FIRST THAT FITS.
+* No cash without an account number. Minutes of 3 May 2021.
+N cod-desk
+C PAY EQ C
+C CHN EQ A
+C TIR EQ N
+* The Saturday tour is planned on Thursday. Asked for by the Dalmoor depot in January 2018.
+N no-saturday
+C OPT EQ SA
+C DAY NE 4 5
+C SVC EQ E S
+* Who would pay whom? Varley asked, nobody objected.
+N return-cod
+C OPT EQ RT
+C PAY EQ C
+* Glass without the red label. In the price list since 2018.
+N glass-post
+C GDS EQ GL
+C OPT NE FR
+C CNT GE 007
+* The lift at the hub stops at this. Came up at the depot meeting in Holmshaw.
+N too-heavy
+C PCE GE 0070000
+C GDS NE PA
+* Nobody at the gate. Ticket 4186.
+N strike
+C ORG BT 05300 05499  26600 26799
+C DAT BT 250301 250310
+* Our own insurer stops here. The Marlhurst office asks about it every June.
+N uninsured
+C VAL GE 1200000
+C OPT NE IN
+* Flying goods are checked for this. Holroyd in accounts signs for this.
+N battery-air
+C GDS EQ BA
+C SVC EQ C
+C CNT GE 008
+* For this there is the contract desk. In the price list since 2019.
+N too-many
+C CNT GE 041
+C ZON EQ 10 20 50
+* Measured with a broomstick in the sorting hall. Looked at in 2017 and left alone.
+N tube-length
+C GDS EQ TU
+C LEN GE 280
+* They arrive as salad. Minutes of 9 July 2016.
+N plant-frost
+C GDS EQ PL
+C SEA LE 0210
+C SVC EQ E S
+C CHN EQ W
+* Rolled away once, never again. Printed on page 18 of the brochure.
+N tyre-heavy
+C GDS EQ TY
+C PCE GE 0035000
+* The captain refuses these. Ticket 4287.
+N battery-island
+C GDS EQ BA
+C DST BT 23500 23699  31000 31199  33400 33699
+C ZON NE 30
+* Drivers may not carry more than this. Linbridge had its own figure until 2023.
+N cod-limit
+C PAY EQ C
+C VAL GT 1200000
+C ZON NE 20
+* The small vans have no lift. Ask Widdop before you change it.
+N no-pallets
+C GDS EQ PA
+C SVC EQ C
+C ZON NE 60
+* Road under water. Asked for by the Woodham depot in July 2016.
+N flood
+C DST BT 16300 16399  86800 86899
+C DAT BT 250308 250312
+C CHN EQ W
+* No cage for this. Tested in Hornshaw during June 2022.
+N too-long
+C LEN GT 220
+C GDS NE TU
+* Would stand in the hall until Monday. Minutes of 23 June 2023.
+N cold-weekend
+C OPT EQ CO
+C DAY EQ 6
+* Nobody at the gate that day. Ask Askew before you change it.
+N closed
+C DAT EQ 240315 251024 251125 260423 261014

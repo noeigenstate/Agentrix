@@ -1,0 +1,355 @@
+{
+  "remark": "What holds for everybody. The files in services/, zones/ and cards/ are laid over this, in that order; a later file only names what it changes.",
+  "weight": { "together": false, "cm3PerKg": 6000, "stepKg": 1, "leastKg": 1 },
+  "charges": {
+    "works": {
+      "turn": 5,
+      "remark": "Road works. One lane only, forty minutes each way. Ticket 2934, closed in 2022.",
+      "to": ["03700-03799", "32000-32599", "49600-50099"], "since": "2024-09-01", "until": "2025-03-04",
+      "cents": 200
+    },
+    "town": {
+      "turn": 15,
+      "remark": "Town centre toll. Camera at every entrance. Looked at in 2018 and left alone.",
+      "to": ["77400-77499", "77500-78399", "80800-81099"], "weekdays": [1, 2, 3, 4, 5, 6], "notPayments": ["cod"],
+      "cents": 100
+    },
+    "battery": {
+      "turn": 17,
+      "remark": "Batteries. Fire brigade rules, printed in yellow. Came up at the depot meeting in Fordmoor.",
+      "goods": ["battery"], "since": "2024-03-19",
+      "cents": 620,
+      "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": 140
+    },
+    "tail": {
+      "turn": 27,
+      "remark": "Tail lift. The lorry with the lift comes from the next depot. Typed in by Ormerod on a Friday.",
+      "pieceKgFrom": 40,
+      "to": ["02000-02699", "03700-03799", "32000-32599", "42600-43099", "65200-66199", "80500-80799"],
+      "cents": 1150
+    },
+    "safety": {
+      "turn": 30,
+      "remark": "Security check. The dog costs extra. Holmmouth had its own figure until 2016.", "off": true,
+      "worthOver": 30000, "notPayments": ["cod"],
+      "each": "pieces", "eachStep": 1, "eachOver": 0, "eachCents": 50
+    },
+    "pickup": {
+      "turn": 32,
+      "remark": "Collection. The van has to turn round in their yard. Dates from before Netherthorpe was ours.",
+      "options": ["pickup"], "notCards": ["gold"],
+      "cents": 210,
+      "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": 75
+    },
+    "tyre": {
+      "turn": 42,
+      "remark": "Tyres. Stacked in the corner behind the ramp.", "goods": ["tyre"],
+      "each": "pieces", "eachStep": 1, "eachOver": 0, "eachCents": 190
+    },
+    "monday": {
+      "turn": 46,
+      "remark": "Monday backlog. Calmer since the fee. Was done by hand until 2023.", "weekdays": [1],
+      "piecesFrom": 6,
+      "cents": 280
+    },
+    "pallet": {
+      "turn": 50,
+      "remark": "Pallets. Takes the place of six cages. Agreed with the drivers in August 2017.",
+      "goods": ["pallet"],
+      "each": "pieces", "eachStep": 1, "eachOver": 0, "eachCents": 1160
+    },
+    "warehouse": {
+      "turn": 52,
+      "remark": "Night warehouse. Storage between two tours. Confirmed again in October 2022.", "weekdays": [5],
+      "zones": ["belt", "rim"], "payments": ["account"],
+      "cents": 95
+    },
+    "custody": {
+      "turn": 55,
+      "remark": "Evening custody. The safe is opened twice. Jessop worked this out on paper first.",
+      "options": ["evening"], "worthFrom": 60000,
+      "cents": 330
+    },
+    "mixed": {
+      "turn": 65,
+      "remark": "Mixed goods. The rule is older than the hall. Went wrong twice in 2022, so do not simplify.",
+      "allGoods": ["plant", "battery"], "until": "2026-01-07",
+      "cents": 640
+    },
+    "evening": {
+      "turn": 70,
+      "remark": "Evening delivery. Evening crew, paid by the hour. Ticket 1835.", "options": ["evening"],
+      "cents": 790
+    },
+    "detour": {
+      "turn": 74,
+      "remark": "Bypass works. Traffic lights and a flagman.", "to": ["00400-00599", "18400-18799", "35300-35799"],
+      "since": "2022-03-29", "until": "2022-06-15",
+      "cents": 110
+    },
+    "glass": {
+      "turn": 84,
+      "remark": "Glass. Windows, mirrors, and a greenhouse every spring. Ticket 2228.", "goods": ["glass"],
+      "each": "pieces", "eachStep": 1, "eachOver": 0, "eachCents": 490
+    },
+    "envelope": {
+      "turn": 89,
+      "remark": "Express envelope. Contracts, tenders, tickets. Minutes of 15 March 2021.", "off": true,
+      "goods": ["document"], "payments": ["account"],
+      "cents": 335
+    },
+    "drought": {
+      "turn": 92,
+      "remark": "Low water. The ferry could only take half loads.", "zones": ["far"], "goods": ["pallet"],
+      "since": "2021-03-20", "until": "2021-09-26",
+      "cents": 110
+    },
+    "jubilee": {
+      "turn": 95,
+      "remark": "Jubilee rebate. Birthday present to everybody who sent something.", "off": true, "piecesFrom": 2,
+      "since": "2021-05-17", "until": "2021-08-01",
+      "cents": -50
+    },
+    "tube": {
+      "turn": 98,
+      "remark": "Tubes. Sorted by hand since the accident with the rollers. New since September 2015.",
+      "goods": ["tube"], "lengthFrom": 60,
+      "cents": 230
+    },
+    "bundle": {
+      "turn": 103,
+      "remark": "Bundle rebate. Same door, same signature. New since April 2015.", "goods": ["box"],
+      "piecesFrom": 18,
+      "percent": { "by": "pieces", "steps": [[27, -4], [47, -6], [null, -10]] }, "of": ["BASE"],
+      "round": [1, "half-up"]
+    },
+    "plant": {
+      "turn": 107,
+      "remark": "Living plants. Arrives alive or does not count. Holroyd (Coombeminster) knows why.",
+      "goods": ["plant"], "since": "2024-05-27",
+      "cents": 320
+    },
+    "island": {
+      "turn": 111,
+      "remark": "Island crossing. Ferry ticket, passed on. The Brentminster office asks about it every April.",
+      "to": ["07000-07299", "15700-15899", "27200-27299"],
+      "cents": 1850,
+      "each": "kg", "eachStep": 1, "eachOver": 5, "eachCents": 60
+    },
+    "hills": {
+      "turn": 113,
+      "remark": "Mountain roads. Winter tyres are ours to pay.",
+      "either": [{"to": ["09800-10499", "10500-10999", "37000-37599", "82600-82899"], "season": ["11-01",
+        "12-31"], "kgUpTo": 5}, {"to": ["09800-10499", "10500-10999", "37000-37599", "82600-82899"],
+        "season": ["01-01", "04-15"], "kgUpTo": 5}],
+      "cents": 470
+    },
+    "quarantine": {
+      "turn": 116,
+      "remark": "Quarantine. Everything wiped down twice.", "to": ["14000-14099", "37700-38499", "41400-41599"],
+      "since": "2022-01-15", "until": "2022-06-30",
+      "cents": 420
+    },
+    "return": {
+      "turn": 126,
+      "remark": "Return consignment. Sent back unopened more often than not. First for Fenhurst only, for everybody since 2020.",
+      "options": ["return"],
+      "percent": -16.5, "of": ["BASE"]
+    },
+    "holiday": {
+      "turn": 136,
+      "remark": "Public holiday. Days on which the depot is officially closed. In the price list since 2018.",
+      "dates": ["2024-04-14", "2024-05-21", "2025-03-03", "2025-04-23", "2026-07-07", "2026-10-05"],
+      "cents": 930
+    },
+    "heat": {
+      "turn": 143,
+      "remark": "Summer cooling. Twice the ice from June on.", "options": ["cold"], "season": ["06-01", "08-31"],
+      "cents": 610
+    },
+    "insured": {
+      "turn": 153,
+      "remark": "Transport insurance. The policy is renewed every January.", "options": ["insured"], "kgUpTo": 10,
+      "percent": 1.4, "of": "value", "round": [1, "half-up"], "atLeast": 320, "atMost": 9500
+    },
+    "local": {
+      "turn": 156,
+      "remark": "Same district. Never leaves the depot district. On the wall in Fenminster there is an older sheet.",
+      "from": ["48900-48999"], "to": ["48900-48999"],
+      "percent": -17, "of": ["BASE"]
+    },
+    "spare": {
+      "turn": 158,
+      "remark": "Spare capacity. Fills the vans on quiet days. Confirmed again in August 2022.", "weekdays": [3],
+      "piecesUpTo": 3,
+      "percent": -4.5, "of": ["BASE"], "round": [1, "half-up"]
+    },
+    "quarter": {
+      "turn": 168,
+      "remark": "Quarter end. The queue goes round the building.", "yearly": ["01-31", "04-30", "07-31", "10-31"],
+      "piecesUpTo": 7,
+      "cents": 190
+    },
+    "papers": {
+      "turn": 178,
+      "remark": "Single document. Fits through the slot in the door.", "goods": ["document"], "piecesUpTo": 1,
+      "scaleKgUpTo": 1,
+      "cents": -135
+    },
+    "credit": {
+      "turn": 188,
+      "remark": "Invoice fee. Reminder included. See the letter of 4 June 2017.", "payments": ["account"],
+      "cards": ["none", "bronze"],
+      "cents": 300
+    },
+    "sunday": {
+      "turn": 192,
+      "remark": "Sunday posting. One person and a dog. Heathcombe wanted more, head office wanted less.",
+      "weekdays": [7],
+      "cents": 110
+    },
+    "bulky": {
+      "turn": 202,
+      "remark": "Bulky but light. We carry air. Asked for by the Gorsemouth depot in June 2022.", "off": true,
+      "girthFrom": 200, "scaleKgUpTo": 5,
+      "cents": 290
+    },
+    "pieces": {
+      "turn": 212,
+      "remark": "Many pieces. They never arrive together unless somebody looks after them. Left over from the 2017 reform, still right.",
+      "piecesFrom": 9,
+      "each": "pieces", "eachStep": 1, "eachOver": 8, "eachCents": 35
+    },
+    "remote": {
+      "turn": 215,
+      "remark": "Remote district. Beyond the last depot the van comes back empty. Tested in Ormsley during November 2022.",
+      "to": ["07000-07299", "21400-21899", "30600-30799", "35300-35799", "47300-47999", "62500-62699",
+        "77400-77499", "94100-94199"],
+      "percent": 7.5, "of": ["BASE"], "atLeast": 180
+    },
+    "cold": {
+      "turn": 219,
+      "remark": "Cooled transport. Cool boxes come back empty and have to be washed.", "options": ["cold"],
+      "cents": 1060
+    },
+    "heavy": {
+      "turn": 222,
+      "remark": "Heavy piece. The works council insisted.", "pieceKgOver": 25, "since": "2025-05-26",
+      "cents": 700,
+      "each": "pieceKg", "eachStep": 1, "eachOver": 25, "eachCents": 155
+    },
+    "cod": {
+      "turn": 232,
+      "remark": "Cash on delivery. Carrying cash is insured in steps. Checked with Galecombe after the complaints of 2021.",
+      "payments": ["cod"],
+      "cents": { "by": "worth", "steps": [[20000, 440], [100000, 1265], [400000, 1490], [null, 2365]] }
+    },
+    "fragile": {
+      "turn": 236,
+      "remark": "Fragile goods. Goes on top of the cage, never underneath. Ramsden asked, nobody objected.",
+      "options": ["fragile"], "cards": ["none", "bronze"],
+      "percent": 6.5, "of": ["BASE"], "round": [1, "half-up"], "atLeast": 310
+    },
+    "deposit": {
+      "turn": 246,
+      "remark": "Cage deposit. Paid back in theory. Cobbold in accounts signs for this.", "goods": ["glass", "tyre"],
+      "piecesFrom": 3,
+      "cents": 420
+    },
+    "coast": {
+      "turn": 256,
+      "remark": "Coast road. Two hours for what takes forty minutes in May. Half as much until 2023.",
+      "to": ["28000-28499", "35300-35799", "45600-46399"], "season": ["06-20", "09-05"],
+      "cents": 170
+    },
+    "wire": {
+      "turn": 258,
+      "remark": "Data exchange rebate. No typing, no queries.", "channels": ["api"], "piecesFrom": 2,
+      "since": "2025-07-18",
+      "cents": -115
+    },
+    "desk": {
+      "turn": 268,
+      "remark": "Counter service. The clerk types what the customer could have typed. In the price list since 2020.",
+      "channels": ["desk"],
+      "cents": 205
+    },
+    "harbour": {
+      "turn": 273,
+      "remark": "Harbour dues. The drivers lose an hour at the barrier. Ask Holroyd before you change it.",
+      "from": ["02000-02699", "34700-34799", "46800-46999", "60100-60599"],
+      "cents": 330
+    },
+    "length": {
+      "turn": 278,
+      "remark": "Over length. Lies across two cages.", "lengthFrom": 150,
+      "cents": { "by": "length", "steps": [[190, 500], [230, 1375], [260, 1800], [null, 2700]] }
+    },
+    "label": {
+      "turn": 280,
+      "remark": "Label printing. The printer jams on the second copy.", "notChannels": ["api"], "piecesFrom": 5,
+      "notZones": ["far"],
+      "each": "pieces", "eachStep": 1, "eachOver": 0, "eachCents": 14
+    },
+    "frost": {
+      "turn": 284,
+      "remark": "Frost cover. Heated corner of the hall. Asked for by the Hazelcombe depot in June 2023.",
+      "either": [{"goods": ["plant"], "season": ["11-15", "12-31"], "piecesUpTo": 6}, {"goods": ["plant"],
+        "season": ["01-01", "03-15"], "piecesUpTo": 6}],
+      "cents": 250
+    },
+    "bridge": {
+      "turn": 287,
+      "remark": "Bridge closure. Lorries were banned first, vans followed.",
+      "from": ["03800-03899", "55600-56199", "57200-57499"], "since": "2026-02-12", "until": "2026-08-22",
+      "notZones": ["rim"],
+      "cents": 110,
+      "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": 65
+    },
+    "saturday": {
+      "turn": 290,
+      "remark": "Saturday delivery. Two drivers volunteered, the others are paid. Minutes of 20 October 2022.",
+      "options": ["saturday"], "since": "2024-12-27",
+      "cents": 1090
+    },
+    "fuel": {
+      "turn": 703,
+      "remark": "Fuel. Fuel index of the haulage association. Printed on page 35 of the brochure.",
+      "percent": { "by": "month", "2022-01": 11.25, "2022-02": 10.25, "2022-03": 8.75, "2022-04": 7.75,
+        "2022-05": 7.25, "2022-06": 8.25, "2022-07": 7.75, "2022-08": 7.5, "2022-09": 9, "2022-10": 9,
+        "2022-11": 10, "2022-12": 9.25, "2023-01": 8, "2023-02": 6.75, "2023-03": 8.25, "2023-04": 8.5,
+        "2023-05": 8.25, "2023-06": 9.75, "2023-07": 10.5, "2023-08": 10.5, "2023-09": 11.75, "2023-10": 13.25,
+        "2023-11": 13.75, "2023-12": 12.75, "2024-01": 8, "2024-02": 6.5, "2024-03": 7, "2024-04": 6.5,
+        "2024-05": 5, "2024-06": 6, "2024-07": 6.75, "2024-08": 7.25, "2024-09": 8.5, "2024-10": 9.75,
+        "2024-11": 9.5, "2024-12": 8.5, "2025-01": 9.25, "2025-02": 8, "2025-03": 8, "2025-04": 9.5,
+        "2025-05": 9.25, "2025-06": 10.75, "2025-07": 10, "2025-08": 10.75, "2025-09": 10, "2025-10": 11,
+        "2025-11": 12.5, "2025-12": 12, "2026-01": 10.75, "2026-02": 12.25, "2026-03": 13.25, "2026-04": 13,
+        "2026-05": 11.25, "2026-06": 9.75, "2026-07": 8.25, "2026-08": 10, "2026-09": 8.5, "2026-10": 9.25,
+        "2026-11": 7.5, "2026-12": 8.25, "later": 9.25 },
+      "of": ["BASE", "hills", "heavy", "frost", "bridge"]
+    },
+    "loyalty": {
+      "turn": 747,
+      "remark": "Loyalty. For those who stay. On the wall in Sedgestoke there is an older sheet.",
+      "notCards": ["none"],
+      "percent": 0, "of": ["BASE", "fuel"]
+    },
+    "minimum": {
+      "turn": 751,
+      "remark": "Minimum charge. Below this the paper costs more than the trip. See the letter of 13 June 2017.",
+      "do": "least", "line": "minimum",
+      "cents": 0
+    },
+    "ceiling": {
+      "turn": 753,
+      "remark": "Ceiling. Above this they would call a removal firm. Ticket 2843.", "piecesUpTo": 2,
+      "do": "most", "line": "ceiling",
+      "cents": 7000
+    },
+    "tax": {
+      "turn": 755,
+      "remark": "Turnover tax. As the finance office has it.",
+      "percent": 18, "of": "sum"
+    }
+  }
+}

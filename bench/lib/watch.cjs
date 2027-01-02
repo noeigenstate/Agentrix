@@ -10,10 +10,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Subscribes in the window to the project's native conversation events (not replays, not a role's run): each turn with
 // the tokens the app reported at its end, each written model message by its message id, and each question to the owner.
+// `windows` has the context window each conversation reported, the members' under their run id.
 // `said` has each message's first and last word and its beginning, `letters` those between two positions, `questions` what probe.cjs asked.
 async function recordLead(page, projectId) {
   await page.evaluate(id => {
-    const rec = window.agentrixBench = { turns: [], messages: [], asked: [], models: [], said: [], letters: [], questions: [] };
+    const rec = window.agentrixBench = { turns: [], messages: [], asked: [], models: [], windows: {}, said: [], letters: [], questions: [] };
     const seen = new Set(), texts = new Map();
     const wrote = ({ itemId, terminalId, receivedAtMs: at }, text) => {
       if (typeof itemId !== 'string' || itemId.startsWith('local-command:') || text === texts.get(itemId)) return;
@@ -24,6 +25,7 @@ async function recordLead(page, projectId) {
       Object.assign(item, { lastAt: at, text: text.slice(0, 1000) });
     };
     window.agentrix.nativeSession.onEvent(event => {
+      if (event.projectId === id && event.type === 'usage.updated' && event.payload?.contextWindow > 0) rec.windows[event.runId ?? 'lead'] = event.payload.contextWindow;
       if (event.projectId !== id || event.replay || event.runId) return;
       const at = event.receivedAtMs, payload = event.payload ?? {}, { terminalId } = event;
       if (event.type === 'item.delta' && !['output', 'reasoning-summary', 'plan'].includes(payload.channel)) {

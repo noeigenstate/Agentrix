@@ -1,0 +1,15 @@
+{
+  "name": "galley",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "galley": "bin/galley.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

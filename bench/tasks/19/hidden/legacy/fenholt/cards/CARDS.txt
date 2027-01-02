@@ -1,0 +1,29 @@
+HOW TO READ THE CARDS                                                     FENHOLT, COMPUTER ROOM
+
+One card is one line. The first letter says what it is.
+
+  *                     remark, skipped
+  R nnnn VERB CODES     a rule; nnnn is its turn, lowest first, over all decks and the exits in exits.js
+                        ADD adds the amount to the line      SET puts the amount in place of the line
+                        DEL takes the lines off              TOP leaves only the dearest of the lines
+                        LOW lifts the bill to the amount     CAP lowers the bill to the amount     RND rounds the bill
+                        (the difference is booked on the line)        behind a semicolon: a title
+  C FLD OP VALUES       a condition, all of them must hold; an O card starts another set, one set is enough
+                        EQ one of   NE none of   AL all of   BT pairs from-to, both included, ++ goes on
+                        GT above   GE from   LT below   LE up to
+  A KIND ...            the amount, in cents, minus sign BEHIND the number
+                        FLT amount                    PER field free step amount: for every step begun above free
+                        PCT rate OF lines             rate in hundredths of a percent, OF VAL declared value, OF SUM the bill
+                        PCT FIX lines with IDX cards  the rate by month, yymm=rate, **** for all later months
+                        RND coin way                  to full coins, H half up, U up, D down, E half to even
+                        MIN and MAX                   limits, looked at last
+                        TAB field key=amount          instead of a plain amount, ** for all others
+                        STP field limit=amount        the same by steps, each up to and including its limit, ** above
+
+Fields   SVC service E economy S standard C courier      ZON zone         TIR card N none B bronze S silver G gold
+         CHN W web D desk A api    PAY P prepaid A account C cash on delivery    CUS customer    CPN voucher
+         DST postcode to   ORG postcode from   DAT day yymmdd   SEA day mmdd   MON yymm   DAY 1 Monday .. 7 Sunday
+         WGT grams charged   PCE grams of the heaviest piece   SCL grams on the scale   CNT pieces
+         LEN longest side cm   GIR girth cm   VAL declared value   SUM the bill so far   LIN lines on the bill
+Goods    GDS  BX box DO document TU tube PA pallet TY tyre PL plant BA battery GL glass
+Options  OPT  SI signature SA saturday EV evening IN insured FR fragile CO cold PU pickup RT return CA call

@@ -1,0 +1,31 @@
+{
+  "remark": "Economy. Whatever is not said here is as in defaults.json.",
+  "charges": {
+    "town": { "cents": 170 },
+    "plant": { "cents": 220 },
+    "hills": { "cents": 280 },
+    "saturday": { "cents": 950 },
+    "fuel": { "off": true },
+    "minimum": { "cents": 720 }
+  },
+  "rates": [
+    {
+      "until": "2023-12-31",
+      "kg":   [   1,    2,    5,   10,   20,   30],
+      "core": [ 390,  470,  565,  640,  765,  895],
+      "belt": [ 445,  515,  585,  685,  760,  920],
+      "rim":  [ 540,  630,  680,  760,  905, 1060],
+      "far":  [ 620,  675,  770,  830,  930, 1040],
+      "furtherKg": 1, "further": { "core": 20, "belt": 25, "rim": 60, "far": 50 }
+    },
+    {
+      "until": "9999-12-31",
+      "kg":   [   1,    2,    5,   10,   20,   30],
+      "core": [ 420,  505,  605,  690,  825,  960],
+      "belt": [ 480,  555,  630,  735,  815,  990],
+      "rim":  [ 580,  680,  730,  815,  975, 1140],
+      "far":  [ 665,  725,  830,  895, 1000, 1120],
+      "furtherKg": 1, "further": { "core": 20, "belt": 25, "rim": 65, "far": 55 }
+    }
+  ]
+}

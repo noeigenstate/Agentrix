@@ -1,0 +1,111 @@
+# What is turned away, and with which word. The first that fits.
+
+uninsured
+  -- Worth more than the van.
+  if value over 10000.00
+  and without insured
+
+no-evening
+  -- After six nobody drives there.
+  if with evening
+  and zone is orange or white
+
+too-heavy
+  -- Too much for two people and a trolley.
+  if heaviest piece from 70 kg
+  and not containing pallet
+
+too-long
+  -- Does not fit the cages.
+  if length over 250 cm
+  and not containing tube
+  and zone is not orange
+
+battery-air
+  -- The fast line flies, and the airline says no.
+  if containing battery
+  and service is express
+  and pieces from 6
+  and channel is web
+
+cod-limit
+  -- The union agreed to this and no more.
+  if payment is cod
+  and value from 12000.00
+
+battery-island
+  -- Over the water only without these.
+  if containing battery
+  and going to 82000-82999, 90800-91399
+
+too-many
+  -- That is a removal, not a consignment.
+  if pieces from 45
+
+no-pallets
+  -- Needs a fork at both ends.
+  if containing pallet
+  and service is express
+  and zone is not white
+
+tube-length
+  -- The bend in the chute takes no more.
+  if containing tube
+  and length over 270 cm
+
+tyre-heavy
+  -- Lorry tyres go with the lorry people.
+  if containing tyre
+  and heaviest piece from 30 kg
+  and zone is orange or red or white
+
+too-thick
+  -- Will not go through the side door.
+  if girth over 520 cm
+
+cold-weekend
+  -- Nobody opens up on Saturday afternoon.
+  if with cold
+  and on day 5
+  and channel is desk
+
+glass-post
+  -- We cannot see what is in there.
+  if containing glass
+  and without fragile
+  and pieces from 6
+
+cod-desk
+  -- Cash only for senders we have seen.
+  if payment is cod
+  and channel is api
+  and card is none
+
+credit-stop
+  -- No invoice for walk-in customers.
+  if payment is account
+  and channel is desk
+  and card is none
+
+strike
+  -- Nobody at the gate.
+  if coming from 27100-27199, 71100-71499, 76400-76899
+  and dated 2025-05-31..2025-06-04
+  and channel is desk
+
+plant-frost
+  -- Leaves do not survive the chute.
+  if containing plant
+  and every year 01-01..01-31
+  and service is economy or freight
+  and channel is web
+
+closed
+  -- The gate stays shut.
+  if on 2024-01-29, 2024-04-14, 2024-11-10, 2024-12-03, 2026-08-14, 2026-12-19
+
+on-hold
+  -- Cartmel Marine: claim still open. After what happened at the ramp.
+  if customer is K5054
+  and containing tyre
+  and payment is account

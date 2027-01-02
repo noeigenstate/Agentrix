@@ -24,6 +24,11 @@ function hashFiles(dir) {
 }
 const hashTree = dir => sha256(JSON.stringify(hashFiles(dir)));
 
+// One hash over everything of a task that a run uses: what the solver gets, what it is graded by and the reference answer.
+const TASK_PARTS = ['prompt.md', 'grade.json', 'starter', 'hidden', 'solution', 'strict'];
+const hashTask = dir => sha256(JSON.stringify(TASK_PARTS.map(part => path.join(dir, part))
+  .map(part => isDirectory(part) ? hashTree(part) : fs.existsSync(part) ? sha256(fs.readFileSync(part)) : null)));
+
 // The file's own tests in a TAP report, name to passed; a skipped or todo test did not pass. Subtests are indented and left out.
 function readTap(output) {
   const tests = new Map();
@@ -44,21 +49,21 @@ function freezeStrict(task, work, raw) {
 }
 
 // Grades a fresh copy of `source` once; the copy's folder carries only `name`.
-async function gradeCopy({ task, strict, raw, work }, source, name) {
+async function gradeCopy({ task, strict, raw, work }, source, name, seed) {
   const copy = path.join(work, name), output = path.join(raw, name + '.txt');
   fs.cpSync(source, copy, { recursive: true, filter: from => path.relative(source, from) !== '.git' });
   try {
-    const { ms, timedOut } = await grade({ hidden: strict, grade: { command: COMMAND, timeoutSec: task.grade.timeoutSec } }, copy, output);
+    const { ms, timedOut } = await grade({ hidden: strict, grade: { command: COMMAND, timeoutSec: task.grade.timeoutSec } }, copy, output, seed);
     return { tests: readTap(fs.readFileSync(output, 'utf8')), ms, timedOut, output };
   } finally { fs.rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }
 
 // Grades the reference answer; throws unless it passes every test.
-async function gradeReference(place) {
+async function gradeReference(place, seed) {
   const { task, raw, work } = place, source = path.join(work, task.id + '-answer');
   copyTree(task.starter, source);
   copyTree(task.solution, source);
-  const { tests, timedOut, ms } = await gradeCopy(place, source, 'reference');
+  const { tests, timedOut, ms } = await gradeCopy(place, source, 'reference', seed);
   const failed = [...tests].filter(([, passed]) => !passed).map(([name]) => name);
   if (!tests.size || failed.length || timedOut) {
     throw new Error(`题 ${task.id} 的参考答案没有全过，已停止，没有评任何成品${timedOut ? '（超时）' : ''}：\n${failed.join('\n') || '没有读到测试结果'}\n${raw}`);
@@ -78,14 +83,14 @@ function verdict(names, runs) {
 }
 
 // One run's project by the strict tests, for its results.json; null for a task without them. The outputs stay in `raw`.
-async function gradeStrict(task, project, raw) {
+async function gradeStrict(task, project, raw, seed) {
   if (!isDirectory(path.join(task.dir, 'strict'))) return null;
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-strict-'));
   try {
-    const place = freezeStrict(task, work, raw), { names, reference } = await gradeReference(place), runs = [];
-    for (let nth = 1; nth <= RUNS; nth++) runs.push(await gradeCopy(place, project, String(nth)));
+    const place = freezeStrict(task, work, raw), { names, reference } = await gradeReference(place, seed), runs = [];
+    for (let nth = 1; nth <= RUNS; nth++) runs.push(await gradeCopy(place, project, String(nth), seed));
     return { ...place.basis, reference, tests: names, ...verdict(names, runs) };
   } finally { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }
 
-module.exports = { RUNS, MISSED_AT, readTap, hashTree, freezeStrict, gradeCopy, gradeReference, verdict, gradeStrict };
+module.exports = { RUNS, MISSED_AT, readTap, hashTree, hashTask, freezeStrict, gradeCopy, gradeReference, verdict, gradeStrict };

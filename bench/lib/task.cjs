@@ -20,7 +20,9 @@ function readGrade(file) {
   if (!Number.isFinite(grade.timeoutSec) || grade.timeoutSec <= 0) throw new Error(file + ' 的 timeoutSec 必须是正数');
   const runTimeoutSec = grade.runTimeoutSec ?? RUN_TIMEOUT_SEC;
   if (!Number.isFinite(runTimeoutSec) || runTimeoutSec <= 0) throw new Error(file + ' 的 runTimeoutSec 必须是正数');
-  return { command: grade.command, timeoutSec: grade.timeoutSec, runTimeoutSec };
+  if (grade.time !== undefined && typeof grade.time !== 'boolean') throw new Error(file + ' 的 time 只能是 true 或 false');
+  // time: false is a task whose limit is its point: its runs are compared on points only.
+  return { command: grade.command, timeoutSec: grade.timeoutSec, runTimeoutSec, ...(grade.time === false && { time: false }) };
 }
 
 // The task's files, checked before anything starts so a run never stops half way on a missing part.
@@ -36,4 +38,4 @@ function loadTask(tasksRoot, id) {
   return task;
 }
 
-module.exports = { loadTask, isDirectory, RUN_TIMEOUT_SEC };
+module.exports = { loadTask, readGrade, isDirectory, RUN_TIMEOUT_SEC };

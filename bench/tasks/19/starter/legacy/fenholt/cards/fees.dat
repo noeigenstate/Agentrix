@@ -1,0 +1,328 @@
+* FEE DECK. THE ORDER OF THE CARDS MEANS NOTHING, THE NUMBER BEHIND THE R DOES.
+* Rate set by the finance office. Minutes of 9 March 2015.
+R 2655 ADD TTX   ; TURNOVER TAX
+A PCT 01600 OF SUM
+* Cheaper, because it rides on the empty leg. Oldroyd asked, nobody objected.
+R 1405 ADD RTR   ; RETURN CONSIGNMENT
+C OPT EQ RT
+A PCT 00900- OF BASE
+A RND 001 U
+* Skips the night sorting. New since July 2018.
+R 1210 ADD LCL   ; SAME DISTRICT
+C ORG BT 59500 59999
+C DST BT 59500 59999
+C WGT GE 0005000
+A PCT 01050- OF BASE
+A RND 001 U
+* The depot opens for these only. Asked for by the Merecliffe depot in March 2023.
+R 1100 ADD STR   ; SATURDAY DELIVERY
+C OPT EQ SA
+A FLT 00680
+A PER WGT 0005000 0001000 00035
+* Claims went down by a third since. Dates from before Overmoor was ours.
+R 1460 ADD FRG   ; FRAGILE GOODS
+C OPT EQ FR
+A PCT 01850 OF BASE
+A MIN 00180
+* The alarm has to be switched off by hand. Went wrong twice in 2016, so do not simplify.
+R 1255 ADD HLD   ; PUBLIC HOLIDAY
+C DAT EQ 240102 240801 240804 240818 241023 241212 261102 261124
+A FLT 00530
+* The tills have no small coins. Agreed with the drivers in February 2023.
+R 2665 RND RND   ; ROUNDING
+A RND 005 U
+* The driver cannot do it alone. Langdale had its own figure until 2016.
+R 1180 ADD PLL   ; PALLETS
+C GDS EQ PA
+C WGT LE 0005000
+A PER CNT 000 001 01400
+A MAX 13500
+* Fills the vans on quiet days. Checked with Longstoke after the complaints of 2021.
+R 1430 ADD SPR   ; SPARE CAPACITY
+C DAY EQ 3 4
+C SVC EQ E S
+C CNT LE 003
+A PCT 00650- OF BASE
+* Without the slip of paper there is no proof. On the wall in Hareminster there is an older
+* sheet.
+R 1350 ADD SGN   ; SIGNATURE
+C OPT EQ SI
+C SVC EQ S
+A FLT 00325
+* A full van that weighs nothing. Asked for by the Hazelbridge depot in August 2021.
+R 1215 ADD BLK   ; BULKY BUT LIGHT
+C GIR GT 180
+C SCL LT 0003000
+A FLT 00230
+* Includes the tape people ask for. Rishworth in accounts signs for this.
+R 1045 ADD DSK   ; COUNTER SERVICE
+C CHN EQ D
+A FLT TAB SVC C=00280 **=00175
+* They get stuck between the rollers. Ticket 1063, closed in 2021.
+R 1065 ADD TTB   ; TUBES
+C GDS EQ TU
+C LEN GT 090
+C TIR NE G
+A FLT 00300
+* Half a day for two parcels. In the price list since 2018.
+R 1290 ADD RMT   ; REMOTE DISTRICT
+C DST BT 00400 00799  03600 04199  18400 18899  22600 22699  29400 29899  31500 31599
+C DST ++ 63300 63399  66100 66299  68400 68499  81200 81299  95700 95799
+C ZON EQ 30 60
+A FLT 00350
+* They never arrive together unless somebody looks after them. The Whinhurst office asks about
+* it every June.
+R 1055 ADD PCS   ; MANY PIECES
+C CNT GE 005
+A PER CNT 004 001 00100
+* Nobody pays twice for the same awkward box. Ticket 4852.
+R 1590 TOP GRT HVY TTL BLK ; ONLY THE DEAREST SIZE FEE
+* They found two mistakes in our format. Ask Eastwood before you change it.
+R 1025 ADD WWR   ; DATA EXCHANGE REBATE
+C CHN EQ A
+C CNT GE 004
+A FLT 00125-
+* Twice a day in summer, once in winter, and always by the kilo. First for Overstead only, for
+* everybody since 2020.
+R 1555 ADD ISL   ; ISLAND CROSSING
+C DST BT 12500 12599  15300 15999  24900 24999  32500 32699  54800 54899
+C CNT LE 010
+A FLT 00900
+A PER WGT 0002000 0001000 00065
+* Overnight stay for the driver. Half as much until 2017.
+R 1090 ADD TRN   ; TRUNK ROUTE
+C ORG BT 14900 15299  56800 57899
+C ZON EQ 30 40
+C TIR NE S G
+A FLT 00130
+A PER CNT 001 001 00025
+* Passed on by hand at every stop. Minutes of 18 September 2017.
+R 1200 ADD ENV   ; EXPRESS ENVELOPE
+C GDS EQ DO
+C SVC EQ C
+A FLT 00320
+* Cages that never come back. Printed on page 12 of the brochure.
+R 1235 ADD DPS   ; CAGE DEPOSIT
+C GDS EQ GL PL
+C CNT GE 006
+C ZON EQ 20
+A FLT 00720
+* The cage takes one of these instead of nine boxes. Looked at in 2019 and left alone.
+R 1535 ADD GRT   ; LARGE GIRTH
+C GIR GT 260
+C CHN EQ W
+A FLT 00580
+A PER CNT 001 001 00020
+* For less than this nobody starts the engine. Tested in Beckfield during August 2018.
+R 2635 LOW MNM   ; MINIMUM CHARGE
+A FLT 01030
+* Half of them are not ready when we come. Confirmed again in May 2015.
+R 1075 ADD PCK   ; COLLECTION
+C OPT EQ PU
+C TIR NE G
+C ZON NE 40
+A FLT TAB SVC S=00760 **=00600
+* One road in, the same road out. Goodall worked this out on paper first.
+R 1360 ADD CST   ; COAST ROAD
+C DST BT 13800 13999  81200 81299  84800 85199  88500 88599  98300 98599
+C SEA BT 0701 0831
+C DAT LE 260720
+A FLT 00270
+* Thermal paper is not free. Typed in by Fothergill on a Friday.
+R 1265 ADD LBL   ; LABEL PRINTING
+C CHN NE A
+C CNT GE 005
+C ZON EQ 10
+A PER CNT 000 001 00009
+* The number has to be on the label. See the letter of 4 April 2014.
+R 1490 ADD CLL   ; CALL AHEAD
+C OPT EQ CA
+C PAY EQ P
+A FLT 00065
+* For those who stay. Left over from the 2023 reform, still right.
+R 1600 ADD LYL   ; LOYALTY
+C TIR NE N
+A PCT TAB TIR B=00250- S=00400- G=00850- **=00000 OF BASE
+* Stands in our way for two days. New since August 2016.
+R 1170 ADD WRH   ; NIGHT WAREHOUSE
+C DAY EQ 5 6
+C ZON EQ 40
+C TIR EQ N
+A FLT 00190
+* Half a century, with flags on the vans.
+R 1185 ADD JBL   ; JUBILEE REBATE
+C SVC EQ C
+C CNT GE 002
+C DAT BT 220317 220508
+A FLT 00050-
+* Ice packs are charged, the box is not. Confirmed again in February 2015.
+R 1470 ADD CLD   ; COOLED TRANSPORT
+C OPT EQ CO
+A FLT 00620
+A PER WGT 0005000 0005000 00090
+* They roll off the belt. Ticket 2072.
+R 1445 ADD TYR   ; TYRES
+C GDS EQ TY
+A PER CNT 000 002 00330
+* One cold night cost us forty orchids. In the price list since 2017.
+R 1435 ADD FRS   ; FROST COVER
+C GDS EQ PL
+C SEA GE 1101
+C WGT GE 0005000
+O
+C GDS EQ PL
+C SEA LE 0315
+C WGT GE 0005000
+A FLT 00190
+* Counts as handed in on Monday, costs as Sunday. Was done by hand until 2018.
+R 1420 ADD SND   ; SUNDAY POSTING
+C DAY EQ 7
+C WGT LE 0005000
+A FLT TAB ZON 40=00130 50=00340 60=00180 **=00250
+* Invoice on paper, thirty days. Came up at the depot meeting in Ashby.
+R 1275 ADD CRD   ; INVOICE FEE
+C PAY EQ A
+C TIR EQ N
+C WGT GE 0010000
+A FLT 00150
+* The insurer wants his share of the declared value. Otterhaven wanted more, head office wanted
+* less.
+R 1365 ADD INS   ; TRANSPORT INSURANCE
+C OPT EQ IN
+C CNT LE 009
+A PCT 00055 OF VAL
+A RND 001 U
+A MIN 00240
+A MAX 14000
+* The papers take longer than the loading. Abernathy (Quarnby) knows why.
+R 1515 ADD BTT   ; BATTERIES
+C GDS EQ BA
+C DAT GE 250930
+A FLT TAB ZON 10=00670 20=00990 30=01160 40=00850 50=00710 **=00590
+A PER CNT 001 001 00090
+* Starts after the day tour has unloaded. Went wrong twice in 2023, so do not simplify.
+R 1130 ADD EVN   ; EVENING DELIVERY
+C OPT EQ EV
+C ZON NE 50
+A FLT 00880
+* Gloves, masks and a second pair of hands.
+R 1310 ADD QRN   ; QUARANTINE
+C DST BT 16300 16399  72500 73099  97400 97499
+C DAT BT 230115 230403
+A FLT 00240
+* Two people have to lift it. Half as much until 2016.
+R 1320 ADD HVY   ; HEAVY PIECE
+C PCE GE 0023000
+A FLT 00550
+A PER PCE 0023000 0002000 00190
+* The port charges for every gate pass. New since May 2016.
+R 1410 ADD HRB   ; HARBOUR DUES
+C ORG BT 01300 01399  49800 49899  86900 87399  88100 88399
+A FLT 00220
+A PER WGT 0002000 0001000 00070
+A MAX 02630
+* The pass road is closed about ten days a year. Murgatroyd asked, nobody objected.
+R 1340 ADD HLL   ; MOUNTAIN ROADS
+C DST BT 11900 11999  18400 18899  47200 47699
+C SEA GE 1101
+C DAT GE 240317
+O
+C DST BT 11900 11999  18400 18899  47200 47699
+C SEA LE 0415
+C DAT GE 240317
+A FLT 00120
+A PER CNT 001 001 00090
+* The ramp at the other end is never where they say. Left over from the 2023 reform, still
+* right.
+R 1195 ADD TTL   ; TAIL LIFT
+C PCE GE 0040000
+C DST BT 01400 01599  07700 07799  63400 63899  69200 69299  79800 79999  85300 85499
+C DST ++ 99300 99399
+A FLT 02550
+* Only when somebody has been told to expect it. On the wall in Whinley there is an older sheet.
+R 1105 ADD SRS   ; CARRY UPSTAIRS
+C OPT AL CA SI
+C PCE GE 0012000
+A FLT 00750
+* Lorries were banned first, vans followed. In the price list since 2023.
+R 1060 ADD BRD   ; BRIDGE CLOSURE
+C ORG BT 16200 16299  67200 67499
+C DAT BT 241229 251030
+C SVC EQ E C
+A FLT 00120
+* Ten kilometres round by the mill.
+R 1010 ADD DTR   ; BYPASS WORKS
+C DST BT 64400 64499  64500 64899
+C DAT BT 210915 211025
+A FLT 00100
+* Glass may not stand beside batteries. Printed on page 31 of the brochure.
+R 1015 ADD MXD   ; MIXED GOODS
+C GDS AL GL BA
+C ZON EQ 40
+A FLT 00830
+* A form in three copies. See the letter of 5 February 2017.
+R 1080 ADD PPR   ; VALUE DECLARATION
+C VAL GE 0090000
+C PAY NE A
+C SVC EQ S C
+A FLT 00280
+* A letter is still cheaper to handle than a box. Was done by hand until 2017.
+R 1140 ADD PRS   ; SINGLE DOCUMENT
+C GDS EQ DO
+C CNT LE 001
+C SCL LE 0000500
+C DAT GE 241012
+A FLT 00155-
+* Breakage is ours unless it travels upright. Asked for by the Ravenfield depot in January 2018.
+R 1450 ADD GLS   ; GLASS
+C GDS EQ GL
+C DAT GE 250519
+A FLT TAB SVC E=00420 S=00350 **=00400
+* The toll ring is only staffed on working days. New since March 2019.
+R 1020 ADD TWN   ; TOWN CENTRE TOLL
+C DST BT 16400 16499  38200 38699  45500 45899  50900 51099  66100 66299  81200 81299
+C DAY BT 1 5
+C DAT LE 241106
+A FLT 00400
+* One lane only, forty minutes each way. Cullen worked this out on paper first.
+R 1280 ADD WRK   ; ROAD WORKS
+C DST BT 60300 60499  74600 74699
+C DAT BT 251120 260522
+C CHN NE A
+A FLT 00160
+* Nobody thought of summer when the fee was set. Agreed with the drivers in March 2017.
+R 1300 ADD HHT   ; SUMMER COOLING
+C OPT EQ CO
+C SEA BT 0601 0910
+A FLT 00330
+* The hall runs in three shifts. Came up at the depot meeting in Thornford.
+R 1510 ADD PPK   ; PEAK SEASON
+C SEA BT 1201 1224
+C SVC EQ E
+A FLT 00440
+* Fuel index of the haulage association. Ticket 1676.
+R 1610 ADD FFL   ; FUEL
+A PCT FIX BASE PCK WRH INS FRG ISL
+A IDX 2201=01250 2202=01375 2203=01500 2204=01350 2205=01425 2206=01575
+A IDX 2207=01700 2208=01850 2209=01750 2210=01775 2211=01825 2212=01725
+A IDX 2301=01725 2302=01800 2303=01850 2304=01850 2305=02000 2306=02075
+A IDX 2307=02150 2308=02175 2309=02100 2310=02200 2311=02175 2312=02050
+A IDX 2401=01150 2402=01100 2403=01125 2404=00975 2405=00925 2406=00875
+A IDX 2407=00700 2408=00650 2409=00575 2410=00400 2411=00475 2412=00600
+A IDX 2501=00675 2502=00575 2503=00500 2504=00575 2505=00575 2506=00550
+A IDX 2507=00675 2508=00800 2509=00950 2510=00875 2511=00975 2512=00925
+A IDX 2601=00900 2602=00925 2603=00875 2604=00875 2605=01050 2606=01075
+A IDX 2607=00950 2608=01050 2609=01125 2610=01025 2611=01200 2612=01075
+A IDX ****=00975
+A RND 001 U
+* Carrying cash is insured in steps. Confirmed again in March 2018.
+R 1160 ADD CCD   ; CASH ON DELIVERY
+C PAY EQ C
+C CNT LE 006
+A FLT STP VAL 0010000=00565 0050000=00840 0200000=01590 **=01815
+* The pilot refused more than half.
+R 1125 ADD DRG   ; LOW WATER
+C ZON EQ 60
+C GDS EQ PA
+C DAT BT 230203 230417
+A FLT 00290

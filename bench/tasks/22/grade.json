@@ -1,0 +1,6 @@
+{
+  "command": "node --test hidden/acceptance.test.js",
+  "timeoutSec": 120,
+  "runTimeoutSec": "{{LIMIT_SECONDS}}",
+  "time": false
+}

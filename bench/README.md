@@ -6,7 +6,7 @@
 
 ```sh
 node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
-  [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]
+  [--dry-run] [--seed <评分种子>] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]
 ```
 
 - `team`：模板里打开指挥家模式；`solo`：关闭。建项目之前定好，之后不再切换。
@@ -34,6 +34,7 @@ node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--dev
   - 启动后核对：指挥家模式关闭、总指挥的 CLI 和模型（以及写了的档位、快速档）符合要求、Claude 的 ultracode 已开、应用没有禁用这个会话的自带子代理；任何一项不符就报错退出。最后一项用应用自己的规则（`electron/features/agent-projection/own-agents.cjs` 的 `ownAgentsOff`）读应用为会话写的模式文件（隔离配置 `runtime-*/<窗格>*.json.mode.env`）；会话还没启动（试运行）时按项目的模式判断，正式运行发出题目后等会话写出模式文件（最多 60 秒）再核对一次。每次核对记在 `ownAgents.checks`。
   - 用量记在 `ownAgents.usage`：Claude 取隔离配置 `dashboard/runs.jsonl` 里 `source` 为 `subagent` 的记录，记次数（`runs`）和三项 token；Codex 和 Antigravity 的自带子代理应用不写这种记录（只有 Claude 适配器观察子代理），`recorded` 为 `false`，次数和 token 都写 `未取到`，不估算。
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
+- `--seed <0-2147483647>`：这次运行的评分种子，不写就抽一个，记在 `results.json` 的 `seed`。只在跑隐藏测试和严格测试时作为环境变量 `BENCH_SEED` 交给评分命令，不给应用、做题方，也不给做题方自己的 `npm test`。批量运行时由批次算好传入。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
 - `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Kapelo 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
 - `--app <Agentrix.exe>`：测一个打包好的 Kapelo（旁边要有 `resources/app.asar`），不构建也不加载本仓库的界面和主进程，所以跑的过程中改源代码不影响结果。不写时照旧测本仓库的源代码。隔离配置、资源记录、残留检查都一样；程序所在文件夹只读，不往里写。每次运行的 `results.json` 在 `app` 里记版本、程序路径和是不是安装包，启动后核对应用报的版本、数据目录和加载位置，不一致就报错退出。
@@ -43,8 +44,10 @@ node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--dev
 ### 批量运行、汇总和对比
 
 ```sh
-node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|two-lead|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|leads|vendors] [--probe] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|solo-codex|two-lead|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|full|leads|vendors] [--probe] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
   [--source-profile <真实配置目录>] [--out <汇总目录> [--resume]] [--app <Agentrix.exe>] [--dry-run]
+node scripts/mode-speed-check.mjs --iteration --compare-app <上次接受的 Agentrix.exe> [--app <这次的 Agentrix.exe>] [<题号> ...] [--out <汇总目录> [--resume]]
+node scripts/mode-speed-check.mjs --report <批次目录> [--against <两版对比的批次目录>] [--out <目录>]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 ```
@@ -54,7 +57,17 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 - 汇总和对比把 `multi-claude`、`multi-codex`、`multi-agy` 各当成一种并列的独立模式，各算中位数。
 - 汇总和对比把 `team-same` 当成和单兵、团队并列的第三种模式（表里写“团队（开发席位同总指挥模型）”，排在团队之后），单独算中位数，不和普通团队的数字混在一起。
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
-- 中途停下再续跑：批次可以随时停（按进程号结束 `mode-speed-check.mjs` 那一个 node 进程；Windows 上正在跑的 `bench/run.cjs` 和应用随之结束，实测 2 秒内退干净）。之后用同一条命令加 `--resume`（`--out` 指向同一个汇总目录）接着跑：已有结果的（`done`、`timeout`）不重跑；被打断的那次从列表去掉并重跑；`error` 的留在列表里，另外再跑一次。续跑时写的题号和次数可以和上次不同，已有的结果都留在同一份汇总里。
+- `--mode full` 是完整对比：`solo`、`team`、`solo-codex`（单个 GPT 会话，第三列，只看不下结论），默认 `--repeat 3`。
+- 规则先写下：同时有 `solo` 和 `team` 的批次，以及带 `--compare-app` 只跑一种方式的批次，在第一次运行之前把判定规则写进 `batch.json` 的 `rule`（两边、题号、次数、种子）。续跑时题号、方式、次数要和规则一样，否则拒绝；没有规则的旧批次照常续跑，只是不下正式结论。
+- 种子和题目先定下：第一次运行之前，`batch.json` 写好这批的 `seed`（抽一个）和 `taskHashes`（每题一个哈希，含 `prompt.md`、`grade.json`、`starter/`、`hidden/`、`solution/`、`strict/`）。
+  - 每次运行的评分种子由批次种子、题号和第几次算出，和方式、软件无关：同一轮各方式、各版本用同样的随机题，换一轮就换一套。
+  - 续跑沿用原来的种子。续跑时和每次运行开始前都核对哈希，题目文件变了就写明题号并拒绝；改回原文件可以接着跑。续跑新加的题，在它第一次运行前记下哈希。
+  - `report.md` 最后一行写明各题的文件在第一次运行之前已经定下。没有这两项的旧批次照常读取和续跑，最后一行写没有记下。
+- 结论怎么来（`bench/lib/verdict.cjs`）：得分是每题每边的平均，再对各题平均；用时是每题两边之比的几何平均，到时限被停下的按时限算。在每题内部把两边的标签打乱 100000 次（固定种子）。得分多 3 分以上、并且打乱后同样好的不超过 2.5%，才算“更对”；用时比不超过 0.90 并且同样罕见，才算“更快”；反过来是“更差”；其余是“看不出差别”。更快但少了 3 分以上的不算赢。缺一次、出错或作废一次都不下结论，用 `--resume` 补上。只有一题时 3 对 3 最低也有 1/20，永远证明不了什么。
+- `report.md`：有规则的批次每次运行后重写的一页报告：结论、每题一行、单兵更好的地方、团队做错了什么、时间花在哪里、依据。`node scripts/mode-speed-check.mjs --report <批次目录> [--against <两版对比的批次目录>] [--out <目录>]` 随时重写；以前没有规则的批次也能出，第一行写明“事后试算”。
+- 每次改动的检查：`node scripts/mode-speed-check.mjs --iteration --compare-app <上次接受的 Agentrix.exe> [--app <这次的 Agentrix.exe>]`。不写 `--app` 时这次的是本仓库。只跑团队，题 `10`、`14`、`21`（有哪题跑哪题），每边 2 次、轮流。第一批慢了 15% 以上或少了 5 分以上，自动再跑一批；两批合计慢了 20% 以上或少了 5 分以上，报告写“退回这次改动”，退出码 2。命令不改代码，`git revert` 和 `dev-docs/log.json` 的记录由人做。
+- `summary.md` 第一行在跑的时候是进度（每 15 秒更新）：第几次、哪题、正在哪个阶段、多久了、约还要多久；在等主人决定时也写在这里。“各阶段”一节列每次运行的计划、制作、检查、修复、收尾从第几秒到第几秒、几个成员、新输入 token；旧结果从 `usage.runs` 和 `lead-turns.json` 算出来。
+- 中途停下再续跑：批次可以随时停（按进程号结束 `mode-speed-check.mjs` 那一个 node 进程；Windows 上正在跑的 `bench/run.cjs` 和应用随之结束，实测 2 秒内退干净）。之后用同一条命令加 `--resume`（`--out` 指向同一个汇总目录）接着跑：已有结果的（`done`、`timeout`）不重跑；被打断的那次从列表去掉并重跑；`error` 和作废的留在列表里，另外再跑一次。没有规则的批次续跑时写的题号和次数可以和上次不同，已有的结果都留在同一份汇总里。
 - `--app` 传给每一次运行；`batch.json` 的 `app` 记这次批次测的软件，`runs[].app` 记每次运行的。续跑时已有结果测的是别的版本或别的程序，终端会先写出“注意”再继续；`summary.md` 的“测的软件”一节和 `--compare` 也会指出来。
 - `--compare-app <Agentrix.exe>`：同一题轮流测两个版本（A B，再 B A），`--app` 是 A，不写时 A 是本仓库；`--compare-app` 是 B。默认每边两次，要下结论用 `--repeat 4`：两次时同一个版本自己和自己比也约有三分之一的机会看着不同。`batch.json` 记 `sides` 和 `runs[].side`；`summary.md` 列每边的每个数、中位数、最低到最高、新输入和输出 token、隐藏和严格测试没过的数，范围重叠时写“没有可测出的差别”。中断后只能用同样两个版本续跑。
 - `summary.md` 的资源列（来自各次运行的 `resources.json`，算 Kapelo 和它启动的所有进程，不含测试脚本）：做题期间平均占用几个核心、专用内存最高值、同时最多进程数、共出现过多少进程、退出用时、退出 30 秒后还剩几个进程。没有这份记录的旧结果写“未取到”，照常汇总。表前一行写明单兵和团队的总指挥是否相同。
@@ -76,7 +89,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 驱动进程（`node bench/run.cjs` 本身）可能被外部直接结束、来不及收尾，例如做题的模型执行了 `taskkill /F /IM node.exe`，这会结束本机所有 `node.exe`。为了不让这样一次运行拖住下一次（`bench/lib/driver.cjs`）：
 
-- 锁里写明运行编号和驱动的进程号（`bench <运行编号> pid <进程号> <时间>`）。等锁时每 5 秒看一次，持锁的对比驱动已不在就立刻清掉锁并在终端说明；其它持锁者、旧版不带进程号的锁、进程号被系统复用的情况仍按 `gui-lock.mjs` 的规则（20 分钟没刷新才算遗留）。
+- 锁里写明运行编号和驱动的进程号（`bench <运行编号> pid <进程号> <时间>`）。等锁时每 5 秒看一次，持锁的对比驱动已不在就立刻清掉锁并在终端说明；其它持锁者、旧版不带进程号的锁、进程号被系统复用的情况仍按 `gui-lock.mjs` 的规则（5 分钟没刷新才算遗留）。
 - 应用每 5 秒检查一次驱动进程，驱动不在了就在结果目录写 `driver-lost.json`（进程号、发现时间、原因）并像正常收尾那样退出（连同总指挥和角色），30 秒没退完就强制退出。带 `--app` 时这个检查在程序启动后立刻装进去（`bench/lib/driver.cjs`）；驱动恰好在启动的那一两秒里被结束时，窗口不会自己退出。
 - `results.json` 从一开始就写出，`stage` 记着进行到哪一步（准备项目、等 GUI 锁、启动窗口、等待完成、评分、结束）。进程没打印摘要就退出时，终端打印退出码和停在哪一步；被强制结束时来不及打印，看结果目录里的 `results.json` 和 `driver-lost.json`。
 
@@ -124,6 +137,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `grade-output.txt` | 评分命令的完整输出 |
 | `driver-lost.json` | 仅当驱动进程被外部结束：应用发现驱动不在的时间和驱动的进程号 |
 | `lead-turns.json` | 记录下来的总指挥每一轮（开始、结束、状态、用量）、写出文字的消息编号、向主人提的问题；另有每条消息的开头和第一个字、最后一个字的时间（`said`）、两个岗位的信（`letters`，不含正文）、中途的提问（`questions`） |
+| `solver-actions.jsonl` | 做题方每次工具调用的命令或路径（每条最多 4000 字）、席位、会话、所在目录 |
 | `end.png` / `dry-run.png` / `error.png` | 结束时、试运行时、出错时的窗口截图 |
 | `solution-npm-test.txt`、`solution-grade.txt` | 试运行时参考答案的 `npm test` 和评分输出 |
 | `project/` | 评分结束后从做题目录移过来的做题方项目（含 `.git/`，改动可用 `git diff` 查看；试运行时是未改动的 starter） |
@@ -137,7 +151,14 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `sentAt` | 点击发送前一刻的本机时间（毫秒） |
 | `finishedAt` | 第一次看到“总指挥空闲、没有角色在运行”的时刻，之后 60 秒内没有新的一轮开始才算数。每 3 秒看一次，所以最多晚 3 秒 |
 | `elapsedMs` / `elapsed` | `finishedAt - sentAt`；超时为未知 |
+| `limitMs` | 这次的时限；超时的运行在汇总里按它算，写“≥”。以前没有记的，按这题现在的时限 |
+| `progress` | 仅运行中：正在哪个阶段（`stage`）、是不是在等主人（`waiting`） |
+| `stages` | 各阶段：`name`、`start`、`end`、`spans`（有活在干的时段）、`busyMs`、`members`、`tokens`；时间是从发出题目算起的毫秒。没有派角色时只有 `build` |
+| `points` | 得分：总数来自参考答案通过的测试名，所以测试文件崩了不会让总数变小；`score` 满分 100，`missed` 丢的，`guards` 起始项目本来就过的条数（不得分），`lostGuards` 被改坏的（一条扣一分）。算不了时为 `{ error }`。测试名清单按题目文件的哈希存在 `.test-output/bench/_points/` |
+| `leak` / `voided` | 做题方碰过什么：`sessions`、`actions` 条数、`unread`（没找到会话记录的席位）、`touched`（碰了题库、以前的结果或别的运行）；有 `touched` 就作废，原因在 `voided`。命令和路径全文在 `solver-actions.jsonl`，来自 Claude Code 和 Codex 自己的会话文件（只读）；Antigravity 的读不到，记在 `unread` |
+| `contextWindows` | 每个模型报告的上下文窗口 |
 | `status` | `done`、`timeout`、`error`、`dry-run-ok`、`dry-run-failed`；驱动被外部结束时停在 `running` |
+| `seed` | 这次的评分种子（见 `--seed`）；此字段加入之前的运行没有它，种子是测试自己抽的。`bench/regrade.cjs` 重评时用它，没有就仍由测试自己抽 |
 | `stage` | 进行到的步骤，正常结束为 `结束` |
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
 | `app` | 测的软件：`version` 版本，`path` 程序路径（源代码时为仓库目录），`packaged` 是不是安装包；此字段加入之前的运行没有它 |

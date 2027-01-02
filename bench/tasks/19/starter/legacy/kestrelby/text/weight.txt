@@ -1,0 +1,19 @@
+# How a consignment is weighed. The first paragraph that fits.
+
+Holroyd Coffee, weighed as one lot
+  -- Weighed on the lorry scale, all pieces together.
+  if customer is K7671
+  and service is express
+  and pieces from 4
+  weigh all pieces together, in full 0.5 kg, at least 2 kg
+
+freight goods
+  if service is freight
+  weigh all pieces together, 3000 cm3 count as 1 kg, in full 10 kg, at least 30 kg
+
+express goods
+  if service is express
+  weigh every piece, 5000 cm3 count as 1 kg, in full 0.5 kg
+
+everything else
+  weigh every piece, 8000 cm3 count as 1 kg, in full 1 kg

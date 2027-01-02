@@ -1,0 +1,20 @@
+# reason | when | in words       The first line that fits is the answer. Same words as in rules.txt.
+service | svc!=standard,courier,freight | Not offered here.
+tube-length | kind=tube; long>=280 | Measured with a broomstick in the sorting hall.
+no-saturday | opt=saturday; day!=4,5; svc=standard,freight | The Saturday tour is planned on Thursday.
+plant-frost | kind=plant; season=..01-31; svc=standard,freight | They arrive as salad.
+too-thick | girth>=560 | The door of the van is the limit.
+credit-stop | pay=account; via=desk; card=none | Strangers pay at once.
+cod-desk | pay=cod; via=api; card=none | No cash without an account number.
+too-many | pcs>=51 | For this there is the contract desk.
+no-pallets | kind=pallet; svc=courier; via=web | The small vans have no lift.
+tyre-heavy | kind=tyre; piecekg>35 | Rolled away once, never again.
+strike | from=06900..07199,41400..41599,65800..66199; date=2024-03-27..2024-04-01; via=web | Nobody at the gate.
+cod-limit | pay=cod; worth>=10000.00; via!=api | Drivers may not carry more than this.
+uninsured | worth>12000.00; opt!=insured | Our own insurer stops here.
+return-cod | opt=return; pay=cod; svc=standard,freight | Who would pay whom?
+battery-air | kind=battery; svc=courier; pcs>=4 | Flying goods are checked for this.
+closed | date=2024-03-30,2024-08-31,2024-09-30,2025-09-13,2026-12-25; via=web | Nobody at the gate that day.
+too-heavy | piecekg>=50; kind!=pallet | The lift at the hub stops at this.
+no-evening | opt=evening; zone=1,4 | The evening van turns round before that.
+cold-weekend | opt=cold; day=5,6 | Would stand in the hall until Monday.

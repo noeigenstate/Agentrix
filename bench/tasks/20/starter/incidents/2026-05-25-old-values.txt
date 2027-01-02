@@ -1,0 +1,491 @@
+现场日志三：改过的值又变回去，各处不一样
+时间：2026 年 5 月 22 日（周五）到 25 日（周一），五台笔记本，周一下午又登记了一台新的 n09。
+整理：办公室。时间是 UTC，由各台机器送回的记录按真实时间排在一起；平板自己的时钟见 clock 行。
+
+办公室记下的情况：
+- n02:6 在中枢重启以后变成了 36.073，所有老的笔记本上都是 9.256；后来新登记的 n09 拿到的也是中枢的那个数。
+- n01 上缺了 n02 周末的二十多条，n04:4 已经撤回，n01 上还在。
+- n02:9 的说明在 n02 上是旧的。
+
+2026-05-22 12:00:00 hub  sheets-rebuilt through=0 sheets=0
+2026-05-22 12:00:00 hub  power-on       lastSeq=0
+2026-05-22 12:07:39 n05  op             type=record reading=n05:2 number=2 stamp=20260522T120739396Z.0000.n05 value=16.001 quality=good
+2026-05-22 12:07:39 n05  op             type=record reading=n05:3 number=3 stamp=20260522T120739396Z.0001.n05 value=14.002 note="pump ran dry after a minute; 海水倒灌，井口有沙 …" quality=good
+2026-05-22 12:07:39 n05  op             type=record reading=n05:4 number=4 stamp=20260522T120739396Z.0002.n05 value=31.004 note="water smells of sulphur; sample bottle …" quality=good
+2026-05-22 12:12:40 n05  answer-lost
+2026-05-22 12:13:00 n05  retry          type=open attempt=1 reason=LINK_TIMEOUT
+2026-05-22 12:13:01 n05  session        session=n05-mpgvrjsu
+2026-05-22 12:13:02 hub  delivery       notebook=n05 key=n05-mpgvrjsu:2-4 ops=3 seqs=1-3
+2026-05-22 12:13:03 n05  receipt        range=2-4 seqs=1-3 repeated=false
+2026-05-22 12:13:03 n05  answer-lost
+2026-05-22 12:13:23 n05  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-22 12:13:25 n05  sync           ok=true received=0 delivered=3
+2026-05-22 12:27:35 n05  op             type=record reading=n05:6 number=6 stamp=20260522T122735118Z.0000.n05 value=5.006 note="niveau très bas, à vérifier; sample bot…" quality=good
+2026-05-22 12:27:35 n05  op             type=record reading=n05:7 number=7 stamp=20260522T122735118Z.0001.n05 value=9.008 quality=good
+2026-05-22 12:27:35 n05  op             type=record reading=n05:8 number=8 stamp=20260522T122735118Z.0002.n05 value=6.009 quality=good
+2026-05-22 12:27:35 n05  op             type=record reading=n05:9 number=9 stamp=20260522T122735118Z.0003.n05 value=13.01 note="niveau très bas, à vérifier; sample bot…" quality=good
+2026-05-22 12:27:35 n05  op             type=record reading=n05:10 number=10 stamp=20260522T122735118Z.0004.n05 value=15.012 note="logger reads 4 cm low; niveau très bas,…" quality=good
+2026-05-22 12:32:35 hub  delivery       notebook=n05 key=n05-mpgvrjsu:6-10 ops=5 seqs=4-8
+2026-05-22 12:32:36 n05  receipt        range=6-10 seqs=4-8 repeated=false
+2026-05-22 12:32:37 n05  sync           ok=true received=0 delivered=5
+2026-05-22 12:35:47 n01  op             type=record reading=n01:2 number=2 stamp=20260522T123547961Z.0000.n01 value=12.014 quality=good
+2026-05-22 12:35:47 n01  op             type=record reading=n01:3 number=3 stamp=20260522T123547961Z.0001.n01 value=34.015 note="sample bottle 3 broken #16" quality=good
+2026-05-22 12:35:47 n01  op             type=record reading=n01:4 number=4 stamp=20260522T123547961Z.0002.n01 value=14.017 quality=good
+2026-05-22 12:39:37 n03  op             type=record reading=n03:2 number=2 stamp=20260522T123937769Z.0000.n03 value=5.018 note="pump ran dry after a minute #19" quality=good
+2026-05-22 12:39:37 n03  op             type=record reading=n03:3 number=3 stamp=20260522T123937769Z.0001.n03 value=27.02 quality=good
+2026-05-22 12:39:37 n03  op             type=record reading=n03:4 number=4 stamp=20260522T123937769Z.0002.n03 value=6.021 note="logger reads 4 cm low; Grundwasser trüb…" quality=good
+2026-05-22 12:39:37 n03  op             type=record reading=n03:5 number=5 stamp=20260522T123937769Z.0003.n03 value=38.023 note="two dogs, no time for a photo; logger r…" quality=good
+2026-05-22 12:39:37 n03  op             type=record reading=n03:6 number=6 stamp=20260522T123937769Z.0004.n03 value=12.025 note="water smells of sulphur #26" quality=good
+2026-05-22 12:40:49 n01  session        session=n01-mpgwran1
+2026-05-22 12:40:50 n01  page           after=0 next=8 entries=8
+2026-05-22 12:41:10 n01  retry          type=deliver attempt=1 reason=LINK_TIMEOUT
+2026-05-22 12:41:11 hub  delivery       notebook=n01 key=n01-mpgwran1:2-4 ops=3 seqs=9-11
+2026-05-22 12:41:11 n01  receipt        range=2-4 seqs=9-11 repeated=false
+2026-05-22 12:41:12 n01  sync           ok=true received=8 delivered=3
+2026-05-22 12:44:37 n03  session        session=n03-mpgww7m0
+2026-05-22 12:44:39 n03  page           after=0 next=11 entries=11
+2026-05-22 12:44:39 hub  delivery       notebook=n03 key=n03-mpgww7m0:2-6 ops=5 seqs=12-16
+2026-05-22 12:44:39 n03  receipt        range=2-6 seqs=12-16 repeated=false
+2026-05-22 12:44:40 n03  sync           ok=true received=11 delivered=5
+2026-05-22 13:07:27 n02  op             type=record reading=n02:2 number=2 stamp=20260522T130727038Z.0000.n02 value=3.027 note="strong swell, waited for a lull; water …" quality=good
+2026-05-22 13:07:27 n02  op             type=record reading=n02:3 number=3 stamp=20260522T130727038Z.0001.n02 value=28.029 note="gate locked, came back at dusk; gate lo…" quality=good
+2026-05-22 13:07:27 n02  op             type=record reading=n02:4 number=4 stamp=20260522T130727038Z.0002.n02 value=35.031 note="two dogs, no time for a photo #32" quality=good
+2026-05-22 13:07:27 n02  op             type=record reading=n02:5 number=5 stamp=20260522T130727038Z.0003.n02 value=34.033 quality=good
+2026-05-22 13:07:27 n02  op             type=record reading=n02:6 number=6 stamp=20260522T130727038Z.0004.n02 value=17.034 note="pump ran dry after a minute; sample bot…" quality=good
+2026-05-22 13:12:47 n02  retry          type=open attempt=1 reason=LINK_TIMEOUT
+2026-05-22 13:12:48 n02  session        session=n02-mpgxwfsv
+2026-05-22 13:12:48 n02  answer-lost
+2026-05-22 13:13:08 n02  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-22 13:13:10 n02  page           after=0 next=15 entries=15
+2026-05-22 13:13:11 n02  page           after=15 next=16 entries=1
+2026-05-22 13:13:11 hub  delivery       notebook=n02 key=n02-mpgxwfsv:2-6 ops=5 seqs=17-21
+2026-05-22 13:13:12 n02  receipt        range=2-6 seqs=17-21 repeated=false
+2026-05-22 13:13:13 n02  sync           ok=true received=16 delivered=5
+2026-05-22 13:13:24 n03  op             type=record reading=n03:8 number=8 stamp=20260522T131324558Z.0000.n03 value=34.036 quality=good
+2026-05-22 13:13:24 n03  op             type=record reading=n03:9 number=9 stamp=20260522T131324558Z.0001.n03 value=10.037 note="two dogs, no time for a photo #38" quality=good
+2026-05-22 13:18:25 n03  page           after=16 next=21 entries=5
+2026-05-22 13:18:26 hub  delivery       notebook=n03 key=n03-mpgww7m0:8-9 ops=2 seqs=22-23
+2026-05-22 13:18:26 n03  receipt        range=8-9 seqs=22-23 repeated=false
+2026-05-22 13:18:26 n03  sync           ok=true received=5 delivered=2
+2026-05-22 13:18:27 n04  op             type=record reading=n04:2 number=2 stamp=20260522T131827417Z.0000.n04 value=40.039 note="strong swell, waited for a lull; sample…" quality=good
+2026-05-22 13:18:27 n04  op             type=record reading=n04:3 number=3 stamp=20260522T131827417Z.0001.n04 value=1.041 quality=good
+2026-05-22 13:18:27 n04  op             type=record reading=n04:4 number=4 stamp=20260522T131827417Z.0002.n04 value=36.042 note="海水倒灌，井口有沙; two dogs, no time for a phot…" quality=good
+2026-05-22 13:18:27 n04  op             type=record reading=n04:5 number=5 stamp=20260522T131827417Z.0003.n04 value=21.044 note="sample bottle 3 broken #45" quality=good
+2026-05-22 13:18:27 n04  op             type=record reading=n04:6 number=6 stamp=20260522T131827417Z.0004.n04 value=15.046 note="two dogs, no time for a photo; pump ran…" quality=good
+2026-05-22 13:23:28 n04  answer-lost
+2026-05-22 13:23:48 n04  retry          type=open attempt=1 reason=LINK_TIMEOUT
+2026-05-22 13:23:49 n04  session        session=n04-mpgyalvb
+2026-05-22 13:23:50 n04  answer-lost
+2026-05-22 13:23:58 n04  op             type=record reading=n04:8 number=8 stamp=20260522T132358202Z.0000.n04 value=7.048 quality=good
+2026-05-22 13:23:58 n04  op             type=record reading=n04:9 number=9 stamp=20260522T132358202Z.0001.n04 value=8.049 note="two dogs, no time for a photo #50" quality=good
+2026-05-22 13:23:58 n04  op             type=record reading=n04:10 number=10 stamp=20260522T132358202Z.0002.n04 value=23.051 note="strong swell, waited for a lull #52" quality=good
+2026-05-22 13:23:58 n04  op             type=record reading=n04:11 number=11 stamp=20260522T132358202Z.0003.n04 value=24.053 quality=good
+2026-05-22 13:23:58 n04  op             type=record reading=n04:12 number=12 stamp=20260522T132358202Z.0004.n04 value=11.054 note="two dogs, no time for a photo; 海水倒灌，井口有…" quality=good
+2026-05-22 13:23:58 n04  op             type=record reading=n04:13 number=13 stamp=20260522T132358202Z.0005.n04 value=31.056 note="logger reads 4 cm low; strong swell, wa…" quality=good
+2026-05-22 13:24:10 n04  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-22 13:24:10 n04  page           after=0 next=15 entries=15
+2026-05-22 13:24:12 n04  page           after=15 next=23 entries=8
+2026-05-22 13:24:12 hub  delivery       notebook=n04 key=n04-mpgyalvb:2-13 ops=11 seqs=24-34
+2026-05-22 13:24:13 n04  receipt        range=2-13 seqs=24-34 repeated=false
+2026-05-22 13:24:14 n04  sync           ok=true received=23 delivered=11
+2026-05-22 13:28:59 n04  sync           ok=true received=0 delivered=0
+2026-05-22 13:34:12 n02  op             type=record reading=n02:8 number=8 stamp=20260522T133412875Z.0000.n02 value=26.058 note="niveau très bas, à vérifier; Grundwasse…" quality=good
+2026-05-22 13:34:12 n02  op             type=record reading=n02:9 number=9 stamp=20260522T133412875Z.0001.n02 value=35.06 note="water smells of sulphur; seal replaced,…" quality=good
+2026-05-22 13:39:13 n02  page           after=21 next=34 entries=13
+2026-05-22 13:39:14 hub  delivery       notebook=n02 key=n02-mpgxwfsv:8-9 ops=2 seqs=35-36
+2026-05-22 13:39:15 n02  receipt        range=8-9 seqs=35-36 repeated=false
+2026-05-22 13:39:16 n02  sync           ok=true received=13 delivered=2
+2026-05-22 14:35:15 n01  op             type=record reading=n01:6 number=6 stamp=20260522T143515664Z.0000.n01 value=23.062 note="gate locked, came back at dusk; niveau …" quality=good
+2026-05-22 14:35:15 n01  op             type=record reading=n01:7 number=7 stamp=20260522T143515664Z.0001.n01 value=34.064 quality=good
+2026-05-22 14:35:15 n01  op             type=record reading=n01:8 number=8 stamp=20260522T143515664Z.0002.n01 value=10.065 quality=good
+2026-05-22 14:35:15 n01  op             type=record reading=n01:9 number=9 stamp=20260522T143515664Z.0003.n01 value=37.066 quality=good
+2026-05-22 14:35:15 n01  op             type=record reading=n01:10 number=10 stamp=20260522T143515664Z.0004.n01 value=38.067 quality=good
+2026-05-22 14:40:17 n01  page           after=11 next=26 entries=15
+2026-05-22 14:40:18 n01  page           after=26 next=36 entries=10
+2026-05-22 14:40:18 hub  delivery       notebook=n01 key=n01-mpgwran1:6-10 ops=5 seqs=37-41
+2026-05-22 14:40:18 n01  receipt        range=6-10 seqs=37-41 repeated=false
+2026-05-22 14:40:19 n01  sync           ok=true received=25 delivered=5
+2026-05-22 15:00:56 n02  op             type=amend reading=n02:6 number=10 stamp=20260522T150056008Z.0000.n02 value=11.068
+2026-05-22 15:21:35 n05  op             type=amend reading=n05:8 number=11 stamp=20260522T152135519Z.0000.n05 value=9.069
+2026-05-22 15:26:56 n03  op             type=amend reading=n01:3 number=10 stamp=20260522T152656431Z.0000.n03 value=18.07
+2026-05-22 15:37:37 n01  op             type=amend reading=n02:9 number=11 stamp=20260522T153737062Z.0000.n01 note="two dogs, no time for a photo #71"
+2026-05-22 15:48:30 n04  op             type=amend reading=n04:8 number=14 stamp=20260522T154830985Z.0000.n04 note="pump ran dry after a minute; two dogs, …"
+2026-05-22 16:04:08 n04  page           after=34 next=41 entries=7
+2026-05-22 16:04:08 hub  delivery       notebook=n04 key=n04-mpgyalvb:14-14 ops=1 seqs=42-42
+2026-05-22 16:04:09 n04  receipt        range=14-14 seqs=42-42 repeated=false
+2026-05-22 16:04:10 n04  sync           ok=true received=7 delivered=1
+2026-05-22 16:07:44 n03  page           after=23 next=38 entries=15
+2026-05-22 16:07:44 n03  page           after=38 next=42 entries=4
+2026-05-22 16:07:45 hub  delivery       notebook=n03 key=n03-mpgww7m0:10-10 ops=1 seqs=43-43
+2026-05-22 16:07:45 n03  receipt        range=10-10 seqs=43-43 repeated=false
+2026-05-22 16:07:46 n03  sync           ok=true received=19 delivered=1
+2026-05-22 16:08:07 n02  page           after=36 next=43 entries=7
+2026-05-22 16:08:07 hub  delivery       notebook=n02 key=n02-mpgxwfsv:10-10 ops=1 seqs=44-44
+2026-05-22 16:08:08 n02  receipt        range=10-10 seqs=44-44 repeated=false
+2026-05-22 16:08:09 n02  sync           ok=true received=7 delivered=1
+2026-05-22 16:16:50 n01  page           after=41 next=44 entries=3
+2026-05-22 16:16:50 hub  delivery       notebook=n01 key=n01-mpgwran1:11-11 ops=1 seqs=45-45
+2026-05-22 16:16:50 n01  receipt        range=11-11 seqs=45-45 repeated=false
+2026-05-22 16:16:52 n01  sync           ok=true received=3 delivered=1
+2026-05-22 16:18:50 n05  page           after=8 next=23 entries=15
+2026-05-22 16:18:51 n05  page           after=23 next=38 entries=15
+2026-05-22 16:18:52 n05  page           after=38 next=45 entries=7
+2026-05-22 16:18:53 hub  delivery       notebook=n05 key=n05-mpgvrjsu:11-11 ops=1 seqs=46-46
+2026-05-22 16:18:54 n05  receipt        range=11-11 seqs=46-46 repeated=false
+2026-05-22 16:18:54 n05  sync           ok=true received=37 delivered=1
+2026-05-22 17:00:00 n01  clock          off=40min
+2026-05-22 17:00:00 n03  clock          off=87min
+2026-05-22 17:00:00 n04  clock          off=-87min
+2026-05-22 17:00:00 n05  clock          off=36min
+2026-05-22 18:00:00 hub  housekeeping   dropped=0 lastSeq=46 segments=3
+2026-05-23 00:00:00 hub  housekeeping   dropped=0 lastSeq=46 segments=3
+2026-05-23 00:45:32 hub  power-off
+2026-05-23 01:00:00 n04  power-off
+2026-05-23 01:30:00 n04  power-on
+2026-05-23 02:08:32 hub  power-on       lastSeq=46
+2026-05-23 02:46:09 n03  op             type=amend reading=n02:6 number=11 stamp=20260523T041309608Z.0000.n03 value=36.073
+2026-05-23 05:21:26 n05  op             type=record reading=n05:13 number=13 stamp=20260523T055726765Z.0000.n05 value=7.074 note="sample bottle 3 broken; pump ran dry af…" quality=good
+2026-05-23 05:21:26 n05  power-off
+2026-05-23 05:26:26 n05  power-on
+2026-05-23 06:00:00 hub  housekeeping   dropped=0 lastSeq=46 segments=3
+2026-05-23 06:42:52 n05  op             type=record reading=n05:52 number=52 stamp=20260523T071852143Z.0000.n05 value=24.078 quality=good
+2026-05-23 06:42:52 n05  op             type=record reading=n05:53 number=53 stamp=20260523T071852143Z.0001.n05 value=17.079 note="gate locked, came back at dusk; logger …" quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:13 number=13 stamp=20260523T081027261Z.0000.n03 value=3.081 quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:14 number=14 stamp=20260523T081027261Z.0001.n03 value=21.082 note="strong swell, waited for a lull; strong…" quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:15 number=15 stamp=20260523T081027261Z.0002.n03 value=14.084 note="water smells of sulphur; Messband verdr…" quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:16 number=16 stamp=20260523T081027261Z.0003.n03 value=1.086 quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:17 number=17 stamp=20260523T081027261Z.0004.n03 value=14.087 note="gate locked, came back at dusk; logger …" quality=good
+2026-05-23 06:43:27 n03  op             type=record reading=n03:18 number=18 stamp=20260523T081027261Z.0005.n03 value=9.089 quality=good
+2026-05-23 10:13:11 n01  op             type=record reading=n01:13 number=13 stamp=20260523T105311461Z.0000.n01 value=17.09 note="海水倒灌，井口有沙; pump ran dry after a minute …" quality=good
+2026-05-23 10:13:11 n01  op             type=record reading=n01:14 number=14 stamp=20260523T105311461Z.0001.n01 value=32.092 note="two dogs, no time for a photo; logger r…" quality=good
+2026-05-23 10:13:11 n01  op             type=record reading=n01:15 number=15 stamp=20260523T105311461Z.0002.n01 value=29.094 quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:52 number=52 stamp=20260523T090126023Z.0000.n04 value=18.095 quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:53 number=53 stamp=20260523T090126023Z.0001.n04 value=21.096 note="海水倒灌，井口有沙; pump ran dry after a minute …" quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:54 number=54 stamp=20260523T090126023Z.0002.n04 value=8.098 quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:55 number=55 stamp=20260523T090126023Z.0003.n04 value=5.099 note="logger reads 4 cm low; 海水倒灌，井口有沙; logge…" quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:56 number=56 stamp=20260523T090126023Z.0004.n04 value=20.101 quality=good
+2026-05-23 10:28:26 n04  op             type=record reading=n04:57 number=57 stamp=20260523T090126023Z.0005.n04 value=3.102 note="Grundwasser trüb, zweite Probe genommen…" quality=good
+2026-05-23 10:52:36 n05  op             type=amend reading=n05:9 number=54 stamp=20260523T112836037Z.0000.n05 value=14.104
+2026-05-23 10:58:38 n05  op             type=record reading=n05:56 number=56 stamp=20260523T113438043Z.0000.n05 value=28.105 note="gate locked, came back at dusk; pump ra…" quality=good
+2026-05-23 10:58:38 n05  op             type=record reading=n05:57 number=57 stamp=20260523T113438043Z.0001.n05 value=33.107 note="gate locked, came back at dusk; logger …" quality=good
+2026-05-23 10:58:38 n05  op             type=record reading=n05:58 number=58 stamp=20260523T113438043Z.0002.n05 value=1.109 quality=good
+2026-05-23 10:58:38 n05  op             type=record reading=n05:59 number=59 stamp=20260523T113438043Z.0003.n05 value=21.11 note="niveau très bas, à vérifier; seal repla…" quality=good
+2026-05-23 10:58:38 n05  op             type=record reading=n05:60 number=60 stamp=20260523T113438043Z.0004.n05 value=10.112 note="two dogs, no time for a photo; 海水倒灌，井口有…" quality=good
+2026-05-23 10:58:38 n05  op             type=record reading=n05:61 number=61 stamp=20260523T113438043Z.0005.n05 value=5.114 quality=good
+2026-05-23 11:19:52 n03  op             type=record reading=n03:20 number=20 stamp=20260523T124652246Z.0000.n03 value=9.115 note="pump ran dry after a minute; pump ran d…" quality=good
+2026-05-23 11:19:52 n03  op             type=record reading=n03:21 number=21 stamp=20260523T124652246Z.0001.n03 value=27.117 note="seal replaced, lid was open #118" quality=good
+2026-05-23 11:19:52 n03  op             type=record reading=n03:22 number=22 stamp=20260523T124652246Z.0002.n03 value=10.119 quality=good
+2026-05-23 11:19:52 n03  op             type=record reading=n03:23 number=23 stamp=20260523T124652246Z.0003.n03 value=37.12 note="Messband verdreht, neu abgelesen #121" quality=good
+2026-05-23 11:19:52 n03  op             type=record reading=n03:24 number=24 stamp=20260523T124652246Z.0004.n03 value=21.122 note="sample bottle 3 broken; seal replaced, …" quality=good
+2026-05-23 11:34:29 n04  op             type=amend reading=n02:8 number=58 stamp=20260523T100729725Z.0000.n04 value=21.124
+2026-05-23 11:40:13 n02  op             type=withdraw reading=n04:4 number=11 stamp=20260523T114013241Z.0000.n02
+2026-05-23 11:49:56 n05  op             type=record reading=n05:63 number=63 stamp=20260523T122556651Z.0000.n05 value=3.125 quality=good
+2026-05-23 11:49:56 n05  op             type=record reading=n05:64 number=64 stamp=20260523T122556651Z.0001.n05 value=5.126 quality=good
+2026-05-23 11:49:56 n05  op             type=record reading=n05:65 number=65 stamp=20260523T122556651Z.0002.n05 value=6.127 quality=good
+2026-05-23 11:49:56 n05  op             type=record reading=n05:66 number=66 stamp=20260523T122556651Z.0003.n05 value=1.128 note="two dogs, no time for a photo #129" quality=good
+2026-05-23 12:00:00 hub  housekeeping   dropped=0 lastSeq=46 segments=3
+2026-05-23 13:14:17 n01  op             type=amend reading=n05:2 number=16 stamp=20260523T135417096Z.0000.n01 value=16.13
+2026-05-23 13:26:24 n05  session        session=n05-mpidtrrb
+2026-05-23 13:26:31 hub  delivery       notebook=n05 key=n05-mpidtrrb:13-61 ops=11 seqs=47-57
+2026-05-23 13:26:32 n05  receipt        range=13-61 seqs=47-57 repeated=false
+2026-05-23 13:26:35 hub  delivery       notebook=n05 key=n05-mpidtrrb:63-66 ops=4 seqs=58-61
+2026-05-23 13:26:36 n05  receipt        range=63-66 seqs=58-61 repeated=false
+2026-05-23 13:26:36 n05  sync           ok=false reason=LINK_DOWN received=0 delivered=15
+2026-05-23 13:30:51 n03  op             type=record reading=n03:26 number=26 stamp=20260523T145751924Z.0000.n03 value=35.131 note="pump ran dry after a minute; niveau trè…" quality=good
+2026-05-23 13:30:51 n03  op             type=record reading=n03:27 number=27 stamp=20260523T145751924Z.0001.n03 value=37.133 quality=good
+2026-05-23 13:30:51 n03  op             type=record reading=n03:28 number=28 stamp=20260523T145751924Z.0002.n03 value=40.134 note="gate locked, came back at dusk; seal re…" quality=good
+2026-05-23 13:30:51 n03  op             type=record reading=n03:29 number=29 stamp=20260523T145751924Z.0003.n03 value=16.136 note="pump ran dry after a minute; 海水倒灌，井口有沙;…" quality=good
+2026-05-23 13:57:08 n02  op             type=record reading=n02:13 number=13 stamp=20260523T135708302Z.0000.n02 value=12.138 quality=good
+2026-05-23 13:57:08 n02  op             type=record reading=n02:14 number=14 stamp=20260523T135708302Z.0001.n02 value=21.139 note="water smells of sulphur; water smells o…" quality=good
+2026-05-23 13:57:08 n02  op             type=record reading=n02:15 number=15 stamp=20260523T135708302Z.0002.n02 value=7.141 note="pump ran dry after a minute; Messband v…" quality=good
+2026-05-23 13:57:08 n02  op             type=record reading=n02:16 number=16 stamp=20260523T135708302Z.0003.n02 value=20.143 note="niveau très bas, à vérifier; logger rea…" quality=good
+2026-05-23 15:03:59 n05  op             type=amend reading=n04:12 number=67 stamp=20260523T153959664Z.0000.n05 value=11.145
+2026-05-23 17:32:36 n03  op             type=amend reading=n04:6 number=30 stamp=20260523T185936110Z.0000.n03 note="two dogs, no time for a photo; niveau t…"
+2026-05-23 18:00:00 hub  housekeeping   dropped=0 lastSeq=61 segments=4
+2026-05-23 19:32:05 n04  op             type=withdraw reading=n04:55 number=59 stamp=20260523T180505572Z.0000.n04
+2026-05-23 19:40:33 n02  op             type=amend reading=n02:5 number=17 stamp=20260523T194033591Z.0000.n02 note="niveau très bas, à vérifier; seal repla…"
+2026-05-23 19:43:22 n02  op             type=amend reading=n03:8 number=18 stamp=20260523T194322532Z.0000.n02 value=3.148
+2026-05-23 20:12:13 n05  op             type=amend reading=n05:14 number=68 stamp=20260523T204813183Z.0000.n05 value=24.149
+2026-05-23 20:22:43 hub  power-off
+2026-05-23 20:47:43 hub  sheets-rebuilt through=61 sheets=13
+2026-05-23 20:47:43 hub  power-on       lastSeq=61
+2026-05-23 21:13:06 n04  power-off
+2026-05-23 21:22:06 n04  power-on
+2026-05-23 21:55:17 n01  op             type=record reading=n01:18 number=18 stamp=20260523T223517617Z.0000.n01 value=12.151 note="Messband verdreht, neu abgelesen #152" quality=good
+2026-05-23 21:55:17 n01  op             type=record reading=n01:19 number=19 stamp=20260523T223517617Z.0001.n01 value=2.153 note="sample bottle 3 broken; pump ran dry af…" quality=good
+2026-05-23 21:55:17 n01  op             type=record reading=n01:20 number=20 stamp=20260523T223517617Z.0002.n01 value=10.155 quality=good
+2026-05-23 21:55:17 n01  op             type=record reading=n01:21 number=21 stamp=20260523T223517617Z.0003.n01 value=1.156 note="Messband verdreht, neu abgelesen; pump …" quality=good
+2026-05-23 21:55:17 n01  op             type=record reading=n01:22 number=22 stamp=20260523T223517617Z.0004.n01 value=17.158 quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:102 number=102 stamp=20260523T204752577Z.0000.n04 value=18.159 note="water smells of sulphur; sample bottle …" quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:103 number=103 stamp=20260523T204752577Z.0001.n04 value=26.161 quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:104 number=104 stamp=20260523T204752577Z.0002.n04 value=1.162 note="logger reads 4 cm low #163" quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:105 number=105 stamp=20260523T204752577Z.0003.n04 value=34.164 note="海水倒灌，井口有沙; niveau très bas, à vérifier;…" quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:106 number=106 stamp=20260523T204752577Z.0004.n04 value=33.166 quality=good
+2026-05-23 22:14:52 n04  op             type=record reading=n04:107 number=107 stamp=20260523T204752577Z.0005.n04 value=26.167 quality=good
+2026-05-23 23:22:07 n05  op             type=amend reading=n02:9 number=69 stamp=20260523T235807557Z.0000.n05 value=6.168 note="niveau très bas, à vérifier #169"
+2026-05-23 23:44:05 n01  op             type=record reading=n01:24 number=24 stamp=20260524T002405177Z.0000.n01 value=22.17 quality=good
+2026-05-23 23:44:05 n01  op             type=record reading=n01:25 number=25 stamp=20260524T002405177Z.0001.n01 value=12.171 note="海水倒灌，井口有沙; water smells of sulphur; sea…" quality=good
+2026-05-23 23:44:05 n01  op             type=record reading=n01:26 number=26 stamp=20260524T002405177Z.0002.n01 value=19.173 quality=good
+2026-05-23 23:44:05 n01  op             type=record reading=n01:27 number=27 stamp=20260524T002405177Z.0003.n01 value=16.174 quality=good
+2026-05-23 23:44:05 n01  op             type=record reading=n01:28 number=28 stamp=20260524T002405177Z.0004.n01 value=28.175 note="two dogs, no time for a photo; logger r…" quality=good
+2026-05-24 00:00:00 hub  housekeeping   dropped=0 lastSeq=61 segments=4
+2026-05-24 02:09:09 n04  op             type=record reading=n04:109 number=109 stamp=20260524T004209989Z.0000.n04 value=9.177 note="seal replaced, lid was open; seal repla…" quality=good
+2026-05-24 02:09:09 n04  op             type=record reading=n04:110 number=110 stamp=20260524T004209989Z.0001.n04 value=9.179 quality=good
+2026-05-24 02:09:09 n04  op             type=record reading=n04:111 number=111 stamp=20260524T004209989Z.0002.n04 value=14.18 note="water smells of sulphur; 海水倒灌，井口有沙; sam…" quality=good
+2026-05-24 02:22:57 n02  op             type=record reading=n02:20 number=20 stamp=20260524T022257481Z.0000.n02 value=2.182 note="water smells of sulphur; 海水倒灌，井口有沙 #183" quality=good
+2026-05-24 02:22:57 n02  op             type=record reading=n02:21 number=21 stamp=20260524T022257481Z.0001.n02 value=25.184 note="Grundwasser trüb, zweite Probe genommen…" quality=good
+2026-05-24 02:22:57 n02  op             type=record reading=n02:22 number=22 stamp=20260524T022257481Z.0002.n02 value=13.186 note="logger reads 4 cm low #187" quality=good
+2026-05-24 02:23:47 n04  op             type=amend reading=n04:3 number=112 stamp=20260524T005647286Z.0000.n04 value=24.188
+2026-05-24 03:18:47 n02  op             type=amend reading=n01:2 number=23 stamp=20260524T031847166Z.0000.n02 value=9.189 note="two dogs, no time for a photo; niveau t…"
+2026-05-24 04:17:37 n05  op             type=record reading=n05:71 number=71 stamp=20260524T045337149Z.0000.n05 value=40.191 note="seal replaced, lid was open #192" quality=good
+2026-05-24 04:17:37 n05  op             type=record reading=n05:72 number=72 stamp=20260524T045337149Z.0001.n05 value=10.193 note="water smells of sulphur #194" quality=good
+2026-05-24 04:17:37 n05  op             type=record reading=n05:73 number=73 stamp=20260524T045337149Z.0002.n05 value=36.195 note="seal replaced, lid was open; sample bot…" quality=good
+2026-05-24 04:17:37 n05  op             type=record reading=n05:74 number=74 stamp=20260524T045337149Z.0003.n05 value=38.197 quality=good
+2026-05-24 04:38:49 n05  op             type=amend reading=n05:73 number=75 stamp=20260524T051449787Z.0000.n05 note="seal replaced, lid was open; strong swe…"
+2026-05-24 04:58:58 n04  op             type=amend reading=n02:8 number=113 stamp=20260524T033158112Z.0000.n04 value=39.199 note="two dogs, no time for a photo; niveau t…"
+2026-05-24 05:13:20 n05  op             type=record reading=n05:77 number=77 stamp=20260524T054920239Z.0000.n05 value=25.201 note="water smells of sulphur; seal replaced,…" quality=good
+2026-05-24 05:13:20 n05  op             type=record reading=n05:78 number=78 stamp=20260524T054920239Z.0001.n05 value=21.203 note="two dogs, no time for a photo; water sm…" quality=good
+2026-05-24 05:13:20 n05  op             type=record reading=n05:79 number=79 stamp=20260524T054920239Z.0002.n05 value=39.205 note="Messband verdreht, neu abgelesen #206" quality=good
+2026-05-24 05:13:20 n05  op             type=record reading=n05:80 number=80 stamp=20260524T054920239Z.0003.n05 value=24.207 note="sample bottle 3 broken; Grundwasser trü…" quality=good
+2026-05-24 05:34:05 hub  power-off
+2026-05-24 06:14:05 hub  sheets-rebuilt through=61 sheets=13
+2026-05-24 06:14:05 hub  power-on       lastSeq=61
+2026-05-24 06:36:12 n01  op             type=amend reading=n04:13 number=29 stamp=20260524T071612444Z.0000.n01 value=1.209
+2026-05-24 07:02:21 n01  op             type=record reading=n01:31 number=31 stamp=20260524T074221500Z.0000.n01 value=19.21 note="strong swell, waited for a lull #211" quality=good
+2026-05-24 07:02:21 n01  op             type=record reading=n01:32 number=32 stamp=20260524T074221500Z.0001.n01 value=17.212 quality=good
+2026-05-24 08:00:53 n05  answer-lost
+2026-05-24 08:01:13 n05  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-24 08:01:34 n05  retry          type=pull attempt=2 reason=LINK_TIMEOUT
+2026-05-24 08:01:46 n05  session        session=n05-mpjho3dr
+2026-05-24 08:01:55 hub  delivery       notebook=n05 key=n05-mpjho3dr:67-80 ops=12 seqs=62-73
+2026-05-24 08:01:55 n05  receipt        range=67-80 seqs=62-73 repeated=false
+2026-05-24 08:01:59 n05  sync           ok=true received=0 delivered=12
+2026-05-24 09:20:44 n02  op             type=amend reading=n02:9 number=24 stamp=20260524T092044221Z.0000.n02 value=12.213
+2026-05-24 10:18:06 n02  op             type=record reading=n02:26 number=26 stamp=20260524T101806688Z.0000.n02 value=31.214 note="niveau très bas, à vérifier; sample bot…" quality=good
+2026-05-24 10:18:06 n02  op             type=record reading=n02:27 number=27 stamp=20260524T101806688Z.0001.n02 value=37.216 note="two dogs, no time for a photo #217" quality=good
+2026-05-24 10:18:06 n02  op             type=record reading=n02:28 number=28 stamp=20260524T101806688Z.0002.n02 value=23.218 note="Messband verdreht, neu abgelesen #219" quality=good
+2026-05-24 10:18:06 n02  op             type=record reading=n02:29 number=29 stamp=20260524T101806688Z.0003.n02 value=5.22 quality=good
+2026-05-24 11:40:17 n02  op             type=record reading=n02:31 number=31 stamp=20260524T114017197Z.0000.n02 value=16.221 note="water smells of sulphur; 海水倒灌，井口有沙; log…" quality=good
+2026-05-24 11:40:17 n02  op             type=record reading=n02:32 number=32 stamp=20260524T114017197Z.0001.n02 value=37.223 quality=good
+2026-05-24 11:40:17 n02  op             type=record reading=n02:33 number=33 stamp=20260524T114017197Z.0002.n02 value=17.224 quality=good
+2026-05-24 12:00:00 hub  housekeeping   dropped=0 lastSeq=73 segments=4
+2026-05-24 14:19:22 n03  answer-lost
+2026-05-24 14:19:42 n03  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-24 14:19:51 n03  answer-lost
+2026-05-24 14:20:11 n03  retry          type=open attempt=1 reason=LINK_TIMEOUT
+2026-05-24 14:20:31 n03  retry          type=open attempt=2 reason=LINK_TIMEOUT
+2026-05-24 14:20:36 n03  session        session=n03-mpjv7bz6
+2026-05-24 14:20:41 n03  page           after=43 next=58 entries=15
+2026-05-24 14:20:44 n03  page           after=58 next=73 entries=15
+2026-05-24 14:20:45 n03  sync           ok=false reason=LINK_DOWN received=30 delivered=0
+2026-05-24 15:30:32 n04  power-off
+2026-05-24 15:57:32 n04  power-on
+2026-05-24 17:14:16 n02  op             type=amend reading=n02:32 number=34 stamp=20260524T171416285Z.0000.n02 note="Grundwasser trüb, zweite Probe genommen…"
+2026-05-24 17:20:36 n02  op             type=record reading=n02:36 number=36 stamp=20260524T172036815Z.0000.n02 value=4.231 note="strong swell, waited for a lull #232" quality=good
+2026-05-24 17:20:36 n02  op             type=record reading=n02:37 number=37 stamp=20260524T172036815Z.0001.n02 value=20.233 quality=good
+2026-05-24 17:20:36 n02  op             type=record reading=n02:38 number=38 stamp=20260524T172036815Z.0002.n02 value=19.234 quality=good
+2026-05-24 18:00:00 hub  housekeeping   dropped=0 lastSeq=73 segments=4
+2026-05-24 18:27:43 n01  op             type=amend reading=n05:9 number=33 stamp=20260524T190743816Z.0000.n01 note="two dogs, no time for a photo; water sm…"
+2026-05-25 00:00:00 hub  housekeeping   dropped=0 lastSeq=73 segments=4
+2026-05-25 06:00:00 hub  housekeeping   dropped=0 lastSeq=73 segments=4
+2026-05-25 06:15:52 n01  op             type=record reading=n01:35 number=35 stamp=20260525T065552850Z.0000.n01 value=14.236 note="sample bottle 3 broken; seal replaced, …" quality=good
+2026-05-25 06:15:52 n01  power-off
+2026-05-25 06:19:18 n03  op             type=record reading=n03:32 number=32 stamp=20260525T074618855Z.0000.n03 value=36.239 note="sample bottle 3 broken #240" quality=good
+2026-05-25 06:19:18 n03  op             type=record reading=n03:33 number=33 stamp=20260525T074618855Z.0001.n03 value=14.241 quality=good
+2026-05-25 06:19:18 n03  op             type=record reading=n03:34 number=34 stamp=20260525T074618855Z.0002.n03 value=21.242 quality=good
+2026-05-25 06:19:18 n03  op             type=record reading=n03:35 number=35 stamp=20260525T074618855Z.0003.n03 value=14.243 quality=good
+2026-05-25 06:21:52 n01  power-on
+2026-05-25 06:28:56 n02  op             type=record reading=n02:40 number=40 stamp=20260525T062856226Z.0000.n02 value=3.244 note="seal replaced, lid was open; Messband v…" quality=good
+2026-05-25 06:28:56 n02  op             type=record reading=n02:41 number=41 stamp=20260525T062856226Z.0001.n02 value=13.246 note="gate locked, came back at dusk #247" quality=good
+2026-05-25 06:28:56 n02  op             type=record reading=n02:42 number=42 stamp=20260525T062856226Z.0002.n02 value=17.248 quality=good
+2026-05-25 06:28:56 n02  op             type=record reading=n02:43 number=43 stamp=20260525T062856226Z.0003.n02 value=25.249 note="water smells of sulphur; strong swell, …" quality=good
+2026-05-25 06:28:56 n02  op             type=record reading=n02:44 number=44 stamp=20260525T062856226Z.0004.n02 value=20.251 note="water smells of sulphur #252" quality=good
+2026-05-25 06:28:56 n02  op             type=record reading=n02:45 number=45 stamp=20260525T062856226Z.0005.n02 value=30.253 note="Grundwasser trüb, zweite Probe genommen…" quality=good
+2026-05-25 06:33:07 n03  power-off
+2026-05-25 06:42:43 n04  op             type=amend reading=n02:6 number=151 stamp=20260525T051543235Z.0000.n04 value=9.256
+2026-05-25 06:43:51 n05  op             type=amend reading=n05:72 number=81 stamp=20260525T071951622Z.0000.n05 value=31.257 note="Messband verdreht, neu abgelesen; seal …"
+2026-05-25 06:44:02 n01  op             type=amend reading=n01:18 number=51 stamp=20260525T072402396Z.0000.n01 value=22.259
+2026-05-25 06:51:56 n02  op             type=amend reading=n02:5 number=46 stamp=20260525T065156620Z.0000.n02 value=28.26
+2026-05-25 06:56:20 n03  clock          off=0min
+2026-05-25 06:58:37 n05  clock          off=0min
+2026-05-25 07:00:04 n05  session        session=n05-mpkuwnzh
+2026-05-25 07:00:05 n01  session        session=n01-mpkuwokr
+2026-05-25 07:00:06 hub  delivery       notebook=n05 key=n05-mpkuwnzh:81-81 ops=1 seqs=74-74
+2026-05-25 07:00:06 n05  receipt        range=81-81 seqs=74-74 repeated=false
+2026-05-25 07:00:07 n01  page           after=45 next=60 entries=15
+2026-05-25 07:00:07 n05  sync           ok=true received=0 delivered=1
+2026-05-25 07:00:08 n01  page           after=60 next=74 entries=14
+2026-05-25 07:00:08 hub  delivery       notebook=n01 key=n01-mpkuwokr:13-22 ops=9 seqs=75-83
+2026-05-25 07:00:08 n04  session        session=n04-mpkuwq9e
+2026-05-25 07:00:08 n01  receipt        range=13-22 seqs=75-83 repeated=false
+2026-05-25 07:00:17 n02  session        session=n02-mpkuwxsb
+2026-05-25 07:00:19 n02  page           after=44 next=59 entries=15
+2026-05-25 07:00:19 n02  page           after=59 next=74 entries=15
+2026-05-25 07:00:20 n02  page           after=74 next=83 entries=9
+2026-05-25 07:00:21 hub  delivery       notebook=n02 key=n02-mpkuwxsb:11-24 ops=12 seqs=84-95
+2026-05-25 07:00:21 n02  receipt        range=11-24 seqs=84-95 repeated=false
+2026-05-25 07:00:21 hub  delivery       notebook=n02 key=n02-mpkuwxsb:26-38 ops=11 seqs=96-106
+2026-05-25 07:00:21 n02  receipt        range=26-38 seqs=96-106 repeated=false
+2026-05-25 07:00:21 hub  delivery       notebook=n02 key=n02-mpkuwxsb:40-46 ops=7 seqs=107-113
+2026-05-25 07:00:22 n02  receipt        range=40-46 seqs=107-113 repeated=false
+2026-05-25 07:00:22 n02  sync           ok=true received=39 delivered=30
+2026-05-25 07:00:28 n04  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 07:00:28 n01  retry          type=deliver attempt=1 reason=LINK_TIMEOUT
+2026-05-25 07:00:30 n04  page           after=42 next=57 entries=15
+2026-05-25 07:00:31 n04  page           after=57 next=72 entries=15
+2026-05-25 07:00:32 n04  page           after=72 next=87 entries=15
+2026-05-25 07:00:32 n04  page           after=87 next=102 entries=15
+2026-05-25 07:00:33 n04  answer-lost
+2026-05-25 07:00:49 n01  retry          type=deliver attempt=2 reason=LINK_TIMEOUT
+2026-05-25 07:00:51 hub  delivery       notebook=n01 key=n01-mpkuwokr:24-51 ops=11 seqs=114-124
+2026-05-25 07:00:51 n01  receipt        range=24-51 seqs=114-124 repeated=false
+2026-05-25 07:00:52 n01  sync           ok=true received=29 delivered=20
+2026-05-25 07:00:53 n04  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 07:00:54 n04  page           after=102 next=117 entries=15
+2026-05-25 07:00:56 n04  page           after=117 next=124 entries=7
+2026-05-25 07:00:56 hub  delivery       notebook=n04 key=n04-mpkuwq9e:52-59 ops=8 seqs=125-132
+2026-05-25 07:00:57 n04  receipt        range=52-59 seqs=125-132 repeated=false
+2026-05-25 07:00:57 hub  delivery       notebook=n04 key=n04-mpkuwq9e:102-151 ops=12 seqs=133-144
+2026-05-25 07:00:57 n04  receipt        range=102-151 seqs=133-144 repeated=false
+2026-05-25 07:00:58 n04  sync           ok=true received=82 delivered=20
+2026-05-25 07:06:42 n01  clock          off=0min
+2026-05-25 07:08:07 n03  power-on
+2026-05-25 07:09:06 n04  clock          off=0min
+2026-05-25 07:30:05 n03  session        session=n03-mpkvz8u0
+2026-05-25 07:30:06 n03  page           after=73 next=88 entries=15
+2026-05-25 07:30:06 n04  sync           ok=true received=0 delivered=0
+2026-05-25 07:30:07 n03  page           after=88 next=103 entries=15
+2026-05-25 07:30:07 n05  page           after=74 next=89 entries=15
+2026-05-25 07:30:07 n05  page           after=89 next=104 entries=15
+2026-05-25 07:30:08 n03  page           after=103 next=118 entries=15
+2026-05-25 07:30:08 n05  page           after=104 next=119 entries=15
+2026-05-25 07:30:08 n03  page           after=118 next=133 entries=15
+2026-05-25 07:30:09 n03  page           after=133 next=144 entries=11
+2026-05-25 07:30:09 hub  delivery       notebook=n03 key=n03-mpkvz8u0:11-24 ops=12 seqs=145-156
+2026-05-25 07:30:10 n05  page           after=119 next=134 entries=15
+2026-05-25 07:30:10 n03  receipt        range=11-24 seqs=145-156 repeated=false
+2026-05-25 07:30:11 n05  page           after=134 next=149 entries=15
+2026-05-25 07:30:11 hub  delivery       notebook=n03 key=n03-mpkvz8u0:26-30 ops=5 seqs=157-161
+2026-05-25 07:30:11 n03  receipt        range=26-30 seqs=157-161 repeated=false
+2026-05-25 07:30:12 n05  page           after=149 next=156 entries=7
+2026-05-25 07:30:12 hub  delivery       notebook=n03 key=n03-mpkvz8u0:32-35 ops=4 seqs=162-165
+2026-05-25 07:30:12 n03  answer-lost
+2026-05-25 07:30:12 n05  page           after=156 next=161 entries=5
+2026-05-25 07:30:12 n05  sync           ok=true received=87 delivered=0
+2026-05-25 07:30:16 n01  page           after=124 next=139 entries=15
+2026-05-25 07:30:16 n02  page           after=113 next=128 entries=15
+2026-05-25 07:30:17 n01  page           after=139 next=154 entries=15
+2026-05-25 07:30:17 n02  page           after=128 next=143 entries=15
+2026-05-25 07:30:17 n01  page           after=154 next=165 entries=11
+2026-05-25 07:30:18 n02  page           after=143 next=158 entries=15
+2026-05-25 07:30:19 n01  sync           ok=true received=41 delivered=0
+2026-05-25 07:30:19 n02  page           after=158 next=165 entries=7
+2026-05-25 07:30:20 n02  sync           ok=true received=52 delivered=0
+2026-05-25 07:30:32 n03  retry          type=deliver attempt=1 reason=LINK_TIMEOUT
+2026-05-25 07:30:33 hub  repeated       notebook=n03 key=n03-mpkvz8u0:32-35 seqs=162-165
+2026-05-25 07:30:33 n03  receipt        range=32-35 seqs=162-165 repeated=true
+2026-05-25 07:30:34 n03  sync           ok=true received=71 delivered=21
+2026-05-25 08:01:46 n05  answer-lost
+2026-05-25 08:02:06 n05  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 08:02:07 n05  page           after=161 next=165 entries=4
+2026-05-25 08:02:08 n05  sync           ok=true received=4 delivered=0
+2026-05-25 08:02:08 n05  op             type=amend reading=n04:3 number=82 stamp=20260525T080208786Z.0000.n05 value=21.261
+2026-05-25 08:07:47 hub  delivery       notebook=n05 key=n05-mpkuwnzh:82-82 ops=1 seqs=166-166
+2026-05-25 08:07:48 n05  receipt        range=82-82 seqs=166-166 repeated=false
+2026-05-25 08:07:49 n05  sync           ok=true received=0 delivered=1
+2026-05-25 08:13:46 n02  page           after=165 next=166 entries=1
+2026-05-25 08:13:47 n02  sync           ok=true received=1 delivered=0
+2026-05-25 08:13:47 n02  op             type=amend reading=n04:3 number=47 stamp=20260525T081347086Z.0000.n02 value=25.262 note="logger reads 4 cm low #263"
+2026-05-25 08:19:47 hub  delivery       notebook=n02 key=n02-mpkuwxsb:47-47 ops=1 seqs=167-167
+2026-05-25 08:19:48 n02  receipt        range=47-47 seqs=167-167 repeated=false
+2026-05-25 08:19:49 n02  sync           ok=true received=0 delivered=1
+2026-05-25 08:25:47 n01  page           after=165 next=167 entries=2
+2026-05-25 08:25:47 n01  sync           ok=true received=2 delivered=0
+2026-05-25 08:25:47 n01  op             type=amend reading=n04:3 number=52 stamp=20260525T082547628Z.0000.n01 value=21.264
+2026-05-25 08:32:05 n01  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 08:32:07 hub  delivery       notebook=n01 key=n01-mpkuwokr:52-52 ops=1 seqs=168-168
+2026-05-25 08:32:07 n01  answer-lost
+2026-05-25 08:32:27 n01  retry          type=deliver attempt=1 reason=LINK_TIMEOUT
+2026-05-25 08:32:28 hub  repeated       notebook=n01 key=n01-mpkuwokr:52-52 seqs=168-168
+2026-05-25 08:32:28 n01  receipt        range=52-52 seqs=168-168 repeated=true
+2026-05-25 08:32:28 n01  sync           ok=true received=0 delivered=1
+2026-05-25 08:38:05 n03  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 08:38:07 n03  page           after=165 next=168 entries=3
+2026-05-25 08:38:08 n03  sync           ok=true received=3 delivered=0
+2026-05-25 08:38:08 n03  op             type=amend reading=n04:3 number=51 stamp=20260525T083808864Z.0000.n03 value=29.265 note="gate locked, came back at dusk #266"
+2026-05-25 08:43:47 hub  delivery       notebook=n03 key=n03-mpkvz8u0:51-51 ops=1 seqs=169-169
+2026-05-25 08:43:47 n03  receipt        range=51-51 seqs=169-169 repeated=false
+2026-05-25 08:43:48 n03  sync           ok=true received=0 delivered=1
+2026-05-25 08:49:46 n01  page           after=168 next=169 entries=1
+2026-05-25 08:49:47 n01  sync           ok=true received=1 delivered=0
+2026-05-25 08:49:47 n01  op             type=amend reading=n04:3 number=53 stamp=20260525T084947428Z.0000.n01 value=24.267 note="logger reads 4 cm low; gate locked, cam…"
+2026-05-25 08:55:47 hub  delivery       notebook=n01 key=n01-mpkuwokr:53-53 ops=1 seqs=170-170
+2026-05-25 08:55:47 n01  receipt        range=53-53 seqs=170-170 repeated=false
+2026-05-25 08:55:49 n01  sync           ok=true received=0 delivered=1
+2026-05-25 09:02:38 n03  answer-lost
+2026-05-25 09:02:58 n03  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 09:02:59 n03  answer-lost
+2026-05-25 09:03:19 n03  retry          type=pull attempt=2 reason=LINK_TIMEOUT
+2026-05-25 09:03:21 n03  page           after=169 next=170 entries=1
+2026-05-25 09:03:22 n03  sync           ok=true received=1 delivered=0
+2026-05-25 09:03:22 n03  op             type=amend reading=n02:15 number=52 stamp=20260525T090322897Z.0000.n03 value=36.269
+2026-05-25 09:08:40 hub  delivery       notebook=n03 key=n03-mpkvz8u0:52-52 ops=1 seqs=171-171
+2026-05-25 09:08:40 n03  receipt        range=52-52 seqs=171-171 repeated=false
+2026-05-25 09:08:40 n03  sync           ok=true received=0 delivered=1
+2026-05-25 09:14:39 n04  page           after=144 next=159 entries=15
+2026-05-25 09:14:40 n04  page           after=159 next=171 entries=12
+2026-05-25 09:14:41 n04  sync           ok=true received=27 delivered=0
+2026-05-25 09:14:41 n04  op             type=amend reading=n02:15 number=152 stamp=20260525T091441195Z.0000.n04 value=35.27 note="strong swell, waited for a lull; pump r…"
+2026-05-25 09:20:58 n04  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 09:21:00 hub  delivery       notebook=n04 key=n04-mpkuwq9e:152-152 ops=1 seqs=172-172
+2026-05-25 09:21:00 n04  receipt        range=152-152 seqs=172-172 repeated=false
+2026-05-25 09:21:01 n04  sync           ok=true received=0 delivered=1
+2026-05-25 09:26:39 n03  page           after=171 next=172 entries=1
+2026-05-25 09:26:40 n03  sync           ok=true received=1 delivered=0
+2026-05-25 09:26:40 n03  op             type=amend reading=n02:15 number=53 stamp=20260525T092640363Z.0000.n03 note="sample bottle 3 broken; water smells of…"
+2026-05-25 09:32:39 hub  delivery       notebook=n03 key=n03-mpkvz8u0:53-53 ops=1 seqs=173-173
+2026-05-25 09:32:39 n03  receipt        range=53-53 seqs=173-173 repeated=false
+2026-05-25 09:32:41 n03  sync           ok=true received=0 delivered=1
+2026-05-25 09:38:39 n03  sync           ok=true received=0 delivered=0
+2026-05-25 09:38:39 n03  op             type=amend reading=n02:15 number=54 stamp=20260525T093839623Z.0000.n03 value=16.273
+2026-05-25 09:44:58 n03  retry          type=pull attempt=1 reason=LINK_TIMEOUT
+2026-05-25 09:45:19 n03  retry          type=deliver attempt=1 reason=LINK_TIMEOUT
+2026-05-25 09:45:20 hub  delivery       notebook=n03 key=n03-mpkvz8u0:54-54 ops=1 seqs=174-174
+2026-05-25 09:45:21 n03  receipt        range=54-54 seqs=174-174 repeated=false
+2026-05-25 09:45:21 n03  sync           ok=true received=0 delivered=1
+2026-05-25 13:11:35 n02  page           after=167 next=174 entries=7
+2026-05-25 13:11:36 n02  sync           ok=true received=7 delivered=0
+2026-05-25 13:11:41 n01  page           after=170 next=174 entries=4
+2026-05-25 13:11:41 n01  sync           ok=true received=4 delivered=0
+2026-05-25 13:12:54 n04  page           after=172 next=174 entries=2
+2026-05-25 13:12:55 n04  sync           ok=true received=2 delivered=0
+2026-05-25 13:13:37 n05  page           after=166 next=174 entries=8
+2026-05-25 13:13:38 n05  sync           ok=true received=8 delivered=0
+2026-05-25 13:14:51 n03  sync           ok=true received=0 delivered=0
+2026-05-25 13:20:32 n02  sync           ok=true received=0 delivered=0
+2026-05-25 13:22:43 n03  sync           ok=true received=0 delivered=0
+2026-05-25 13:23:00 n04  sync           ok=true received=0 delivered=0
+2026-05-25 13:23:57 n01  sync           ok=true received=0 delivered=0
+2026-05-25 13:24:16 n05  sync           ok=true received=0 delivered=0
+2026-05-25 13:31:39 n03  sync           ok=true received=0 delivered=0
+2026-05-25 13:32:44 n02  sync           ok=true received=0 delivered=0
+2026-05-25 13:33:12 n01  sync           ok=true received=0 delivered=0
+2026-05-25 13:33:20 n05  sync           ok=true received=0 delivered=0
+2026-05-25 13:34:45 n04  sync           ok=true received=0 delivered=0
+2026-05-25 13:50:00 hub  housekeeping   dropped=10 lastSeq=174 segments=10
+2026-05-25 13:51:00 hub  power-off
+2026-05-25 13:52:00 hub  power-on       lastSeq=174
+2026-05-25 14:00:00 n09  session        session=n09-mpl9wozr
+2026-05-25 14:00:00 n09  page           after=0 next=15 entries=15
+2026-05-25 14:00:00 n09  page           after=15 next=30 entries=15
+2026-05-25 14:00:01 n09  page           after=30 next=45 entries=13
+2026-05-25 14:00:01 n09  page           after=45 next=60 entries=15
+2026-05-25 14:00:01 n09  page           after=60 next=75 entries=15
+2026-05-25 14:00:01 n09  page           after=75 next=90 entries=15
+2026-05-25 14:00:01 n09  page           after=90 next=105 entries=15
+2026-05-25 14:00:02 n09  page           after=105 next=120 entries=15
+2026-05-25 14:00:02 n09  page           after=120 next=135 entries=14
+2026-05-25 14:00:02 n09  page           after=135 next=150 entries=13
+2026-05-25 14:00:02 n09  page           after=150 next=165 entries=15
+2026-05-25 14:00:02 n09  page           after=165 next=174 entries=4
+2026-05-25 14:00:03 n09  sync           ok=true received=164 delivered=0

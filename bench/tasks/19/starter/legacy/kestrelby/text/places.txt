@@ -1,0 +1,293 @@
+# Zones by postcode. What is not named is white. "but" takes a town out of its district.
+
+00000-00599 orange, Dunbridge, tour 10
+00600-00799 white, Emberby, tour 22
+00800-01099 white, Windshaw, tour 34
+01100-01399 white, Brentby, tour 3
+01400-01699 orange, Brentwick, tour 32
+01700-01799 yellow, Cleeveness, tour 29
+01800-02699 orange, Rookminster, tour 20
+02700-03199 white, Wygate, tour 13
+03200-03799 white, Hornstead, tour 47
+03800-04299 white, Aldermoor, tour 26
+  but 03850 orange, Grimscliffe, from Woodhaven
+04300-04799 white, Ormsby, tour 23
+04800-05399 red, Southness, tour 27
+  but 05000-05009 orange, Birchby, from Swanbridge
+05400-05599 white, Hornthorpe, tour 31
+05600-05799 white, Overthorpe, tour 31
+05800-05999 white, Sandmoor, tour 35
+06000-06399 white, Wilstoke, tour 22
+06400-06899 red, Whincliffe, tour 44
+06900-08099 white, Scarford, tour 30
+08100-08399 orange, Wathurst, tour 24
+08400-08899 green, Rookford, tour 22
+08900-09099 green, Merestead, tour 2
+09100-10299 green, Eagleness, tour 28
+10300-10799 yellow, Leighmoor, tour 35
+10800-11399 orange, Waldmouth, tour 24
+  but 11250-11299 white, Bramham, from Wilstoke
+11400-11499 yellow, Falton, tour 15
+11500-11699 orange, Holmmoor, tour 32
+11700-12199 green, Southfield, tour 11
+  but 12050-12099 yellow, Silverley, from Stoneby
+12200-12499 green, Brenthaven, tour 5
+12500-13099 green, Thorndale, tour 48
+13100-13299 yellow, Eaglestead, tour 23
+13300-13599 orange, Deepbourne, tour 23
+13600-13799 white, Torshaw, tour 33
+13800-14099 white, Skelton, tour 15
+14100-14399 red, Cornshaw, tour 24
+14700-14899 red, Carnmoor, tour 17
+14900-15099 orange, Windwick, tour 38
+15100-15199 yellow, Millminster, tour 7
+15200-16299 green, Norford, tour 41
+16300-16399 green, Sandwell, tour 32
+16400-16499 yellow, Foxstead, tour 46
+16500-16599 green, Quarnhaven, tour 22
+16600-16699 orange, Foxminster, tour 15
+16700-17399 red, Penhurst, tour 26
+17400-18099 red, Corngate, tour 13
+18100-18499 white, Quarnness, tour 25
+18500-18599 white, Woodhaven, tour 26
+18600-19699 red, Hartton, tour 25
+  but 19150-19199 orange, Lowergate, from Mossley
+19700-20099 yellow, Skelgate, tour 4
+20100-20699 red, Caldstoke, tour 39
+20700-20799 orange, Skelmouth, tour 13
+20800-20899 yellow, Ravencombe, tour 5
+20900-21599 green, Glenfield, tour 47
+21600-22699 yellow, Linbourne, tour 41
+  but 21950-21999 orange, Larkbourne, from Stoneby
+22700-22799 green, Waldworth, tour 24
+22800-22899 green, Kirkshaw, tour 17
+22900-23299 green, Cleevestead, tour 8
+  but 23150-23159 orange, Glendale, from Skelminster
+23400-23999 green, Garngate, tour 4
+24000-24099 green, Ravenford, tour 2
+24100-24699 yellow, Woodwell, tour 46
+  but 24350-24359 white, Embercombe, from Eaglethorpe
+24700-25399 green, Glenmouth, tour 25
+25400-25899 green, Coldhaven, tour 47
+  but 25450-25459 white, Fairley, from Hobwell
+25900-26199 orange, Ormswick, tour 17
+26200-26399 orange, Brockcombe, tour 41
+26400-26599 orange, Emberton, tour 18
+26600-26899 red, Rushstoke, tour 46
+26900-27099 red, Marlford, tour 23
+27100-27199 white, Coldness, tour 42
+27200-27799 white, Pikewell, tour 31
+27800-28499 white, Coldthorpe, tour 12
+28500-29499 red, Ashham, tour 25
+  but 29200 green, Beckby, from Beckworth
+29500-29699 white, Stoneby, tour 6
+29700-30299 red, Fencombe, tour 47
+30300-30899 red, Otterstead, tour 23
+30900-31399 yellow, Scarley, tour 42
+31400-31699 yellow, Whinwell, tour 42
+31700-31999 green, Garncliffe, tour 17
+32000-32299 green, Winddale, tour 40
+32300-32599 orange, Marlstead, tour 36
+32800-32999 orange, Burnley, tour 30
+33000-33899 white, Linshaw, tour 39
+  but 33350-33359 red, Hazelcliffe, from Dunbridge
+33900-33999 white, Millshaw, tour 12
+34000-34399 red, Glenby, tour 43
+34400-34599 red, Fenhurst, tour 23
+34600-34699 red, Dalton, tour 16
+34700-34899 white, Eaglethorpe, tour 17
+34900-36299 white, Slateshaw, tour 10
+36300-36399 white, Stanbridge, tour 40
+36400-37599 red, Chalham, tour 35
+37600-37899 orange, Westwell, tour 31
+  but 37650-37699 yellow, Broadthorpe, from Slateshaw
+37900-38299 yellow, Finchham, tour 9
+38300-38499 red, Fairwick, tour 4
+38500-38599 orange, Longdale, tour 18
+38600-39499 red, Halmouth, tour 2
+39500-39599 red, Brockton, tour 46
+39600-40199 white, Otterley, tour 43
+40200-40799 white, Millmoor, tour 30
+40800-41299 white, Eagleshaw, tour 25
+41300-41799 white, Alderley, tour 36
+41800-41899 red, Upperbourne, tour 23
+41900-42199 white, Greenford, tour 39
+42900-43499 red, Shelwick, tour 16
+  but 43050-43099 yellow, Scarham, from Shelfield
+43500-44399 white, Fenstead, tour 17
+44400-44599 white, Beckworth, tour 22
+44600-45299 white, Whiteford, tour 45
+45300-45899 white, Slateminster, tour 41
+  but 45350-45399 orange, Larkhurst, from Ashham
+45900-45999 white, Broadbourne, tour 4
+46000-46599 white, Dunthorpe, tour 5
+46600-46999 orange, Elmdale, tour 48
+47000-47099 orange, Hobham, tour 4
+47100-47199 yellow, Swanhurst, tour 38
+47200-47799 orange, Foxwick, tour 1
+47800-47899 yellow, Honeyby, tour 26
+47900-48499 yellow, Netherley, tour 20
+48500-49499 green, Honeyshaw, tour 32
+49500-49599 green, Fairhurst, tour 3
+49600-49799 green, Halthorpe, tour 3
+49800-51799 green, Mosswick, tour 36
+  but 49900-49949 red, Deephurst, from Marlstead
+51800-52499 yellow, Garncombe, tour 27
+52500-53099 green, Hartham, tour 11
+53100-53599 yellow, Lowerford, tour 13
+53600-53799 yellow, Westhurst, tour 47
+53800-53999 green, Langdale, tour 4
+54500-54599 green, Whinminster, tour 1
+54600-55499 green, Torminster, tour 22
+55500-55699 yellow, Kirkham, tour 27
+55700-55999 yellow, Westley, tour 12
+56000-56199 green, Wilmoor, tour 12
+56200-56699 yellow, Hazelminster, tour 24
+56700-58099 yellow, Newworth, tour 15
+58100-58699 red, Dunhaven, tour 25
+58700-59099 white, Yarrowbridge, tour 32
+59100-59199 red, Netherton, tour 38
+59200-60799 white, Ravenbridge, tour 18
+60800-60899 white, Deepwell, tour 23
+60900-61899 red, Longgate, tour 20
+61900-61999 orange, Sedgeness, tour 20
+62000-62099 green, Longhaven, tour 20
+62100-62299 green, Hernby, tour 42
+62300-62499 yellow, Otterford, tour 1
+62500-62799 orange, Redstead, tour 37
+62800-62999 yellow, Sedgeworth, tour 42
+63000-63099 orange, Shelhaven, tour 2
+63100-63799 orange, Hornfield, tour 29
+63800-64499 green, Swanton, tour 9
+64600-64699 green, Rookby, tour 9
+64700-65199 green, Thornbourne, tour 10
+65200-65799 green, Upperbridge, tour 3
+65800-65999 green, Caldworth, tour 30
+66000-66299 yellow, Elmworth, tour 40
+66300-66399 orange, Deepworth, tour 31
+66400-66599 orange, Saltminster, tour 3
+66600-67099 red, Hartfield, tour 1
+67100-67299 red, Fordford, tour 40
+67300-68299 red, Upperwell, tour 38
+68300-68399 red, Mereshaw, tour 42
+68400-68499 orange, Honeygate, tour 20
+68500-69399 yellow, Merefield, tour 37
+  but 69300-69349 orange, Beckbridge, from Emberton
+69400-70599 orange, Greenbourne, tour 15
+70600-71099 orange, Stratford, tour 5
+  but 70950-70959 white, Linford, from Falton
+71100-71499 orange, Pencliffe, tour 24
+71500-71899 yellow, Swanham, tour 19
+71900-72299 green, Cragness, tour 35
+72300-72599 green, Chalby, tour 43
+72600-72699 yellow, Skelminster, tour 10
+72700-74099 green, Flintham, tour 17
+74100-74699 green, Elmstead, tour 46
+75500-75699 green, Oakcliffe, tour 3
+75700-75899 green, Halcombe, tour 28
+75900-75999 yellow, Heathwick, tour 32
+76000-76099 yellow, Pikehurst, tour 8
+76100-76199 yellow, Shelfield, tour 44
+76200-76399 orange, Keldton, tour 6
+76400-76899 yellow, Carnton, tour 44
+76900-77099 green, Dalworth, tour 35
+77100-77199 orange, Mereby, tour 7
+77200-77799 yellow, Waldhurst, tour 13
+77800-77999 orange, Cornwick, tour 31
+78000-78199 orange, Stratwell, tour 46
+78200-78499 white, Mossley, tour 10
+78500-79199 white, Burnthorpe, tour 22
+79200-79299 white, Caldwick, tour 15
+79300-79899 white, Ottergate, tour 2
+79900-79999 white, Carnthorpe, tour 7
+80000-80099 white, Heathmouth, tour 35
+80100-80199 red, Cleevebridge, tour 12
+80200-80399 red, Cleeveford, tour 26
+80400-80599 white, Longbridge, tour 43
+80600-80699 white, Flintby, tour 19
+80800-80999 red, Brockwell, tour 41
+81000-81999 white, Langham, tour 26
+82000-82999 white, Barrowley, tour 48
+83000-83099 white, Finchbourne, tour 29
+83100-83699 white, Wyhurst, tour 29
+83700-83899 white, Blackworth, tour 24
+83900-83999 white, Silverbridge, tour 28
+84000-84799 red, Broadcombe, tour 40
+84800-85299 orange, Hobness, tour 20
+85300-85399 orange, Scarbridge, tour 9
+85400-85599 orange, Holmcombe, tour 3
+85600-85699 yellow, Stoneshaw, tour 40
+85700-85899 green, Linton, tour 32
+85900-86199 green, Oldhurst, tour 37
+86200-86599 green, Malham, tour 23
+86600-87199 green, Silvercliffe, tour 30
+87200-87599 green, Marlby, tour 16
+87600-87899 green, Leighford, tour 19
+87900-88099 yellow, Skeldale, tour 40
+88100-88199 green, Brentworth, tour 31
+88200-88299 yellow, Yarrowhaven, tour 23
+88300-88399 yellow, Thornmoor, tour 10
+88400-89499 orange, Westshaw, tour 5
+  but 88600 green, Penfield, from Fenhurst
+89500-90099 yellow, Scarhaven, tour 47
+90100-90199 green, Heathbridge, tour 18
+90200-90499 green, Marlmouth, tour 31
+90500-90599 yellow, Hazelham, tour 42
+90600-90799 yellow, Malby, tour 47
+90800-91399 red, Garnbridge, tour 7
+91400-91599 white, Ashbourne, tour 33
+91600-91899 white, Gorseley, tour 2
+91900-91999 red, Sedgewick, tour 32
+92000-92399 red, Fenwell, tour 14
+92400-92799 red, Pikebridge, tour 26
+92800-92899 white, Saltfield, tour 9
+92900-92999 white, Oakness, tour 40
+93000-93099 white, Hobford, tour 41
+93100-93799 white, Heathley, tour 24
+93800-94799 white, Herncliffe, tour 11
+94800-95599 red, Bramshaw, tour 48
+95600-95699 white, Bramworth, tour 37
+95700-95799 red, Newford, tour 34
+95800-95899 white, Harecliffe, tour 34
+95900-96499 orange, Fordwell, tour 47
+96500-96599 red, Gorsecliffe, tour 34
+96800-97199 orange, Pikegate, tour 18
+  but 96900 red, Shelton, from Brentby
+97200-97299 orange, Wyford, tour 48
+97300-97699 red, Langstoke, tour 9
+97700-97899 white, Coldcliffe, tour 4
+97900-98399 red, Shelstoke, tour 22
+98400-98799 white, Woodcombe, tour 21
+  but 98450-98459 yellow, Fenton, from Hornfield
+98800-98999 red, Stratdale, tour 27
+99000-99099 yellow, Emberworth, tour 7
+99100-99499 orange, Cragley, tour 29
+99500-99999 yellow, Fordminster, tour 16
+
+# Stronger than the postcode.
+green instead
+  -- Wathurst, yard of Illingworth Furniture. One door down from the hub.
+  if customer is K1319
+  and going to 08103
+  and service is economy
+
+white instead
+  -- Flower show in Westley. The whole town was closed for the flower show.
+  if going to 55700-55999
+  and dated 2025-08-18..2025-08-19
+  and containing plant
+
+red instead
+  -- Garncombe to Slateshaw. There is a shuttle from yard to yard.
+  if coming from 51800-52499
+  and going to 34900-36299
+
+red instead
+  -- Fairwick to Fenstead. There is a shuttle from yard to yard.
+  if coming from 38300-38499
+  and going to 43500-44399
+
+orange instead
+  -- Otterford to Fencombe. There is a shuttle from yard to yard.
+  if coming from 62300-62499
+  and going to 29700-30299

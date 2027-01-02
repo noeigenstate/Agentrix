@@ -1,0 +1,8 @@
+{
+  "remark": "Customers with the bronze card.",
+  "charges": {
+    "tyre": { "eachCents": 50 },
+    "warehouse": { "cents": 50 },
+    "loyalty": { "percent": -1 }
+  }
+}

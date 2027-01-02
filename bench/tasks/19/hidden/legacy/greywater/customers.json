@@ -1,0 +1,554 @@
+{
+  "K9559": {
+    "name": "Goodall Nurseries", "remark": "Their invoice goes to a different address.",
+    "terms": [
+      { "turn": 304, "services": ["standard"], "kgUpTo": 5,
+        "do": "fix", "line": "BASE",
+        "cents": 915 },
+      { "turn": 314, "cards": ["none", "bronze"],
+        "do": "waive", "lines": ["tyre"] }
+    ]
+  },
+  "K2273": {
+    "name": "Cobbold Linen", "remark": "They pack for the sea, so nothing ever breaks.",
+    "terms": [
+      { "turn": 318,
+        "do": "waive", "lines": ["heavy"] },
+      { "turn": 323,
+        "do": "waive", "lines": ["coast"] }
+    ]
+  },
+  "K2261": {
+    "name": "Oldroyd Instruments", "remark": "Kept after the merger because they asked nicely. Minutes of 28 March 2017.",
+    "terms": [
+      { "turn": 326, "line": "contract",
+        "percent": -9.25, "of": ["BASE"] },
+      { "turn": 328, "channels": ["web"],
+        "do": "waive", "lines": ["cold"] }
+    ]
+  },
+  "K2605": {
+    "name": "Oldroyd Toys", "remark": "A clerk promised it and we stood by it.",
+    "terms": [
+      { "turn": 331, "services": ["express"], "kgUpTo": 20,
+        "do": "fix", "line": "BASE",
+        "cents": 1395 }
+    ]
+  },
+  "K7839": {
+    "name": "Lofthouse Furniture", "remark": "The offer was for ten years, they took eleven. Fothergill (Dalgate) knows why.",
+    "terms": [
+      { "turn": 336, "piecesFrom": 5, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 4, "eachCents": -70, "atLeast": -1500 }
+    ]
+  },
+  "K8959": {
+    "name": "Bellamy Electrical", "remark": "They keep the pallets and pay for them.",
+    "terms": [
+      { "turn": 339, "line": "contract",
+        "percent": -10, "of": ["BASE"], "atLeast": -850 },
+      { "turn": 341, "piecesUpTo": 10,
+        "do": "waive", "lines": ["tyre"] }
+    ]
+  },
+  "K6791": {
+    "name": "Widdop Kitchens", "remark": "They hold our spare keys and we hold theirs. Confirmed again in March 2017.",
+    "terms": [
+      { "turn": 346, "since": "2025-08-16",
+        "do": "waive", "lines": ["works", "cold"] }
+    ]
+  },
+  "K6760": {
+    "name": "Garside Dairy", "remark": "They take turns with the shop next door.",
+    "terms": [
+      { "turn": 350, "services": ["economy"], "zones": ["core", "rim"],
+        "do": "fix", "line": "BASE",
+        "cents": 1175 },
+      { "turn": 354,
+        "do": "waive", "lines": ["coast"] }
+    ]
+  },
+  "K5728": {
+    "name": "Whitaker Joinery", "remark": "Went live in the middle of a month. The Quarnfield office asks about it every March.",
+    "terms": [
+      { "turn": 357, "services": ["express"], "kgUpTo": 10,
+        "do": "fix", "line": "BASE",
+        "cents": 980 }
+    ]
+  },
+  "K1710": {
+    "name": "Clegg Cutlery", "remark": "Was meant to end with the building work on the ring road.",
+    "terms": [
+      { "turn": 361,
+        "do": "waive", "lines": ["works", "evening", "remote"] }
+    ]
+  },
+  "K8481": {
+    "name": "Fenwick Coffee", "remark": "The chamber of commerce arranged it. Asked for by the Slatedale depot in June 2021.",
+    "terms": [
+      { "turn": 371, "payments": ["account"], "line": "contract",
+        "percent": -13.25, "of": ["BASE"], "round": [1, "half-up"], "atLeast": -1900 }
+    ]
+  },
+  "K5136": {
+    "name": "Scholes Tools", "remark": "They would not sign without it.",
+    "terms": [
+      { "turn": 375,
+        "do": "waive", "lines": ["pickup", "monday", "coast"] }
+    ]
+  },
+  "K4985": {
+    "name": "Longbottom Brewery", "remark": "They took the old vans off our hands. In the price list since 2020.",
+    "terms": [
+      { "turn": 385, "line": "contract",
+        "percent": -14, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K7362": {
+    "name": "Scholes Kitchens", "remark": "They wrote the clause, we only numbered it.",
+    "terms": [
+      { "turn": 389, "services": ["express"], "kgUpTo": 10,
+        "do": "fix", "line": "BASE",
+        "cents": 1665 }
+    ]
+  },
+  "K9256": {
+    "name": "Tattersall Dairy", "remark": "They bring cake in December. Tested in Shelwick during August 2020.",
+    "terms": [
+      { "turn": 392,
+        "do": "fix", "line": "tail",
+        "percent": 100, "of": ["tail"], "atMost": 170 }
+    ]
+  },
+  "K8471": {
+    "name": "Drinkwater Linen", "remark": "Renewed by itself on the first of April.",
+    "terms": [
+      { "turn": 396, "line": "contract",
+        "percent": -24, "of": ["BASE"] }
+    ]
+  },
+  "K1241": {
+    "name": "Greenhalgh Joinery", "remark": "They make up the numbers in the quiet months. Checked with Whitehurst after the complaints of 2019.",
+    "terms": [
+      { "turn": 398, "line": "contract",
+        "percent": -26, "of": ["BASE"] }
+    ]
+  },
+  "K6110": {
+    "name": "Fawcett Joinery", "remark": "Confirmed by the regional manager. Redham wanted more, head office wanted less.",
+    "terms": [
+      { "turn": 401, "piecesFrom": 4, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 3, "eachCents": -80, "atLeast": -350 }
+    ]
+  },
+  "K2358": {
+    "name": "Boothroyd Seeds", "remark": "They sent flowers when it was signed. Dates from before Keldhaven was ours.",
+    "terms": [
+      { "turn": 403,
+        "do": "waive", "lines": ["warehouse"] }
+    ]
+  },
+  "K1138": {
+    "name": "Crabtree Paper", "remark": "Was lower once; they never noticed the change.",
+    "terms": [
+      { "turn": 407, "line": "contract",
+        "percent": -16.25, "of": ["BASE", "island"], "round": [1, "half-up"] }
+    ]
+  },
+  "K2450": {
+    "name": "Varley Electrical", "remark": "Their letters come with a stamp and a seal.",
+    "terms": [
+      { "turn": 417,
+        "do": "fix", "line": "harbour",
+        "percent": 100, "of": ["harbour"], "atMost": 70 }
+    ]
+  },
+  "K6170": {
+    "name": "Winstanley Coffee", "remark": "They buy the string, we tie the knots. Agreed with the drivers in April 2014.",
+    "terms": [
+      { "turn": 427, "line": "contract",
+        "percent": -23, "of": ["BASE", "quarter"], "round": [1, "half-up"] },
+      { "turn": 431, "notChannels": ["api"],
+        "do": "waive", "lines": ["coast"] }
+    ]
+  },
+  "K5469": {
+    "name": "Ingham Valves", "remark": "Bought together with the warehouse at the canal.",
+    "terms": [
+      { "turn": 441, "zones": ["belt", "far"], "line": "contract",
+        "percent": -17.5, "of": ["BASE"] }
+    ]
+  },
+  "K3450": {
+    "name": "Arkwright Coffee", "remark": "Theirs because of the two bridges on the way.",
+    "terms": [
+      { "turn": 444, "notCards": ["silver", "gold"], "line": "contract",
+        "percent": -25, "of": ["BASE"], "atLeast": -2200 }
+    ]
+  },
+  "K8522": {
+    "name": "Lofthouse Tiles", "remark": "They want the same driver every day. Wybridge had its own figure until 2019.",
+    "terms": [
+      { "turn": 449, "since": "2025-02-20", "line": "contract",
+        "percent": -9, "of": ["BASE", "insured"] }
+    ]
+  },
+  "K7805": {
+    "name": "Appleyard Tools", "remark": "Replaces the paper price list they had.",
+    "terms": [
+      { "turn": 451, "services": ["standard"], "zones": ["belt", "rim"],
+        "do": "fix", "line": "BASE",
+        "cents": 445 }
+    ]
+  },
+  "K6749": {
+    "name": "Ormerod Textiles", "remark": "Two warehouses, one customer number.",
+    "terms": [
+      { "turn": 456, "notCards": ["silver", "gold"], "piecesFrom": 2, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": -55, "atLeast": -850 }
+    ]
+  },
+  "K2704": {
+    "name": "Blenkin Books", "remark": "Their night porter takes parcels until two. Confirmed again in June 2017.",
+    "terms": [
+      { "turn": 459, "services": ["express"], "zones": ["core"],
+        "do": "fix", "line": "BASE",
+        "cents": 725 }
+    ]
+  },
+  "K1930": {
+    "name": "Copeland Marine", "remark": "The auditors asked, the answer is in the annex.",
+    "terms": [
+      { "turn": 461, "services": ["economy"], "zones": ["core", "rim", "far"],
+        "do": "fix", "line": "BASE",
+        "cents": 650 }
+    ]
+  },
+  "K3700": {
+    "name": "Hebden Cutlery", "remark": "It looks odd and is exactly what they signed. Asked for by the Weststoke depot in September 2019.",
+    "terms": [
+      { "turn": 466, "services": ["economy", "standard", "freight"], "line": "contract",
+        "percent": -8.5, "of": ["BASE", "evening"] }
+    ]
+  },
+  "K6800": {
+    "name": "Barraclough Cycles", "remark": "They leave the lights on for the last van. Printed on page 39 of the brochure.",
+    "terms": [
+      { "turn": 470, "kgFrom": 10, "line": "contract",
+        "percent": -11.75, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K1453": {
+    "name": "Varley Pumps", "remark": "They said yes before we had finished.",
+    "terms": [
+      { "turn": 475,
+        "do": "waive", "lines": ["pallet", "insured"] }
+    ]
+  },
+  "K9616": {
+    "name": "Cartmel Pharmacy", "remark": "Their own software expects exactly this. Abernathy asked, nobody objected.",
+    "terms": [
+      { "turn": 478, "services": ["standard"], "zones": ["rim"],
+        "do": "fix", "line": "BASE",
+        "cents": 710 }
+    ]
+  },
+  "K5616": {
+    "name": "Varley Instruments", "remark": "They asked for a flat price and got this. Kershaw worked this out on paper first.",
+    "terms": [
+      { "turn": 482, "line": "contract",
+        "percent": -15, "of": ["BASE"], "atLeast": -2350 }
+    ]
+  },
+  "K2464": {
+    "name": "Copeland Games", "remark": "They weigh better than we do. Minutes of 6 September 2021.",
+    "terms": [
+      { "turn": 484,
+        "do": "waive", "lines": ["glass"] }
+    ]
+  },
+  "K3989": {
+    "name": "Beckwith Lamps", "remark": "They stack their own pallets and do it well. Typed in by Blenkin on a Friday.",
+    "terms": [
+      { "turn": 488, "notPayments": ["cod"], "piecesFrom": 2, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": -65, "atLeast": -1450 }
+    ]
+  },
+  "K5128": {
+    "name": "Abernathy Dairy", "remark": "Their shelf labels are our labels. First for Watcombe only, for everybody since 2019.",
+    "terms": [
+      { "turn": 493,
+        "do": "waive", "lines": ["label"] }
+    ]
+  },
+  "K2760": {
+    "name": "Illingworth Instruments", "remark": "It was cheaper than repairing their fence.",
+    "terms": [
+      { "turn": 498,
+        "do": "waive", "lines": ["envelope", "bridge"] }
+    ]
+  },
+  "K1920": {
+    "name": "Eastwood Optics", "remark": "They compare our invoices line by line.",
+    "terms": [
+      { "turn": 503, "line": "contract",
+        "percent": -18.5, "of": ["BASE"] }
+    ]
+  },
+  "K8658": {
+    "name": "Fothergill Tiles", "remark": "Began with one box a week.",
+    "terms": [
+      { "turn": 513, "line": "contract",
+        "percent": -4.25, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K6061": {
+    "name": "Fairclough Pumps", "remark": "They send the same thing every week.",
+    "terms": [
+      { "turn": 523, "line": "contract",
+        "percent": -4, "of": ["BASE"] },
+      { "turn": 528, "piecesUpTo": 10,
+        "do": "waive", "lines": ["envelope"] }
+    ]
+  },
+  "K6845": {
+    "name": "Kershaw Cycles", "remark": "They never claim, so they get this. Was done by hand until 2021.",
+    "terms": [
+      { "turn": 530,
+        "do": "fix", "line": "remote",
+        "percent": 100, "of": ["remote"], "atMost": 90 },
+      { "turn": 534, "services": ["express", "freight"],
+        "do": "waive", "lines": ["length"] }
+    ]
+  },
+  "K9791": {
+    "name": "Hallam Kitchens", "remark": "They asked for credit and got this instead. Came up at the depot meeting in Eagleminster.",
+    "terms": [
+      { "turn": 538, "piecesUpTo": 6, "line": "contract",
+        "percent": -20, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K5424": {
+    "name": "Garside Cycles", "remark": "The other copy is at their solicitor. Bellamy in accounts signs for this.",
+    "terms": [
+      { "turn": 541, "services": ["economy", "standard", "express"], "line": "contract",
+        "percent": -16.25, "of": ["BASE"] },
+      { "turn": 551, "piecesUpTo": 10,
+        "do": "waive", "lines": ["saturday"] }
+    ]
+  },
+  "K9748": {
+    "name": "Leadbetter Hardware", "remark": "Do not extend to their subsidiaries.",
+    "terms": [
+      { "turn": 554, "notCards": ["gold"], "line": "contract",
+        "percent": -20, "of": ["BASE"] }
+    ]
+  },
+  "K4793": {
+    "name": "Mawson Coffee", "remark": "They fetch the empties themselves on Mondays. New since November 2016.",
+    "terms": [
+      { "turn": 557, "line": "contract",
+        "percent": -21.5, "of": ["BASE", "battery"] }
+    ]
+  },
+  "K5944": {
+    "name": "Wadsworth Furniture", "remark": "They test our new services before anybody else.",
+    "terms": [
+      { "turn": 559, "channels": ["web"],
+        "do": "waive", "lines": ["mixed", "cod"] }
+    ]
+  },
+  "K4364": {
+    "name": "Chadwick Saddlery", "remark": "They ship by weight and think by volume. Ask Crabtree before you change it.",
+    "terms": [
+      { "turn": 561, "line": "contract",
+        "percent": -3.5, "of": ["BASE", "saturday"], "round": [1, "half-up"] }
+    ]
+  },
+  "K3129": {
+    "name": "Nettleton Nurseries", "remark": "They wait for nobody and nobody waits for them. Half as much until 2016.",
+    "terms": [
+      { "turn": 571, "notZones": ["rim"], "line": "contract",
+        "percent": -19, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K8846": {
+    "name": "Fairclough Instruments", "remark": "Checked by the auditors, who shook their heads. Went wrong twice in 2021, so do not simplify.",
+    "terms": [
+      { "turn": 576, "notPayments": ["cod"], "line": "contract",
+        "percent": -24, "of": ["BASE"] }
+    ]
+  },
+  "K9278": {
+    "name": "Holroyd Marine", "remark": "They count pieces, we count kilos, this is the middle. Left over from the 2022 reform, still right.",
+    "terms": [
+      { "turn": 586, "line": "contract",
+        "percent": -22.5, "of": ["BASE", "coast"] }
+    ]
+  },
+  "K1736": {
+    "name": "Jessop Marine", "remark": "They send the parcels before the papers. Looked at in 2023 and left alone.",
+    "terms": [
+      { "turn": 589, "line": "contract",
+        "percent": -4.5, "of": ["BASE"], "atLeast": -1200 }
+    ]
+  },
+  "K3708": {
+    "name": "Ramsden Pottery", "remark": "They are to be rung before noon.",
+    "terms": [
+      { "turn": 591, "kgUpTo": 15, "line": "contract",
+        "percent": -6.25, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K8825": {
+    "name": "Uttley Tools", "remark": "Their driver is the brother of ours. Ticket 2824, closed in 2017.",
+    "terms": [
+      { "turn": 596,
+        "do": "fix", "line": "remote",
+        "percent": 100, "of": ["remote"], "atMost": 120 },
+      { "turn": 601, "payments": ["prepaid"],
+        "do": "waive", "lines": ["pieces"] }
+    ]
+  },
+  "K7213": {
+    "name": "Entwistle Bearings", "remark": "The regional office may not change this.",
+    "terms": [
+      { "turn": 604, "piecesFrom": 5, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 4, "eachCents": -70, "atLeast": -550 }
+    ]
+  },
+  "K5439": {
+    "name": "Lofthouse Hardware", "remark": "They were here before the depot was. Ticket 3528.",
+    "terms": [
+      { "turn": 609, "line": "contract",
+        "percent": -11, "of": ["BASE"] }
+    ]
+  },
+  "K5493": {
+    "name": "Jowett Pumps", "remark": "In exchange for fixed collection times.",
+    "terms": [
+      { "turn": 612,
+        "do": "waive", "lines": ["harbour"] }
+    ]
+  },
+  "K4193": {
+    "name": "Stansfield Cycles", "remark": "Three lorry loads at Easter, otherwise quiet. In the price list since 2016.",
+    "terms": [
+      { "turn": 614, "payments": ["account"],
+        "do": "waive", "lines": ["works", "warehouse", "envelope"] },
+      { "turn": 624, "cards": ["none", "bronze"],
+        "do": "waive", "lines": ["battery"] }
+    ]
+  },
+  "K1207": {
+    "name": "Padgett Pharmacy", "remark": "Was in a drawer until the new clerk found it. New since July 2018.",
+    "terms": [
+      { "turn": 627,
+        "do": "fix", "line": "pallet",
+        "percent": 100, "of": ["pallet"], "atMost": 80 }
+    ]
+  },
+  "K6491": {
+    "name": "Thackray Upholstery", "remark": "They have never sent a tube in their lives.",
+    "terms": [
+      { "turn": 630, "line": "contract",
+        "percent": -24, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K8190": {
+    "name": "Redfearn Valves", "remark": "Has been in every version of this programme. Left over from the 2020 reform, still right.",
+    "terms": [
+      { "turn": 635, "channels": ["desk"], "piecesFrom": 2, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": -20, "atLeast": -1300 }
+    ]
+  },
+  "K6212": {
+    "name": "Horrocks Tools", "remark": "Costs us little and pleases them a lot.",
+    "terms": [
+      { "turn": 637, "cards": ["none"], "line": "contract",
+        "percent": -6, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K2347": {
+    "name": "Oddy Ceramics", "remark": "Only the second signature on the contract made this valid. Ticket 645.",
+    "terms": [
+      { "turn": 640, "channels": ["web"], "line": "contract",
+        "percent": -24, "of": ["BASE"] }
+    ]
+  },
+  "K6594": {
+    "name": "Gathercole Nurseries", "remark": "They asked again every spring until they got it. Printed on page 14 of the brochure.",
+    "terms": [
+      { "turn": 642, "piecesFrom": 5, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 4, "eachCents": -85, "atLeast": -400 }
+    ]
+  },
+  "K6482": {
+    "name": "Womersley Cycles", "remark": "Everything of theirs is on wheels.",
+    "terms": [
+      { "turn": 644, "services": ["standard"], "zones": ["core", "belt"],
+        "do": "fix", "line": "BASE",
+        "cents": 565 }
+    ]
+  },
+  "K7999": {
+    "name": "Rawstron Seeds", "remark": "The signature on the letter cannot be read, the figures can.",
+    "terms": [
+      { "turn": 654, "piecesFrom": 6, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 5, "eachCents": -55, "atLeast": -700 }
+    ]
+  },
+  "K9302": {
+    "name": "Ramsden Brewery", "remark": "Their contract has a page about the weather.",
+    "terms": [
+      { "turn": 657, "piecesFrom": 4, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 3, "eachCents": -65, "atLeast": -550 }
+    ]
+  },
+  "K5629": {
+    "name": "Horrocks Upholstery", "remark": "Applies as well when their sister company writes the label.",
+    "terms": [
+      { "turn": 660, "line": "contract",
+        "percent": -4.5, "of": ["BASE", "safety"], "atLeast": -750 },
+      { "turn": 662, "since": "2024-03-08",
+        "do": "waive", "lines": ["sunday"] }
+    ]
+  },
+  "K1435": {
+    "name": "Dinsdale Valves", "remark": "They drive a hard bargain and a slow van.",
+    "terms": [
+      { "turn": 665, "line": "contract",
+        "percent": -24.5, "of": ["BASE"], "round": [1, "half-up"] }
+    ]
+  },
+  "K5815": {
+    "name": "Singleton Bearings", "remark": "No other carrier goes up their lane. In the price list since 2016.",
+    "terms": [
+      { "turn": 675, "services": ["freight"], "line": "contract",
+        "percent": -6, "of": ["BASE"] }
+    ]
+  },
+  "K7018": {
+    "name": "Tordoff Cycles", "remark": "Renewed twice, always by telephone. Confirmed again in September 2022.",
+    "terms": [
+      { "turn": 677, "services": ["economy"], "zones": ["belt"],
+        "do": "fix", "line": "BASE",
+        "cents": 1750 }
+    ]
+  },
+  "K3821": {
+    "name": "Threlfall Games", "remark": "This line cost a dinner.",
+    "terms": [
+      { "turn": 679, "piecesFrom": 2, "line": "contract",
+        "each": "pieces", "eachStep": 1, "eachOver": 1, "eachCents": -65, "atLeast": -950 }
+    ]
+  },
+  "K9159": {
+    "name": "Padgett Bearings", "remark": "The ramp is theirs, the lamp on it is ours. The Weststoke office asks about it every January.",
+    "terms": [
+      { "turn": 689,
+        "do": "fix", "line": "remote",
+        "percent": 100, "of": ["remote"], "atMost": 80 }
+    ]
+  }
+}

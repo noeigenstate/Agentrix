@@ -1,0 +1,375 @@
+# Agreements with customers.   number | code | when | amount    (words as in rules.txt, "-" always)
+# Money off is written with a minus.
+
+K1098 Womersley Games
+  ; Their parcels leave on the first lorry. Went wrong twice in 2014, so do not simplify.
+  1045 | WRK  | -                              | free
+
+K1133 Fairclough Nurseries
+  ; Goes with the yellow contract, not the white one. Dates from before Redhaven was ours.
+  1250 | BRD+PPK+INS | -                              | free
+
+K1279 Horrocks Knitwear
+  ; Their accountant adds everything up again. Westby wanted more, head office wanted less.
+  1345 | FFL  | -                              | = 100%FFL max2.45
+
+K1301 Haworth Electrical
+  ; The director plays cards with ours. New since June 2018.
+  1010 | BASE | svc=standard; zone=1,3         | = 15.60
+
+K1327 Thackray Games
+  ; They move twice a year and take it with them. Asked for by the Grimston depot in November 2014.
+   905 | CNT  | -                              | -21.5%BASE+FFL
+
+K1338 Arkwright Tiles
+  ; The figure comes from their purchasing department. Half as much until 2021.
+  1145 | CNT  | pcs>=4                         | +-0.20/1pcs>3 min-9.00
+
+K1375 Walmsley Printing
+  ; They sort by street before we come. Typed in by Dinsdale on a Friday.
+  1125 | BASE | svc=standard; kg<=10           | = 10.65
+
+K1419 Hardcastle Linen
+  ; They asked for less and we heard more. In the price list since 2021.
+   865 | CNT  | card!=gold                     | -3%BASE+FFL
+
+K1569 Murgatroyd Optics
+  ; They are on the way to everywhere. Dates from before Shelton was ours.
+  1225 | CNT  | pcs>=2                         | +-0.45/1pcs>1 min-12.00
+
+K1680 Copeland Textiles
+  ; They pay the toll themselves. Chalford had its own figure until 2023.
+   940 | HLL+TTB | date=..2025-06-23              | free
+
+K1829 Micklethwait Bindery
+  ; They once paid for our new scale. Was done by hand until 2019.
+   930 | CNT  | -                              | -5%BASE min-17.50
+
+K1927 Appleyard Books
+  ; They pay by cheque and the cheque is good. The Glenwick office asks about it every February.
+  1265 | FFL  | -                              | = 100%FFL max2.50
+
+K2028 Tordoff Upholstery
+  ; They take the parcels of the whole arcade. Asked for by the Hartbourne depot in August 2019.
+  1050 | FFL  | -                              | = 100%FFL max0.70
+  1055 | HLL  | card!=silver,gold              | free
+
+K2040 Padgett Lamps
+  ; Taken over with the customers of the old carrier. Fairmoor wanted more, head office wanted less.
+  1535 | CNT  | -                              | -24%BASE ~1v
+
+K2281 Cartmel Saddlery
+  ; They seal everything twice. Checked with Galebourne after the complaints of 2014.
+  1205 | BASE | svc=courier; kg<=20            | = 13.65
+
+K2328 Hardcastle Knitwear
+  ; They send more back than they send out. On the wall in Greenham there is an older sheet.
+  1185 | CNT  | -                              | -20.5%BASE
+  1200 | INS  | -                              | free
+
+K2380 Arkwright Pumps
+  ; Their driver is the brother of ours. Left over from the 2017 reform, still right.
+  1540 | CNT  | -                              | -22%BASE min-12.50
+
+K2402 Bellamy Instruments
+  ; They ring before they come. Confirmed again in November 2017.
+  1275 | ENV  | -                              | free
+  1285 | TRN  | card!=silver,gold              | free
+
+K2429 Whitaker Ceramics
+  ; Only the second signature on the contract made this valid. Barraclough (Ottercliffe) knows why.
+  1485 | CNT  | pcs>=2                         | +-0.50/1pcs>1 min-8.00
+
+K2817 Swithenbank Cycles
+  ; Two lines in the contract, two weeks of talks. Minutes of 27 June 2014.
+  1390 | CNT  | -                              | -14.5%BASE
+
+K3004 Padgett Dental Supplies
+  ; They close for the whole of August. Tested in Brockford during September 2021.
+   805 | FFL  | -                              | = 100%FFL max1.10
+
+K3292 Uttley Books
+  ; Last customer of the old night line. Came up at the depot meeting in Dalgate.
+  1300 | SDY+WRK | -                              | free
+
+K3405 Bannister Linen
+  ; They let us park there on Sundays. Asked for by the Keldham depot in May 2018.
+  1210 | INS  | -                              | free
+
+K3484 Jowett Toys
+  ; Their warehouse is next to our yard. See the letter of 2 April 2022.
+   955 | BASE | svc=courier; zone=2,3          | = 4.75
+
+K3634 Threlfall Seeds
+  ; Valid for the main store only, whatever their branch says. Half as much until 2017.
+   775 | CNT  | -                              | -15%BASE
+   785 | CRD  | pay=account                    | free
+
+K3861 Metcalfe Upholstery
+  ; The discount was theirs before we had a tariff. Agreed with the drivers in February 2023.
+   595 | CNT  | pcs>=6                         | +-0.25/1pcs>5 min-10.50
+
+K3921 Redfearn Cutlery
+  ; Old terms, never cancelled. New since February 2019.
+  1100 | CNT  | pcs>=3                         | +-0.45/1pcs>2 min-6.00
+  1110 | QRT  | kg>=5                          | free
+
+K3927 Garside Cutlery
+  ; Signed after the tender of the previous autumn. Ask Garside before you change it.
+   765 | CNT  | via!=api                       | -8%BASE+CRD
+
+K3936 Boothroyd Games
+  ; Theirs as long as the old hall stands. Ticket 593.
+   820 | FFL  | -                              | = 100%FFL max0.85
+
+K4261 Ormerod Joinery
+  ; Took three meetings. Birtwistle worked this out on paper first.
+  1135 | CNT  | -                              | -9%BASE min-10.00
+
+K4459 Lofthouse Nurseries
+  ; The sum was argued over, the clause was not. Jowett asked, nobody objected.
+  1235 | FFL  | -                              | = 100%FFL max2.45
+
+K4579 Clegg Knitwear
+  ; It was this or the whole account. Printed on page 28 of the brochure.
+   855 | CNT  | -                              | -21.5%BASE ~1v
+
+K4708 Crabtree Kitchens
+  ; They collect at our counter when it is urgent. Ticket 2205.
+  1065 | CNT  | pay=account                    | -5.25%BASE+FFL
+
+K4809 Singleton Orchards
+  ; They print our labels themselves. Hardcastle in accounts signs for this.
+  1525 | CNT  | card=none                      | -18.25%BASE min-7.00
+  1530 | SDY  | -                              | free
+
+K4882 Bagley Joinery
+  ; They need the van for ten minutes a day. Looked at in 2020 and left alone.
+  1150 | FFL  | -                              | = 100%FFL max1.85
+
+K4916 Scholes Tiles
+  ; They know the price list better than we do. Ticket 2389, closed in 2015.
+   980 | CNT  | -                              | -15%BASE+ENV
+
+K4926 Goodall Bearings
+  ; Agreed after two damaged consignments. In the price list since 2021.
+  1240 | STR  | svc=standard,freight           | free
+
+K4981 Varley Bindery
+  ; The first customer of the new depot. First for Waldstead only, for everybody since 2014.
+   830 | HHT  | date=2025-05-31..              | free
+
+K5043 Thackray Pharmacy
+  ; They had to be asked twice to sign. New since March 2015.
+   645 | BASE | svc=courier; zone=1,2          | = 13.65
+
+K5099 Crabtree Cutlery
+  ; The bank wanted to see this in writing. Confirmed again in September 2023.
+  1115 | CNT  | -                              | -15%BASE
+
+K5152 Crabtree Coffee
+  ; Their shop is small, their cellar is not. Minutes of 12 August 2022.
+  1095 | CNT  | zone=2,3,5                     | -19.75%BASE+FFL
+
+K5477 Jessop Valves
+  ; Began with one box a week. Went wrong twice in 2023, so do not simplify.
+  1500 | CNT  | -                              | -21.25%BASE+CCD
+
+K5589 Hebden Books
+  ; They had it from the carrier before us. In the price list since 2019.
+  1080 | CNT  | -                              | -25%BASE min-17.50
+  1085 | SDY  | svc=standard                   | free
+
+K5697 Holroyd Pottery
+  ; Half of the staff there used to work here. Confirmed again in June 2014.
+   720 | FFL  | -                              | = 100%FFL max1.50
+
+K5771 Bannister Toys
+  ; In their contract it is called a partnership. Asked for by the Rookthorpe depot in June 2014.
+  1035 | CNT  | -                              | -23%BASE ~1v
+
+K5876 Walmsley Coffee
+  ; Our training department practises on their parcels. Was done by hand until 2019.
+  1400 | CNT  | -                              | -12.5%BASE+CLD
+
+K5944 Jessop Cycles
+  ; Settled over lunch, confirmed by letter. Minutes of 13 June 2023.
+  1405 | CNT  | pcs<=11                        | -10%BASE+DSK
+  1420 | BTT  | -                              | free
+
+K6015 Priestley Instruments
+  ; Written down here because nobody could find the letter. Printed on page 40 of the brochure.
+   685 | FFL  | -                              | = 100%FFL max1.75
+   690 | MXD  | -                              | free
+
+K6033 Birtwistle Paper
+  ; They send us their trainees in summer. On the wall in Honeycliffe there is an older sheet.
+  1370 | CNT  | via=desk                       | -12%BASE+FFL ~1v
+
+K6073 Stansfield Orchards
+  ; They were owed a favour by the old board. Went wrong twice in 2022, so do not simplify.
+   915 | CNT  | zone=5                         | -22%BASE+FFL ~1v
+
+K6104 Fenwick Tools
+  ; They prefer to be billed at the end of the month. Asked for by the Wilness depot in August 2022.
+  1450 | CNT  | pcs<=5                         | -18%BASE+FFL min-15.50
+
+K6110 Rishworth Textiles
+  ; The accounts department asked for it in writing. Barraclough asked, nobody objected.
+  1175 | BASE | svc=standard; zone=1           | = 13.70
+
+K6390 Swithenbank Furniture
+  ; The one contract everybody here knows by heart. In the price list since 2016.
+   740 | FFL  | -                              | = 100%FFL max2.25
+
+K6421 Illingworth Tools
+  ; Started as a favour to the mayor. Agreed with the drivers in July 2023.
+   925 | BASE | svc=courier; kg<=10            | = 5.15
+
+K6494 Sugden Dental Supplies
+  ; Paid in advance for a whole year once. First for Pikeworth only, for everybody since 2018.
+  1425 | CNT  | pcs>=5                         | +-0.50/1pcs>4 min-8.00
+
+K6567 Entwistle Glassworks
+  ; Their buyer changes every year, the terms do not. Ticket 356.
+   885 | CNT  | svc=standard; pcs>=5           | +-0.45/1pcs>4 min-4.50
+
+K6604 Abernathy Toys
+  ; They share the lorry with the dairy. Typed in by Illingworth on a Friday.
+   870 | CNT  | -                              | -10.5%BASE min-17.00
+
+K6609 Ambler Games
+  ; The number was given out twice; this is the right one. Tested in Sandminster during October 2022.
+  1380 | SND  | -                              | free
+
+K6811 Uttley Tools
+  ; Their lawyer is paid by the comma. Came up at the depot meeting in Hornworth.
+   755 | TRN+CLD+GRT | -                              | free
+
+K6881 Kershaw Paper
+  ; Their goods are heavy and their patience is short. Confirmed again in April 2022.
+   655 | BASE | svc=standard; kg<=5            | = 11.85
+   670 | SDY  | -                              | free
+
+K7028 Greenhalgh Brewery
+  ; The price of being late three times in a row. Ticket 1964, closed in 2019.
+   900 | CNT  | pay=account                    | -8.5%BASE+FFL
+
+K7126 Brockbank Hardware
+  ; They want the invoice split, never the price. Dates from before Fordstoke was ours.
+  1340 | CNT  | zone=1,3,5                     | -6.5%BASE
+
+K7184 Kershaw Cutlery
+  ; They are better at forms than we are. Looked at in 2017 and left alone.
+   880 | FFL  | -                              | = 100%FFL max2.05
+
+K7549 Mawson Glassworks
+  ; Nobody remembers what we got in return. Half as much until 2018.
+   840 | SGN  | -                              | free
+
+K7668 Drinkwater Linen
+  ; They would rather pay less than get a present at the end of the year. Checked with Wilby after the complaints of 2014.
+  1440 | FFL  | -                              | = 100%FFL max1.95
+
+K7700 Padgett Valves
+  ; This survived two changes of owner. Heathcombe wanted more, head office wanted less.
+   945 | CNT  | svc=standard                   | -3%BASE+FFL min-22.50
+
+K7803 Holroyd Saddlery
+  ; The clause is older than the company name. New since May 2016.
+  1020 | BASE | svc=courier; zone=1,5          | = 18.65
+
+K7959 Wadsworth Printing
+  ; A present for their hundredth year. See the letter of 17 June 2014.
+   625 | BASE | svc=courier; zone=2,4          | = 17.65
+
+K8098 Singleton Nurseries
+  ; They pay on the day the invoice arrives. Ticket 4695.
+   970 | QRT+CCD | svc=standard                   | free
+
+K8181 Metcalfe Linen
+  ; Written by hand on the margin of the contract. Ask Fenwick before you change it.
+  1165 | CNT  | kg>=5                          | -12.5%BASE+TRN
+
+K8182 Sagar Tiles
+  ; We print their delivery notes, they print our labels. Hardcastle in accounts signs for this.
+   725 | CNT  | date=2025-11-13..              | -15%BASE+FFL ~1v
+
+K8186 Copeland Books
+  ; Their forklift unloads our lorry as well. Left over from the 2020 reform, still right.
+  1255 | BASE | svc=courier; zone=3            | = 9.80
+
+K8200 Shackleton Clocks
+  ; The letter was lost, the copy is in the blue folder. Nettleton worked this out on paper first.
+   790 | FFL  | -                              | = 100%FFL max2.05
+
+K8201 Oddy Tiles
+  ; Went live in the middle of a month. The Cornbourne office asks about it every June.
+  1465 | ENV+GLS+GRT | -                              | free
+
+K8219 Birtwistle Clocks
+  ; Invoiced weekly. New since February 2018.
+  1470 | BASE | svc=standard; kg<=10           | = 16.45
+
+K8259 Cartmel Lamps
+  ; They want it delivered to the back door. Oldroyd (Rushby) knows why.
+  1315 | BASE | svc=standard; kg<=20           | = 15.75
+  1330 | PLN  | pcs<=6                         | free
+
+K8331 Pickersgill Cycles
+  ; They had this in mind from the start. Minutes of 24 October 2018.
+  1025 | BRD+ISL+RMT | -                              | free
+
+K8361 Sutcliffe Saddlery
+  ; Counted among the founding customers. Rookham had its own figure until 2015.
+  1435 | CNT  | via=desk                       | -21%BASE ~1v
+
+K8365 Fenwick Textiles
+  ; They were the only bidder who read the terms. Went wrong twice in 2014, so do not simplify.
+   985 | BASE | svc=courier; zone=1            | = 13.65
+
+K8899 Winstanley Knitwear
+  ; The sales office promised it at the trade fair. Looked at in 2020 and left alone.
+   920 | EVN+FRS+BRD | -                              | free
+
+K8949 Boothroyd Marine
+  ; Their goods smell, so they ride alone. Asked for by the Hernmouth depot in September 2019.
+  1460 | BASE | svc=standard; zone=5           | = 14.30
+
+K8977 Duckett Ceramics
+  ; They send a list on Friday and it is always right. New since March 2019.
+  1360 | SND  | -                              | free
+
+K9052 Entwistle Pharmacy
+  ; A tie between two offers, settled like this. Fothergill worked this out on paper first.
+  1350 | FFL  | -                              | = 100%FFL max1.80
+  1355 | TTL  | svc=courier,freight            | free
+
+K9176 Oldroyd Printing
+  ; Nine pages of annex, none of them about money. Minutes of 11 January 2015.
+   610 | CNT  | pcs>=3                         | +-0.55/1pcs>2 min-14.00
+
+K9243 Fawcett Upholstery
+  ; Same terms as their sister company used to have. Agreed with the drivers in September 2023.
+  1510 | CNT  | -                              | -8.25%BASE
+
+K9431 Ramsden Dairy
+  ; They deal only with the same two drivers. Half as much until 2020.
+  1170 | CNT  | pcs>=6                         | +-0.60/1pcs>5 min-14.00
+
+K9451 Rishworth Games
+  ; Moved here from the exceptions list. Asked for by the Whitethorpe depot in June 2023.
+   995 | CNT  | pay=account                    | -6%BASE ~1v
+
+K9640 Longbottom Orchards
+  ; They fill the lorry that would go back empty. Shackleton (Tordale) knows why.
+   635 | CNT  | pcs>=5                         | +-0.85/1pcs>4 min-9.50
+
+K9815 Redfearn Tiles
+  ; We lost the first copy and they never said a word. Ticket 1593.
+   815 | CNT  | pay=prepaid                    | -21%BASE+FFL ~1v
+
+K9834 Oddy Nurseries
+  ; Their parcels are all the same size, which helps. Hobford wanted more, head office wanted less.
+   705 | CNT  | zone!=5                        | -18%BASE
+   710 | FRS  | svc=courier,freight            | free

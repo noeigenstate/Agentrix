@@ -4,14 +4,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { programText } from '../bench/lib/program.cjs';
+import { onePage } from '../bench/lib/page.cjs';
+import { STAGES, stagesOf } from '../bench/lib/stages.cjs';
+import { readGrade } from '../bench/lib/task.cjs';
+import { makeRule } from '../bench/lib/verdict.cjs';
 
 export const UNREAD = '未取到';
 const UNKNOWN = '未知';
 // team-same: a team whose builder seats ran on the orchestrator's model (bench/run.cjs --same-model), kept apart from team.
-export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-probe': '团队（中途提问）',
+export const MODE_NAMES = { solo: '单兵', team: '团队', 'solo-codex': '单个 GPT 会话', 'team-probe': '团队（中途提问）',
   'two-lead': '研究员和工程经理', 'two-lead-probe': '研究员和工程经理（中途提问）', 'team-same': '团队（开发席位同总指挥模型）', 'team-wide': '团队（4 个开发席位）',
   'multi-claude': 'Claude 自带多代理', 'multi-codex': 'Codex 自带多代理', 'multi-agy': 'Antigravity 自带多代理' };
 const SUBAGENT = 'orchestrator-subagent';
+const TASKS_DIR = path.join(import.meta.dirname, '..', 'bench', 'tasks');
 // The computer counts as busy when programs outside the run took this share of its whole processor on average while the task was
 // worked on; on a quiet computer they take about 0.03.
 const BUSY = 0.15;
@@ -45,15 +50,38 @@ export function resourceRow(resources) {
 }
 
 // How many strict tests the run missed (bench/lib/strict.cjs): null for a task without them, unknown counts when not graded.
-const strictRow = strict => strict === null ? null : { missed: strict?.missed?.length ?? null, total: strict?.tests?.length ?? null };
+const strictRow = strict => strict === null ? null : { missed: strict?.missed?.length ?? null, total: strict?.tests?.length ?? null, names: strict?.missed ?? [] };
+
+// The limit of a run saved before limitMs was: the task's limit of today, and never more than the run lasted.
+function oldLimit({ task, sentAt, endedAt }) {
+  let limit;
+  try { limit = readGrade(path.join(TASKS_DIR, String(task), 'grade.json')).runTimeoutSec * 1000; } catch { return null; }
+  return known(endedAt) && known(sentAt) ? Math.min(limit, endedAt - sentAt) : limit;
+}
+
+// How long the run took; one stopped at its limit took at least that, and one that failed has no time.
+function timeRow(results) {
+  if (results.status === 'timeout') return { timeMs: results.limitMs ?? oldLimit(results), atLeast: true };
+  return { timeMs: results.status !== 'error' && known(results.elapsedMs) ? results.elapsedMs : null, atLeast: false };
+}
+
+// The run's stages, worked out from its records when it was saved without them.
+function stageRow(results, dir, timeMs) {
+  if (results.stages !== undefined || !known(results.sentAt) || !known(timeMs)) return results.stages ?? null;
+  const file = dir && path.join(dir, 'lead-turns.json'), turns = file && isFile(file) ? readJson(file)?.turns : [];
+  return stagesOf({ sentAt: results.sentAt, end: results.sentAt + timeMs, runs: results.usage?.runs, turns, agent: results.usage?.orchestrator?.agent });
+}
 
 // One run as the tables use it, from bench/run.cjs's results.json; a field the run never reached stays null.
 export function runRow(results, dir = null) {
   const usage = results.usage, runs = usage?.runs ?? [];
   const parts = usage ? [usage.orchestrator ?? {}, ...usage.researcher ? [usage.researcher] : [], ...runs] : [];
   const tests = value => ({ passed: known(value?.passed) ? value.passed : null, failed: known(value?.failed) ? value.failed : null });
+  const time = timeRow(results), { points, startedAt, endedAt } = results;
   return { task: String(results.task), mode: results.mode, status: results.status ?? 'error', error: results.error ?? null, dir, app: results.app ?? null, side: results.side ?? null,
-    startedAt: known(results.startedAt) ? results.startedAt : null, elapsedMs: known(results.elapsedMs) ? results.elapsedMs : null,
+    startedAt: known(startedAt) ? startedAt : null, elapsedMs: known(results.elapsedMs) ? results.elapsedMs : null, ...time, stages: stageRow(results, dir, time.timeMs),
+    wallMs: known(startedAt) && known(endedAt) ? endedAt - startedAt : null, round: results.round ?? null, voided: results.voided ?? null, leak: results.leak ?? null,
+    points: points && !points.error ? points : null, pointsError: points?.error ?? null, families: usage?.families ?? null, windows: results.contextWindows ?? null,
     visible: tests(results.npmTest), hidden: tests(results.grade), strict: strictRow(results.strict),
     turns: known(usage?.orchestrator?.turns) ? usage.orchestrator.turns : null,
     roleRuns: usage ? runs.filter(run => run.seat !== SUBAGENT).map(run => ({ seat: run.seat, model: run.model ?? null })) : null,
@@ -71,8 +99,8 @@ const readResources = dir => { const file = dir && path.join(dir, 'resources.jso
 // A run listed in a batch: its results.json, or an error row when bench/run.cjs gave no results.
 function entryRow(entry, base) {
   const dir = entry.dir ? path.resolve(base, entry.dir) : null, file = dir && path.join(dir, 'results.json');
-  if (file && isFile(file)) return runRow({ app: entry.app, side: entry.side, ...readJson(file) }, dir);
-  return runRow({ app: entry.app, side: entry.side, task: entry.task, mode: entry.mode, status: 'error', error: entry.error ?? '结果目录里没有 results.json' }, dir);
+  if (file && isFile(file)) return runRow({ app: entry.app, side: entry.side, round: entry.round, ...readJson(file) }, dir);
+  return runRow({ app: entry.app, side: entry.side, round: entry.round, task: entry.task, mode: entry.mode, status: 'error', error: entry.error ?? '结果目录里没有 results.json' }, dir);
 }
 
 // The runs of a target folder. A folder of run folders gives every finished run in it except dry runs, which send no prompt.
@@ -80,7 +108,8 @@ export function readGroup(target, { root, label = null } = {}) {
   const batchFile = path.join(target, 'batch.json');
   if (isFile(batchFile)) {
     const batch = readJson(batchFile);
-    return { label: label ?? batch.label ?? path.basename(target), sides: batch.sides ?? null, runs: batch.runs.map(entry => entryRow(entry, root ?? target)) };
+    return { label: label ?? batch.label ?? path.basename(target), sides: batch.sides ?? null, rule: batch.rule ?? null, taskHashes: batch.taskHashes ?? null,
+      runs: batch.runs.map(entry => entryRow(entry, root ?? target)) };
   }
   if (isFile(path.join(target, 'results.json'))) return { label: label ?? path.basename(target), runs: [runRow(readJson(path.join(target, 'results.json')), target)] };
   const runs = fs.readdirSync(target, { withFileTypes: true }).filter(item => item.isDirectory())
@@ -101,7 +130,7 @@ export function readGroups(targets, options = {}) {
   return { label: options.label ?? groups.map(group => group.label).join(' + '), sides, runs: sides ? runs : runs.map(run => ({ ...run, side: null })) };
 }
 
-const MODE_ORDER = ['solo', 'team', 'team-probe', 'two-lead', 'two-lead-probe', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
+const MODE_ORDER = ['solo', 'team', 'solo-codex', 'team-probe', 'two-lead', 'two-lead-probe', 'team-same', 'team-wide', 'multi-claude', 'multi-codex', 'multi-agy'];
 
 const started = run => run.startedAt ?? Infinity;
 const inOrder = runs => [...runs].sort((a, b) => started(a) - started(b));
@@ -121,6 +150,13 @@ export function byTaskAndMode(runs) {
 
 const modeName = ({ mode, side }) => (MODE_NAMES[mode] ?? mode) + (side ? '（软件 ' + side + '）' : '');
 const seconds = ms => known(ms) ? String(Math.round(ms / 1000)) : '—';
+// A time as the tables show it: ≥ when it is a run's limit, or a median that would be higher had those runs gone on.
+const secondsOf = ({ timeMs, atLeast }) => (atLeast && known(timeMs) ? '≥' : '') + seconds(timeMs);
+const counted = runs => runs.filter(run => !run.voided);
+function medianTime(runs) {
+  const timed = counted(runs).filter(run => known(run.timeMs)), timeMs = median(timed.map(run => run.timeMs));
+  return { timeMs, atLeast: median(timed.map(run => run.timeMs + (run.atLeast ? 1 : 0))) !== timeMs };
+}
 const number = value => known(value) ? String(Math.round(value * 10) / 10) : UNKNOWN;
 const tokens = value => known(value) ? String(Math.round(value)) : UNREAD;
 const tests = result => number(result?.passed) + ' / ' + number(result?.failed);
@@ -150,16 +186,17 @@ const strictCell = strict => strict ? known(strict.missed) ? number(strict.misse
 const isBusy = run => run.resources?.others >= BUSY;
 const busyCell = run => known(run.resources?.others) ? (isBusy(run) ? '忙' : '不忙') + '（其他程序占 ' + Math.round(run.resources.others * 100) + '%）' : UNREAD;
 
-const runCells = (run, index) => [run.task, modeName(run), String(index + 1), run.status, seconds(run.elapsedMs),
+const runCells = (run, index) => [run.task, modeName(run), String(index + 1), run.status + (run.voided ? '（作废）' : ''), secondsOf(run),
   tests(run.visible), tests(run.hidden), number(run.turns), roleCell(run), tokens(run.input), tokens(run.output),
   ...resourceCells(name => run.resources?.[name]), strictCell(run.strict), busyCell(run)];
 
-// Medians over the runs that have the value; the time only over finished runs, since a timeout or error has none.
-function medianCells({ task, mode, side, runs }) {
+// Medians over the runs that have the value, without the void ones; a run stopped at its limit counts with the limit's time, an error has none.
+function medianCells({ task, mode, side, runs: all }) {
+  const runs = counted(all);
   const of = read => median(runs.map(read));
   const done = runs.filter(run => run.status === 'done');
   const strict = runs.some(run => run.strict) ? { missed: of(run => run.strict?.missed), total: of(run => run.strict?.total) } : null;
-  return [task, modeName({ mode, side }), '中位数', done.length + '/' + runs.length + ' 完成', seconds(median(done.map(run => run.elapsedMs))),
+  return [task, modeName({ mode, side }), '中位数', done.length + '/' + all.length + ' 完成', secondsOf(medianTime(runs)),
     number(of(run => run.visible.passed)) + ' / ' + number(of(run => run.visible.failed)),
     number(of(run => run.hidden.passed)) + ' / ' + number(of(run => run.hidden.failed)), number(of(run => run.turns)),
     number(of(run => run.roleRuns?.length ?? null)), tokens(of(run => run.input)), tokens(of(run => run.output)),
@@ -236,10 +273,42 @@ function programLines(runs) {
   return times.size > 1 ? ['- 注意：这些运行测的不是同一个软件，数字不能直接放在一起比', ...lines] : lines;
 }
 
+const spanText = spans => spans.map(span => span.map(ms => Math.round(ms / 1000)).join('–')).join('、');
+// When each stage of each run was worked in, in seconds since the task was sent, with who and how many new input tokens.
+function stagesSection(runs) {
+  const groups = byTaskAndMode(runs.filter(run => run.stages));
+  if (!groups.length) return [];
+  const cellOf = part => part ? spanText(part.spans) + '；' + part.members.length + ' 人；' + tokens(part.tokens.inputTokens) : '—';
+  const lines = groups.flatMap(group => group.runs.map((run, index) => row([run.task, modeName(run), String(index + 1),
+    ...Object.keys(STAGES).map(name => cellOf(run.stages.find(part => part.name === name))), secondsOf(run)])));
+  return ['## 各阶段', '', ...table(['题号', '模式', '第几次', ...Object.values(STAGES), '全程（秒）'], lines), '',
+    '- 每格：从第几秒到第几秒（有几段列几段）；几个成员；新输入 token。检查开始以后再派的制作算修复；阶段会重叠；没有派角色的运行只有“制作”一段。', ''];
+}
+
+// What each task tests, from the overview table of bench/tasks/README.md.
+function taskKinds() {
+  let text;
+  try { text = fs.readFileSync(path.join(TASKS_DIR, 'README.md'), 'utf8'); } catch { return {}; }
+  // A task of several parts is named again in a later table; the overview comes first.
+  return Object.fromEntries([...text.matchAll(/^\| `([\w.-]+)` \| ([^|]+) \|/gm)].map(([, id, kind]) => [id, kind.trim()]).reverse());
+}
+
+// The rule put on a batch made without one, marked `after`, so its page never reads as a settled verdict.
+function afterRule({ runs, sides = null }) {
+  const tasks = [...new Set(runs.map(run => run.task))].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })), modes = new Set(runs.map(run => run.mode));
+  const made = fields => ({ ...makeRule({ tasks, runs: null, writtenAt: null, ...fields }), after: true });
+  if (sides) return modes.size === 1 ? made({ kind: 'builds', by: 'side', base: 'B', candidate: 'A', mode: [...modes][0] }) : null;
+  return modes.has('solo') && modes.has('team') ? made({ kind: 'modes', by: 'mode', base: 'solo', candidate: 'team', beside: ['solo-codex'].filter(mode => modes.has(mode)) }) : null;
+}
+
+// The one-page report of a batch (bench/lib/page.cjs); null when it has no two sides to compare.
+export const reportPage = (group, against = null) => onePage({ ...group, rule: group.rule ?? afterRule(group), against, names: MODE_NAMES, kinds: taskKinds() });
+
 export function summaryMarkdown({ label, runs, sides = null }) {
   const lines = byTaskAndMode(runs).flatMap(group => [...group.runs.map((run, index) => row(runCells(run, index))),
     ...group.runs.length > 1 ? [row(medianCells(group))] : []]);
-  const errors = runs.filter(run => run.error).map(run => '- 题 ' + run.task + ' ' + modeName(run) + '：' + run.error);
+  const list = field => runs.filter(run => run[field]).map(run => '- 题 ' + run.task + ' ' + modeName(run) + '：' + run[field]);
+  const errors = list('error'), voided = list('voided');
   const [a, b] = ['A', 'B'].map(side => ({ label: side, runs: runs.filter(run => run.side === side) }));
   return [
     '# 团队模式与单兵模式用时对比', '',
@@ -249,10 +318,12 @@ export function summaryMarkdown({ label, runs, sides = null }) {
     ...sides ? ['## 两个软件的对比', '', ...rangeTable(a, b), '', ...RANGE_NOTES, ''] : [],
     '## 团队（来自结果里的 team）', '', ...leadLine(runs), ...sides ? [a, b].flatMap(teamsOf) : teamsText(runs), '',
     ...table(SUMMARY_HEAD, lines), '',
+    ...stagesSection(runs),
     ...leadsSection(runs),
     ...errors.length ? ['## 出错原因', '', ...errors, ''] : [],
+    ...voided.length ? ['## 作废的运行', '', ...voided, ''] : [],
     '## 说明', '',
-    '- 用时：从发出题目到总指挥空闲、没有角色在运行且之后 60 秒内没有新的一轮；超时和出错没有用时。中位数的用时只算完成的运行。',
+    '- 用时：从发出题目到总指挥空闲、没有角色在运行且之后 60 秒内没有新的一轮。到时限被停下的按时限算，写“≥”；出错的没有用时；作废的不进中位数。',
     '- 可见测试是做题方项目里的 `npm test`；隐藏测试在结束后才复制进项目运行。',
     '- 输入 token 不含缓存读取；总指挥、它的子代理和每次角色运行合计，任一部分没有记录就写“' + UNREAD + '”，不估算。',
     '- 资源来自结果目录里的 resources.json，算 Agentrix 和它启动的所有进程，不含测试脚本；CPU 是做题期间的平均，1 表示占满一个核心。',
@@ -268,21 +339,22 @@ const allHidden = run => known(run.hidden.passed) && run.hidden.passed > 0 && ru
 // What the two sides are compared on, and which runs count: time and tokens need a finished run, misses a graded one. `most` is the
 // number of hidden tests seen in the task's runs: a project that does not load reports one failure, but misses them all.
 const METRICS = [
-  { name: '用时（秒）', of: run => run.elapsedMs, text: seconds, counts: ['done'], time: true },
+  { name: '用时（秒）', of: run => run.timeMs, text: seconds, counts: ['done', 'timeout'], time: true },
   { name: '新输入 token', of: run => run.input, text: tokens, counts: ['done'] },
   { name: '输出 token', of: run => run.output, text: tokens, counts: ['done'] },
   { name: '隐藏测试漏几条', of: ({ hidden }, most) => hidden.passed === 0 && known(hidden.failed) ? most : hidden.failed, text: number, counts: ['done', 'timeout'] },
   { name: '更严验收漏几条', of: run => run.strict?.missed ?? null, text: number, counts: ['done', 'timeout'], strict: true },
 ];
-const RANGE_NOTES = ['- 每格按运行先后列出每一次；新输入 token 不含缓存读取。用时和 token 只算完成的运行，漏的条数也算超时的，出错的都不算；读不到的写“' + UNREAD + '”。',
+const RANGE_NOTES = ['- 每格按运行先后列出每一次；新输入 token 不含缓存读取。token 只算完成的运行；用时和漏的条数也算超时的，超时的用时按时限算、写“≥”；出错和作废的都不算；读不到的写“' + UNREAD + '”。',
   '- 两边从最低到最高的范围有重叠，就写“没有可测出的差别”；某一边不到 2 次能用的数字，写“次数不够，看不出”。',
   '- 两边其实一样时，范围也可能碰巧不重叠：每边 2 次约有三分之一的机会，3 次约 10%，4 次约 3%。次数少时不要只凭一行下结论。'];
 
 function rangeOf(runs, metric, most) {
-  const values = runs.filter(run => metric.counts.includes(run.status)).map(run => metric.of(run, most)).filter(known);
+  const values = counted(runs).filter(run => metric.counts.includes(run.status)).map(run => metric.of(run, most)).filter(known);
   const each = runs.map(run => {
-    const value = metric.of(run, most), marks = [metric.counts.includes(run.status) ? null : run.status + '，不算', metric.time && isBusy(run) ? '电脑忙' : null].filter(Boolean);
-    return (known(value) ? metric.text(value) : UNREAD) + (marks.length ? '（' + marks.join('，') + '）' : '');
+    const value = metric.of(run, most), marks = [run.voided ? '作废，不算' : null,
+      metric.counts.includes(run.status) ? null : run.status + '，不算', metric.time && isBusy(run) ? '电脑忙' : null].filter(Boolean);
+    return (known(value) ? (metric.time && run.atLeast ? '≥' : '') + metric.text(value) : UNREAD) + (marks.length ? '（' + marks.join('，') + '）' : '');
   });
   return { each: each.join('、') || '—', count: values.length, median: median(values), low: Math.min(...values), high: Math.max(...values) };
 }
@@ -318,7 +390,7 @@ export function compareTable(a, b) {
   const index = group => new Map(byTaskAndMode(group.runs).map(item => [item.task + ' ' + item.mode, item]));
   const before = index(a), after = index(b);
   const keys = byTaskAndMode([...a.runs, ...b.runs]).map(item => item.task + ' ' + item.mode);
-  const time = group => group ? median(group.runs.filter(run => run.status === 'done').map(run => run.elapsedMs)) : null;
+  const time = group => group ? medianTime(group.runs) : { timeMs: null };
   const passed = group => group ? group.runs.filter(allHidden).length + '/' + group.runs.length : '—';
   const roles = group => group ? number(median(group.runs.map(run => run.roleRuns?.length ?? null))) : '—';
   const output = group => group ? tokens(median(group.runs.map(run => run.output))) : '—';
@@ -326,7 +398,7 @@ export function compareTable(a, b) {
     a.label + ' 角色运行中位数', b.label + ' 角色运行中位数', a.label + ' 输出 token 中位数', b.label + ' 输出 token 中位数'];
   const lines = keys.map(key => {
     const [x, y] = [before.get(key), after.get(key)], [task, mode] = key.split(' ');
-    return row([task, MODE_NAMES[mode] ?? mode, seconds(time(x)), seconds(time(y)), change(time(x), time(y)), passed(x), passed(y),
+    return row([task, MODE_NAMES[mode] ?? mode, secondsOf(time(x)), secondsOf(time(y)), change(time(x).timeMs, time(y).timeMs), passed(x), passed(y),
       roles(x), roles(y), output(x), output(y)]);
   });
   const software = ['测的软件：', ...programLines([...a.runs, ...b.runs])];

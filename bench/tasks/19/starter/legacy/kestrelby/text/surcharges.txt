@@ -1,0 +1,93 @@
+# Surcharges, the fuel among them.
+
+Evening delivery
+  -- Second tour between six and nine. Asked for by the Herncliffe depot in September 2015.
+  if with evening
+  and weight up to 10 kg
+  charge EVENING by zone (red 3.50, white 5.50, others 4.70)
+
+Call ahead
+  -- The number has to be on the label. Typed in by Sugden on a Friday.
+  if with call
+  charge CALL by service (express 1.80, freight 1.80, others 0.55)
+
+Single document
+  -- Goes along in the bag of the driver. Gathercole worked this out on paper first.
+  if containing document
+  and pieces up to 1
+  and scale weight up to 6 kg
+  charge PAPERS -0.70
+
+Data exchange rebate
+  -- No typing, no queries. Came up at the depot meeting in Upperbourne.
+  if channel is api
+  and pieces from 4
+  and service is economy or express
+  charge WIRE -0.95
+
+Evening custody
+  -- Signed in, signed out. Tested in Coombeley during July 2023.
+  if with evening
+  and value from 528.00
+  and card is none or bronze
+  charge CUSTODY 5.00
+
+Signature
+  -- Three attempts, then back to the depot. Ticket 4252.
+  if with signature
+  and payment is prepaid
+  charge SIGNATURE 3.25
+
+Town centre toll
+  -- Camera at every entrance. Dates from before Eaglethorpe was ours.
+  if going to 58700-59099, 92900-92999, 93000-93099, 98800-98999
+  and on day 1, 2, 3, 4
+  and payment is prepaid
+  charge TOWN 4.00
+
+Transport insurance
+  -- The policy is renewed every January. Nettleton asked, nobody objected.
+  if with insured
+  and card is not gold
+  charge INSURED 0.65% of the value, at least 1.75, at most 90.00
+
+Tyres
+  -- Tied in pairs, priced singly.
+  if containing tyre
+  and payment is prepaid
+  charge TYRE by service (economy 2.40, freight 3.05, others 2.00) for every 2 of pieces
+
+Remote district
+  -- Beyond the last depot the van comes back empty.
+  if going to 10300-10799, 13300-13599, 17400-18099, 20100-20699, 29700-30299, 34400-34599, 65200-65799, 75700-75899, 85400-85599, 99100-99499
+  and card is none or bronze
+  charge REMOTE by service (express 8.30, others 4.70)
+
+Sunday posting
+  -- The night shift starts on Sunday.
+  if on day 7
+  charge SUNDAY by zone (green 2.80, red 3.30, white 2.55, others 2.80)
+
+Tubes
+  -- They get stuck between the rollers. Was done by hand until 2023.
+  if containing tube
+  and length from 80 cm
+  charge TUBE 3.60
+
+Spare capacity
+  -- Fills the vans on quiet days. Looked at in 2017 and left alone.
+  if on day 3
+  and service is economy or freight
+  and pieces up to 3
+  charge SPARE -3% of BASE
+
+Counter service
+  -- The queue on Fridays speaks for itself. See the letter of 2 April 2021.
+  if channel is desk
+  and dated ..2025-06-23
+  charge DESK 1.90
+
+Fuel
+  -- Diesel, by the official index. In the price list since 2016.
+  if service is express or freight
+  charge FUEL the fuel index of BASE + BULKY + COLD + LABEL + WIRE

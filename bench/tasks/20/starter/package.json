@@ -1,0 +1,14 @@
+{
+  "name": "tidewell",
+  "version": "2.3.0",
+  "type": "module",
+  "private": true,
+  "description": "Field notebooks for coastal monitoring wells, and the hub they sync with",
+  "engines": { "node": ">=20" },
+  "main": "./src/index.js",
+  "bin": { "tidewell": "./bin/tidewell.js" },
+  "scripts": {
+    "test": "node --test",
+    "sim": "node sim/run.js"
+  }
+}

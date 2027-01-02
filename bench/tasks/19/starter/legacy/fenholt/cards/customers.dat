@@ -1,0 +1,410 @@
+* CUSTOMER DECK. EVERY RULE BELOW A K CARD IS FOR THAT CUSTOMER ALONE. NUMBERS AS IN THE FEE DECK.
+K K1538 STANSFIELD PAPER
+* The last one to ask for a paper invoice. Minutes of 12 October 2017.
+R 2310 ADD CNT  
+C CNT GE 003
+A PER CNT 002 001 00095-
+A MIN 01500-
+K K1650 JOWETT TOYS
+* They keep two of our cages and we keep quiet. Ticket 1432.
+R 1890 SET BASE 
+C SVC EQ C
+C WGT LE 0010000
+A FLT 00910
+K K1726 INGHAM HARDWARE
+* A handshake, later put on paper. Typed in by Widdop on a Friday.
+R 2495 ADD CNT  
+C ZON EQ 10 20 40
+A PCT 01700- OF BASE PPK
+A RND 001 U
+K K1873 INGHAM LINEN
+* Good payers, bad packers. Asked for by the Chalness depot in July 2023.
+R 2000 ADD CNT  
+A PCT 02550- OF BASE FFL
+A RND 001 U
+K K2310 PICKERSGILL BEARINGS
+* Nobody dares to touch this before the next talks. Oldroyd in accounts signs for this.
+R 2505 DEL TRN LBL
+C DAT GE 241126
+K K2324 WIDDOP TOYS
+* They bid for three depots and got one. Tested in Emberley during October 2023.
+R 1815 ADD CNT  
+C CHN NE A
+A PCT 02300- OF BASE CLD
+K K2609 APPLEYARD POTTERY
+* We owe them for the winter when our yard was flooded. Looked at in 2020 and left alone.
+R 1940 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00115
+K K2717 DUCKETT DENTAL SUPPLIES
+* Their lift holds one cage at a time. Dates from before Saltfield was ours.
+R 2140 ADD CNT  
+C ZON EQ 20 40
+A PCT 00875- OF BASE FFL
+A RND 001 U
+A MIN 02500-
+K K2743 SAGAR KNITWEAR
+* They were promised the terms of their neighbour. Padgett (Hazelcliffe) knows why.
+R 1830 SET BASE 
+C SVC EQ S
+C ZON EQ 50
+A FLT 00495
+K K2769 BAGLEY PUMPS
+* They changed the name and kept the contract. Finchley wanted more, head office wanted less.
+R 2435 ADD CNT  
+A PCT 01800- OF BASE
+K K2793 BANNISTER CYCLES
+* They send us their overflow before the holidays. Falshaw had its own figure until 2014.
+R 2430 SET BASE 
+C SVC EQ C
+C WGT LE 0020000
+A FLT 01580
+K K2861 RAWSTRON BEARINGS
+* Their boxes come back to them empty. Ticket 769, closed in 2022.
+R 2050 ADD CNT  
+A PCT 00700- OF BASE HHT
+A MIN 01000-
+K K2972 NETTLETON FURNITURE
+* Our smallest contract and the longest file. Minutes of 2 May 2023.
+R 2315 DEL STR HVY
+R 2335 DEL ISL  
+C DAT GE 240313
+K K3015 WALMSLEY VALVES
+* Theirs since the strike, when they stayed with us. The Barrowbourne office asks about it every
+* November.
+R 2080 ADD CNT  
+C CNT GE 005
+A PER CNT 004 001 00055-
+A MIN 01500-
+R 2090 DEL HHT  
+K K3077 LEADBETTER DAIRY
+* They deliver on reusable trays and take them back. First for Merestoke only, for everybody
+* since 2022.
+R 2145 DEL DSK BLK SND
+R 2150 DEL WRK  
+K K3095 BAGLEY OPTICS
+* The pencil note became the contract. Checked with Shelhaven after the complaints of 2015.
+R 1980 ADD CNT  
+C CNT GE 005
+A PER CNT 004 001 00085-
+A MIN 00550-
+K K3190 FOTHERGILL VALVES
+* Entered twice by mistake, one of them removed. Ask Winstanley before you change it.
+R 2040 ADD CNT  
+A PCT 00400- OF BASE
+A RND 001 U
+K K3339 FENWICK CUTLERY
+* Meant for one winter. Confirmed again in August 2022.
+R 2245 SET BASE 
+C SVC EQ E
+C WGT LE 0020000
+A FLT 01870
+K K3614 LATHOM NURSERIES
+* They load at night, which suits the hub. In the price list since 2018.
+R 1735 ADD CNT  
+C CNT GE 004
+A PER CNT 003 001 00040-
+A MIN 01250-
+K K3775 THRELFALL PUMPS
+* Runs on until either side cancels. See the letter of 12 April 2016.
+R 2130 ADD CNT  
+C CNT GE 002
+A PER CNT 001 001 00035-
+A MIN 00300-
+K K3924 TATTERSALL PUMPS
+* The old manager drew it on a napkin. Typed in by Wadsworth on a Friday.
+R 2355 ADD CNT  
+A PCT 00600- OF BASE
+A MIN 01350-
+R 2360 DEL GRT  
+C ZON EQ 60
+K K3932 THACKRAY KITCHENS
+* They ship every working day. Printed on page 12 of the brochure.
+R 1680 DEL BRD WRH ENV
+K K4140 GATHERCOLE TILES
+* They will not take anything after four. Southstead wanted more, head office wanted less.
+R 2395 ADD CNT  
+C SVC EQ E
+A PCT 01000- OF BASE
+K K4237 BLENKIN SADDLERY
+* They order the whole lorry and fill a third. Confirmed again in July 2020.
+R 2100 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00200
+K K4490 GARSIDE MARINE
+* They used to run a ferry of their own. Ticket 3309.
+R 2035 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00160
+K K4543 ENTWISTLE BREWERY
+* Worked out backwards from what they wanted to pay. Ticket 2243, closed in 2014.
+R 2110 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00060
+K K4675 JESSOP KNITWEAR
+* Nobody has used the other half of this contract. Hebden asked, nobody objected.
+R 2015 SET BASE 
+C SVC EQ C
+C WGT LE 0010000
+A FLT 01070
+K K4824 JESSOP PHARMACY
+* They read the small print, so mind the limits. In the price list since 2023.
+R 2520 DEL DSK LBL SND
+K K4924 GATHERCOLE COFFEE
+* The price was the easy part. Barraclough worked this out on paper first.
+R 2525 ADD CNT  
+A PCT 02200- OF BASE
+A RND 001 U
+K K4991 PADGETT CYCLES
+* Ends when the building is sold, which it never is. Was done by hand until 2014.
+R 2345 ADD CNT  
+C SVC EQ E
+A PCT 02600- OF BASE
+A RND 001 U
+K K5015 LATHOM GLASSWORKS
+* Their goods go out on the same day or not at all. Agreed with the drivers in July 2016.
+R 2300 ADD CNT  
+A PCT 02600- OF BASE HLD
+K K5099 LATHOM FURNITURE
+* Our lorry passes their gate anyway. Confirmed again in May 2019.
+R 2200 DEL HLL GLS CLL
+C CNT LE 010
+K K5152 SHACKLETON BREWERY
+* From the days when they had the whole street. Looked at in 2019 and left alone.
+R 1840 ADD CNT  
+C CHN NE A
+A PCT 01500- OF BASE FFL
+R 1850 DEL FFL  
+C ZON EQ 60
+K K5155 CRABTREE HARDWARE
+* Their porter signs with a cross. Left over from the 2019 reform, still right.
+R 2385 DEL PLL DPS BTT
+K K5350 SUTCLIFFE DENTAL SUPPLIES
+* Came with a handshake and a calendar. Minutes of 2 August 2015.
+R 1965 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00130
+K K5473 FENWICK PAPER
+* Head office knows and looks the other way. Halshaw had its own figure until 2023.
+R 2510 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00070
+K K5642 SUGDEN BINDERY
+* They dropped the court case for it. Asked for by the Slatethorpe depot in June 2015.
+R 2005 ADD CNT  
+C TIR NE G
+A PCT 00650- OF BASE FRG
+A MIN 01650-
+K K5672 ILLINGWORTH PAPER
+* The lower offer was refused. Half as much until 2023.
+R 2220 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00110
+K K5690 BLENKIN HARDWARE
+* They load the cages themselves. First for Elmmouth only, for everybody since 2021.
+R 1905 DEL TTB HHT HRB
+K K5924 EASTWOOD LAMPS
+* What they save here they spend at the counter. Tested in Hobcombe during August 2014.
+R 2120 ADD CNT  
+A PCT 00550- OF BASE
+A RND 001 U
+K K5928 BELLAMY BINDERY
+* Their daughter company is not included. Dinsdale (Brockstoke) knows why.
+R 2560 ADD CNT  
+C WGT LE 0015000
+A PCT 02275- OF BASE FFL
+K K6099 BLENKIN TOYS
+* They split their work between us and the railway. New since September 2015.
+R 1710 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00085
+K K6204 BARRACLOUGH POTTERY
+* Given when we lost their crate of samples. In the price list since 2017.
+R 1690 SET BASE 
+C SVC EQ E
+C ZON EQ 40 50
+A FLT 01030
+R 1700 DEL FRG  
+C PAY EQ P
+K K6244 EASTWOOD INSTRUMENTS
+* They print our labels themselves. The Ormsbourne office asks about it every October.
+R 2545 DEL CRD  
+C CNT LE 005
+R 2550 DEL LBL  
+K K6783 OLDROYD HARDWARE
+* They label in the wrong order, but they label. Ask Shackleton before you change it.
+R 1725 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00105
+K K6800 ABERNATHY ORCHARDS
+* The contract is in the safe, this is the gist. Dates from before Beckfield was ours.
+R 1945 ADD CNT  
+C DAT LE 250813
+A PCT 02100- OF BASE
+A RND 001 U
+A MIN 00550-
+K K6825 WINSTANLEY TOOLS
+* Measured over the year, not per consignment. Went wrong twice in 2022, so do not simplify.
+R 2010 ADD CNT  
+A PCT 01700- OF BASE FFL
+A RND 001 U
+A MIN 01150-
+K K6951 THRELFALL TOOLS
+* They threatened to buy a van of their own. Checked with Upperstoke after the complaints of
+* 2014.
+R 2440 ADD CNT  
+C CNT GE 006
+A PER CNT 005 001 00030-
+A MIN 01050-
+R 2450 DEL EVN  
+C ZON EQ 60
+K K6967 SUGDEN LINEN
+* Came with the depot we bought. Fenwick in accounts signs for this.
+R 2535 ADD CNT  
+C DAT GE 251003
+A PCT 00900- OF BASE
+A RND 001 U
+K K7017 BELLAMY DAIRY
+* The same family has signed for three generations. On the wall in Whinhaven there is an older
+* sheet.
+R 2125 ADD CNT  
+C SVC EQ S
+C CNT GE 006
+A PER CNT 005 001 00070-
+A MIN 00450-
+K K7053 VARLEY DENTAL SUPPLIES
+* They look after the depot cat. Ticket 2314.
+R 2190 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00120
+K K7296 HOLROYD PHARMACY
+* They take the slot nobody else wants. Minutes of 27 June 2018.
+R 1925 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00145
+K K7582 HORROCKS FOOTWEAR
+* The crates are numbered, the days are not. Asked for by the Quarnminster depot in February
+* 2023.
+R 2070 ADD CNT  
+C DAT GE 250224
+C CNT GE 002
+A PER CNT 001 001 00030-
+A MIN 00350-
+K K7765 HEBDEN INSTRUMENTS
+* They order labels by the thousand. Came up at the depot meeting in Silverton.
+R 1620 ADD CNT  
+A PCT 01700- OF BASE FFL
+R 1640 DEL DPS  
+C SVC EQ E C
+K K7825 INGHAM POTTERY
+* They let us use their weighbridge. New since February 2020.
+R 1720 SET BASE 
+C SVC EQ E
+C ZON EQ 10 20 60
+A FLT 01325
+K K8057 RISHWORTH TOOLS
+* Nothing in the file explains this, but it is signed. Confirmed again in May 2020.
+R 2470 ADD CNT  
+C CNT GE 006
+A PER CNT 005 001 00030-
+A MIN 00350-
+R 2475 DEL GRT  
+C CHN EQ W
+K K8210 UTTLEY NURSERIES
+* The clause was typed on a borrowed typewriter. Ticket 797, closed in 2022.
+R 1860 ADD CNT  
+A PCT 00400- OF BASE
+R 1870 DEL TTL  
+C TIR EQ N
+K K8320 DINSDALE KITCHENS
+* Every clerk thinks another clerk agreed to it. Checked with Chalshaw after the complaints of
+* 2022.
+R 1660 DEL MXD RMT CST
+C CNT LE 009
+K K8344 WOMERSLEY SEEDS
+* They once waited nine days for a claim form. Dates from before Rookstoke was ours.
+R 2265 ADD CNT  
+A PCT 01300- OF BASE
+K K8769 BARRACLOUGH FURNITURE
+* Their own drivers bring everything to the hub. Was done by hand until 2015.
+R 2380 ADD CNT  
+C TIR NE S G
+A PCT 00500- OF BASE FFL
+A RND 001 U
+A MIN 00550-
+K K8816 CLEGG NURSERIES
+* Their gate is too low for the big lorry. New since November 2021.
+R 1975 ADD CNT  
+A PCT 01600- OF BASE
+K K9024 BIRTWISTLE FOOTWEAR
+* They send what others will not pack. Typed in by Fenwick on a Friday.
+R 2415 DEL BRD  
+K K9040 STANSFIELD KITCHENS
+* Their only other carrier gave up. Half as much until 2014.
+R 1935 ADD CNT  
+A PCT 01200- OF BASE FRG
+A RND 001 U
+A MIN 00450-
+K K9049 FENWICK GLASSWORKS
+* They pick up their returns themselves. Ramsden worked this out on paper first.
+R 1775 ADD CNT  
+C WGT LE 0005000
+A PCT 00525- OF BASE STR
+R 1795 DEL BLK  
+C SVC EQ C
+K K9193 SINGLETON POTTERY
+* Made on the phone, kept for years. Left over from the 2020 reform, still right.
+R 2060 ADD CNT  
+C CNT GE 002
+A PER CNT 001 001 00035-
+A MIN 00350-
+K K9224 WADSWORTH DAIRY
+* Their foreman used to run our belt. Tested in Merestead during June 2016.
+R 2225 SET FFL  
+A PCT 10000 OF FFL
+A MAX 00260
+K K9226 APPLEYARD KNITWEAR
+* Came back to us after a year elsewhere. See the letter of 9 October 2018.
+R 2275 ADD CNT  
+A PCT 02050- OF BASE
+A MIN 01350-
+K K9312 COPELAND CERAMICS
+* Their van broke down in front of our gate once. Sutcliffe (Sedgemoor) knows why.
+R 1755 DEL EVN CST
+C DAT GE 250903
+K K9371 SHACKLETON PAPER
+* They share a yard with the fire brigade. Dunhaven wanted more, head office wanted less.
+R 2180 ADD CNT  
+A PCT 01200- OF BASE HVY
+A RND 001 U
+A MIN 01900-
+K K9375 ARKWRIGHT MARINE
+* Will be looked at again when volumes drop. Agreed with the drivers in June 2021.
+R 2425 DEL CLL  
+C WGT LE 0005000
+K K9386 LOFTHOUSE SADDLERY
+* Same terms as their sister company used to have. First for Redmouth only, for everybody since
+* 2014.
+R 2185 SET BASE 
+C SVC EQ S
+C WGT LE 0010000
+A FLT 01355
+K K9824 COBBOLD VALVES
+* They sit at the end of the line. Went wrong twice in 2016, so do not simplify.
+R 1820 ADD CNT  
+C PAY EQ A
+A PCT 00375- OF BASE SND
+K K9833 DUCKETT GAMES
+* They took part in the trial with the handcarts. Confirmed again in July 2020.
+R 1895 DEL HHT  
+K K9875 DUCKETT BINDERY
+* The neighbours tried to get the same. New since April 2023.
+R 2160 ADD CNT  
+C SVC EQ S C
+A PCT 00475- OF BASE
+A RND 001 U
+K K9911 FOTHERGILL GLASSWORKS
+* They asked for a better ramp and took this. On the wall in Westshaw there is an older sheet.
+R 2285 DEL CRD CLD
+R 2290 DEL PPR  
+C ZON EQ 10 20 60

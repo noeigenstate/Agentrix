@@ -1,0 +1,127 @@
+# Amendments, as decided, one after the other. The printed text in the other files was never touched: "read a for b"
+# puts a where the rule has b, "insert" adds a rule behind another one.
+
+in "Tubes" read 4.10 for 3.60
+
+after "Over length" insert
+Askew Instruments, weekly run to Otterstead
+  -- One fixed day, one fixed door.
+  if customer is K2395
+  and going to 30325
+  and on day 3
+  set BASE to 5.25
+end
+
+in "Mountain roads" read 1.60 for 1.40
+in "Ambler Coffee" read 20 kg for 25 kg
+in "Monday backlog" read 2.20 for 1.95
+in "Fawcett Electrical" read 8.50 for 7.50
+in "Pallets" read 22.40 for 19.70
+in "Minimum charge" read 8.10 for 7.15
+
+after "Askew Instruments, weekly run to Otterstead" insert
+Oddy Saddlery, house post
+  -- They rent the second floor from us; the bill ends here.
+  if customer is K4009
+  and containing document
+  and payment is prepaid
+  and pieces up to 1
+  stop here
+end
+
+in "Turnover tax" read 20% for 16%
+
+after "Counter service" insert
+Relief parcels to Cornwick
+  -- The day after the flood, at the request of the council.
+  if going to 77800-77999
+  and on 2024-11-01
+  and with all of call, signature
+  set BASE to 3.80
+end
+
+in "Harbour dues" read 5.40 for 4.75
+
+after "Cobbold Brewery" insert
+Uttley Bindery, full lorry to Lowerford
+  -- A full load needs no sorting.
+  if customer is K7074
+  and going to 53100-53599
+  and weight from 20 kg
+  set BASE to 75% of BASE, rounded up to 0.10
+end
+
+after "Uttley Bindery, full lorry to Lowerford" insert
+Padgett Knitwear, goodwill on insured breakables
+  -- Goodwill after the lost chandelier.
+  if customer is K4625
+  and with all of fragile, insured
+  and service is economy
+  and on day 1
+  charge GOODWILL -4.10
+end
+
+in "Sunday posting" read 2.90 for 2.55
+in "Glass" read 8.60 for 7.55
+in "Single document" read 1 kg for 6 kg
+in "Call ahead" read 0.65 for 0.55
+in "Cash on delivery" read 14.15 for 12.45
+in "Evening custody" read 600.00 for 528.00
+in "Walmsley Dairy" read 2.25 for 2.00
+in "Signature" read 3.70 for 3.25
+
+after "Padgett Knitwear, goodwill on insured breakables" insert
+Gathercole Electrical, agreed maximum for show cases
+  -- Fixed in the loan agreement of the exhibition.
+  if customer is K8974
+  and containing glass
+  and with insured
+  lower the bill to 63.00 with CEILING
+end
+
+in "Summer cooling" read 4.90 for 4.30
+in "Express envelope" read 1.95 for 1.70
+in "Carry upstairs" read 20 kg for 25 kg
+in "Transport insurance" read 2.00 for 1.75
+in "Bridge closure" read 1.10 for 0.95
+in "Night warehouse" read 0.75 for 0.65
+in "Mixed goods" read 6.00 for 5.30
+in "Fothergill Dental Supplies" read 4.75 for 4.20
+
+after "Gathercole Electrical, agreed maximum for show cases" insert
+Sagar Footwear, small lots at the counter
+  -- They kept bringing single screws.
+  if customer is K3385
+  and channel is desk
+  and scale weight under 2 kg
+  raise the bill to 37.00 with MINIMUM
+end
+
+in "Collection" read 6.30 for 5.55
+in "Living plants" read 2.50 for 2.20
+
+after "the vouchers" insert
+Leap day
+  -- The radio station had announced it.
+  if on 2024-02-29
+  and service is freight
+  and pieces up to 4
+  charge LEAP -1.89
+end
+
+in "Valuable goods" read 1.30 for 1.15
+in "Bulky but light" read 1.80 for 1.60
+in "Tyres" read 2.30 for 2.00
+in "Coast road" read 3.50 for 3.10
+in "Value declaration" read 3.00 for 2.65
+
+after "Leap day" insert
+Tattersall Tiles, voucher THANKYOU8
+  -- Given out by hand after the mix-up at the depot.
+  if customer is K5479
+  and voucher is THANKYOU8
+  and payment is account
+  charge PROMO -52% of BASE, at least -17.00
+end
+
+in "Arkwright Toys" read 100% for 80%

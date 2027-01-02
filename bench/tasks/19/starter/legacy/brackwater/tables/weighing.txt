@@ -1,0 +1,4 @@
+# when | how | litres per kg, in cm3 | full steps of kg | at least kg      "lot": everything on one scale, "piece": one by one
+svc=freight | lot | 4000 | 5 | 10
+svc=courier; pcs<=2 | piece | - | 0.25 | -
+- | piece | 5000 | 0.5 | -

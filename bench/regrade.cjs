@@ -19,6 +19,12 @@ const saveJson = (file, value) => {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 };
 
+// The seed the run was graded by; a run saved before seeds were has none, and its tests draw their own.
+function storedSeed(dir) {
+  const file = path.join(dir, 'results.json');
+  return fs.existsSync(file) ? readJson(file).seed : undefined;
+}
+
 // Every run of the task the batches name, with the group its result belongs to.
 function finishedRuns(root, id) {
   return BATCHES.flatMap(({ folder, team }) => readJson(path.join(root, '.test-output/mode-speed', folder, 'batch.json')).runs
@@ -26,7 +32,7 @@ function finishedRuns(root, id) {
     .map(run => {
       const project = path.join(root, run.dir, 'project');
       if (!isDirectory(project)) throw new Error('找不到成品 ' + project);
-      return { group: run.mode === 'solo' ? 'solo' : team, version: run.app.version, round: run.round, dir: run.dir, project };
+      return { group: run.mode === 'solo' ? 'solo' : team, version: run.app.version, round: run.round, dir: run.dir, seed: storedSeed(path.join(root, run.dir)), project };
     }));
 }
 
@@ -55,7 +61,8 @@ async function regradeTask(root, out, ready, log) {
     .sort((a, b) => a.order < b.order ? -1 : 1);
   const graded = new Map([...sealed.keys()].map(number => [number, []]));
   for (const [i, { number, nth }] of queue.entries()) {
-    graded.get(number).push(await gradeCopy(ready, sealed.get(number).project, `${number}-${nth}`));
+    const { project, seed } = sealed.get(number);
+    graded.get(number).push(await gradeCopy(ready, project, `${number}-${nth}`, seed));
     log(`题 ${id}  ${i + 1}/${queue.length}  编号 ${number} 第 ${nth} 次评完`);
   }
   const products = [...sealed].map(([number, { project, hash, ...run }]) => {

@@ -53,10 +53,10 @@ function messagesOf(db, runId) {
 
 function roleRuns(projectDir) {
   return withDb(memoryDbPath(projectDir), db => hasTable(db, 'runs') ? db.prepare(
-    "SELECT id, seat, agent, requested_model, observed_model, started_at, ended_at, end_reason, input_tokens, cached_tokens, output_tokens,"
+    "SELECT id, seat, agent, read_only, provider_session_id, requested_model, observed_model, started_at, ended_at, end_reason, input_tokens, cached_tokens, output_tokens,"
     + " total_output_tokens FROM runs WHERE origin_source='live' ORDER BY started_at").all().map(row => {
     const model = row.observed_model && row.observed_model !== 'unreported' ? row.observed_model : row.requested_model;
-    return { id: row.id, seat: row.seat, agent: row.agent, model: model ?? null, family: familyOf(model, row.agent),
+    return { id: row.id, seat: row.seat, agent: row.agent, readOnly: row.read_only === 1, sessionId: row.provider_session_id ?? null, model: model ?? null, family: familyOf(model, row.agent),
       startedAt: row.started_at, endedAt: row.ended_at, endReason: row.end_reason, messages: messagesOf(db, row.id),
       inputTokens: count(row.input_tokens), cachedTokens: count(row.cached_tokens), outputTokens: count(row.total_output_tokens ?? row.output_tokens) };
   }) : []) ?? [];
@@ -79,14 +79,18 @@ function subagentRuns(profile) {
   return rows;
 }
 
-// The orchestrator's totals from its recorded turns: each completed turn's tokens as the app reported them, turned into
-// uncached input, cached input and output by the rule the app uses for the same CLI's role runs (workers.cjs nativeUsage).
-// A CLI counts input its own way: one reports cached reads inside its input, another apart from it.
+// One recorded turn's tokens as the app reported them, turned into uncached input, cached input and output by the rule the app
+// uses for the same CLI's role runs (workers.cjs nativeUsage): one CLI reports cached reads inside its input, another apart from it.
+function turnUsage(turn, cli) {
+  const worker = cli ? workerOf(cli) : null, usage = turn.tokens && worker ? worker.nativeUsage(turn.tokens).usage : null;
+  return Object.fromEntries(TOKENS.map(key => [key, usage ? count(usage[key]) : null]));
+}
+
+// The orchestrator's totals from its recorded turns.
 function leadUsage(recorded, model, agent = null) {
   const turns = recorded?.turns ?? [];
-  const cli = agent ?? (model ? agentOfModel(model) : null), worker = cli ? workerOf(cli) : null;
-  const tokens = turns.map(turn => turn.tokens && worker ? worker.nativeUsage(turn.tokens).usage : null);
-  const part = key => tokens.map(value => value === null ? null : count(value[key]));
+  const cli = agent ?? (model ? agentOfModel(model) : null), tokens = turns.map(turn => turnUsage(turn, cli));
+  const part = key => tokens.map(value => value[key]);
   return { seat: 'orchestrator', agent: cli, model, family: familyOf(model, cli), turns: turns.length, messages: recorded ? recorded.messages.length : null,
     inputTokens: sum(part('inputTokens')), cachedTokens: sum(part('cachedTokens')), outputTokens: sum(part('outputTokens')) };
 }
@@ -116,4 +120,4 @@ function usageReport({ lead, researcher = null, roles, subagents }) {
   };
 }
 
-module.exports = { UNKNOWN, familyOf, memoryDbPath, openRuns, roleRuns, subagentRuns, leadUsage, usageReport, shown };
+module.exports = { UNKNOWN, TOKENS, reportedSum, turnUsage, familyOf, memoryDbPath, openRuns, roleRuns, subagentRuns, leadUsage, usageReport, shown };

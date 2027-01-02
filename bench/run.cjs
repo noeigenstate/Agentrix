@@ -17,8 +17,12 @@ const { programOf, ownFolders, programText } = require('./lib/program.cjs');
 const { Resources } = require('./lib/resources.cjs');
 const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
 const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
+const { stagesOf, liveStage } = require('./lib/stages.cjs');
 const { grade, selfTest } = require('./lib/grade.cjs');
+const { namedGrade, readNames, pointsOfTask, scorePoints } = require('./lib/points.cjs');
+const { solverSessions, checkLeak, voidReason } = require('./lib/leak.cjs');
 const { gradeStrict } = require('./lib/strict.cjs');
+const { drawSeed, isSeed } = require('./lib/seed.cjs');
 const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
 const { OWN_AGENTS_ASK, ownAgentsPrompt, ownAgentsLead, ownAgentsCheck, ownAgentsUsage } = require('./lib/own-agents.cjs');
 const { splitLead, ofPane, figures } = require('./lib/two-lead.cjs');
@@ -37,7 +41,8 @@ const SOLO_FLAGS = ['solo-model', 'effort', 'fast', 'no-fast'];
 // such a run is named team-wide so its numbers never mix with the template team's.
 const DEVELOPERS = { min: 2, max: 6 };
 const help = 'node bench/run.cjs <题号> <team|two-lead|solo> [--probe] [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
-  + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>] [--app <Agentrix.exe>]';
+  + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--seed <评分种子>] [--tasks <题目目录>]'
+  + ' [--source-profile <真实配置目录>] [--app <Agentrix.exe>]';
 // How long a run that sent its prompt waits for the lead's session to write its mode file, which the own-agents check reads.
 const SESSION_WAIT_MS = 60 * 1000;
 
@@ -71,7 +76,7 @@ function options(argv, readLead = templateLead) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
     developers: { type: 'string' }, 'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
-    'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, app: { type: 'string' },
+    'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, app: { type: 'string' }, seed: { type: 'string' },
     probe: { type: 'boolean' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const [task, mode] = positionals, sameModel = !!values['same-model'], probe = !!values.probe;
@@ -83,6 +88,8 @@ function options(argv, readLead = templateLead) {
     throw new Error('--developers 要是 ' + DEVELOPERS.min + ' 到 ' + DEVELOPERS.max + ' 的整数\n用法：' + help);
   }
   if (probe && (!MODES[mode] || sameModel || wide)) throw new Error('--probe 只用于 team 和 two-lead，不能带 --same-model 或 --developers\n用法：' + help);
+  const seed = /^\d+$/.test(values.seed) ? Number(values.seed) : NaN;
+  if (values.seed !== undefined && !isSeed(seed)) throw new Error('--seed 要是 0 到 2147483647 的整数\n用法：' + help);
   const solo = ['solo-agent', ...SOLO_FLAGS, 'own-agents'].filter(flag => values[flag] !== undefined);
   if (MODES[mode] && solo.length) throw new Error('--' + solo.join('、--') + ' 只用于 solo\n用法：' + help);
   const sourceProfile = path.resolve(values['source-profile'] ?? realProfileDir()), real = readLead(sourceProfile);
@@ -92,7 +99,8 @@ function options(argv, readLead = templateLead) {
   return { task, mode: probe ? name + '-probe' : name, conductor: MODES[mode], sameModel,
     ...(mode === 'two-lead' && { twoLead: true }), ...(probe && { probe }), ...(developers > 1 && { developers }), ...(ownAgents && { ownAgents }),
     seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, lead, dryRun: !!values['dry-run'],
-    tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile, ...(values.app && { app: path.resolve(values.app) }) };
+    tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile, ...(values.app && { app: path.resolve(values.app) }),
+    ...(values.seed !== undefined && { seed }) };
 }
 
 const WORK_ROOT = path.join(os.tmpdir(), 'agentrix-bench');
@@ -153,6 +161,17 @@ async function roomCards(page, projectId) {
   return { held, drawn: drawn.length, shown: drawn.filter(Boolean).length };
 }
 
+// What the run is doing now and whether it waits for the owner, for the batch's progress line; saved only when it changes.
+function trackProgress(ctx, results, seen) {
+  let stage;
+  // The app may be writing the database this moment; the next look reads it.
+  try { stage = liveStage(roleRuns(ctx.project.dir), ctx.conductor); } catch { return; }
+  const waiting = !!seen.waitingForOwner;
+  if (results.progress?.stage === stage && results.progress.waiting === waiting) return;
+  results.progress = { stage, waiting };
+  ctx.save();
+}
+
 // The window part of a run: up to the open conversation in a dry run; otherwise the prompt, the wait and the lead's record.
 async function windowRun(ctx, results) {
   const { page } = ctx.session = await app.launchApp(ctx.program, ctx.profile, ctx.resultsDir);
@@ -180,13 +199,15 @@ async function windowRun(ctx, results) {
   if (ctx.ownAgents) await checkStartedSession(ctx, ids, results);
   ctx.stage('等待完成');
   // The task's grade.json may give a longer wait (runTimeoutSec) for a long task; otherwise 60 minutes.
-  const limitMs = ctx.task.grade.runTimeoutSec * 1000;
+  const limitMs = results.limitMs = ctx.task.grade.runTimeoutSec * 1000;
   console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 ' + Math.round(limitMs / 60000) + ' 分钟）…');
   const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs,
     async onLook(seen) {
       if (ctx.resources) ctx.resources.rolesRunning = seen.activeCalls;
+      trackProgress(ctx, results, seen);
       if (ctx.questions) await askNext(page, ids.positions, ctx.questions, seen.rec, crypto.randomUUID());
     } });
+  delete results.progress;
   ctx.resources?.phase('settle', end.finishedAt ?? Date.now());
   Object.assign(results, endRecord(end, results.sentAt));
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
@@ -253,9 +274,40 @@ async function checkSolution(ctx, results) {
     copyTree(task.starter, dir);
     copyTree(task.solution, dir);
     results.solutionNpmTest = await selfTest(task, dir, path.join(ctx.resultsDir, 'solution-npm-test.txt'));
-    const result = await grade(task, dir, path.join(ctx.resultsDir, 'solution-grade.txt'));
+    const result = await grade(task, dir, path.join(ctx.resultsDir, 'solution-grade.txt'), ctx.seed);
     results.solutionGrade = { ...result, ok: result.failed === 0 && result.passed > 0 && result.exitCode === 0 };
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+// The context window of each model that reported one: the lead's and the members' from the app's events, Codex's from its sessions too.
+function contextWindows(recorded = {}, leadModel, roles, sessions) {
+  const windows = new Map(sessions.filter(({ model, window }) => model && window).map(({ model, window }) => [model, window]));
+  for (const [id, window] of Object.entries(recorded)) {
+    const model = id === 'lead' ? leadModel : roles.find(run => run.id === id)?.model;
+    if (model) windows.set(model, window);
+  }
+  return [...windows].map(([model, window]) => ({ model, window }));
+}
+
+// What the solvers did, saved in solver-actions.jsonl, and whether that voids the run.
+function checkSolvers(ctx, results, roles) {
+  const sessions = solverSessions({ projectDir: ctx.project.dir, from: results.sentAt ?? results.startedAt ?? Date.now(), homes: ctx.homes });
+  const { actions, leak } = checkLeak({ sessions, roles, place: { runId: results.runId, root: app.root, tasks: path.dirname(ctx.task.dir), home: os.homedir() } });
+  fs.writeFileSync(path.join(ctx.resultsDir, 'solver-actions.jsonl'), actions.map(action => JSON.stringify(action) + '\n').join(''));
+  results.contextWindows = contextWindows(ctx.leadTurns?.windows, results.team?.lead?.model, roles, sessions);
+  results.leak = leak;
+  results.voided = voidReason(leak);
+  if (results.voided) console.error('这次运行作废：' + results.voided);
+}
+
+// The hidden tests on the project, and its points by the reference answer's list of tests, which is kept beside the runs' folders.
+async function gradeHidden(ctx, results) {
+  const output = path.join(ctx.resultsDir, 'grade-output.txt');
+  results.grade = await grade(namedGrade(ctx.task), ctx.project.dir, output, ctx.seed);
+  try { results.points = scorePoints(await pointsOfTask(ctx.task, path.join(path.dirname(ctx.resultsDir), '_points')), readNames(fs.readFileSync(output, 'utf8'))); } catch (error) {
+    console.error('没有算出得分：' + error.message);
+    results.points = { error: error.message };
+  }
 }
 
 // After the window closed: usage from the records, the diff for the blind review, the solver's own `npm test`, then the
@@ -265,14 +317,20 @@ async function afterRun(ctx, results) {
   const usageOf = (turns, seat) => leadUsage(turns, seat?.model ?? null, seat?.agent ?? null), { positions } = ctx;
   const lead = usageOf(positions ? ofPane(ctx.leadTurns, positions.manager) : ctx.leadTurns, results.team?.lead);
   const researcher = positions ? { ...usageOf(ofPane(ctx.leadTurns, positions.researcher), results.twoLead.researcher), seat: results.twoLead.researcher.seat } : null;
-  const subagents = subagentRuns(ctx.profile);
-  results.usage = usageReport({ lead, researcher, roles: roleRuns(ctx.project.dir), subagents });
+  const subagents = subagentRuns(ctx.profile), roles = roleRuns(ctx.project.dir);
+  results.usage = usageReport({ lead, researcher, roles, subagents });
+  results.stages = stagesOf({ sentAt: results.sentAt, end: results.finishedAt ?? results.sentAt + results.limitMs, runs: [...roles, ...subagents],
+    turns: ctx.leadTurns?.turns, agent: results.team?.lead?.agent ?? ctx.lead?.agent });
+  try { checkSolvers(ctx, results, roles); } catch (error) {
+    console.error('没有查成做题方碰过什么：' + error.message);
+    results.leak = { error: error.message };
+  }
   if (ctx.ownAgents) results.ownAgents.usage = ownAgentsUsage(results.team?.lead?.agent ?? ctx.lead.agent, subagents);
   results.diff = saveDiff(ctx.project, path.join(ctx.resultsDir, 'changes.diff'));
   results.npmTest = await selfTest(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'npm-test-output.txt'));
-  results.grade = await grade(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'grade-output.txt'));
+  await gradeHidden(ctx, results);
   ctx.stage('更严验收');
-  results.strict = await gradeStrict(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'strict-output')).catch(error => {
+  results.strict = await gradeStrict(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'strict-output'), ctx.seed).catch(error => {
     console.error('更严验收没有评成：' + error.message);
     return { error: error.message };
   });
@@ -292,10 +350,11 @@ function soloText(lead, own) {
 const minutes = ms => Number.isFinite(ms) ? Math.floor(ms / 60000) + ':' + String(Math.round(ms / 1000) % 60).padStart(2, '0') : '未知';
 const counts = run => shown(run?.passed) + ' 过 / ' + shown(run?.failed) + ' 失败';
 const strictText = strict => strict ? ' · 更严验收 ' + (strict.error ? '没有评成' : '漏 ' + strict.missed.length + ' / ' + strict.tests.length) : '';
+const pointsText = points => points && !points.error ? ' · 得分 ' + Math.round(points.score * 10) / 10 : '';
 const thousands = value => typeof value === 'number' ? (value / 1000).toFixed(1) + 'k' : value ?? '未知';
 
 function summary(results) {
-  const head = '[' + results.mode + (results.dryRun ? ' 试运行' : '') + '] ' + results.task + ' ' + results.status;
+  const head = '[' + results.mode + (results.dryRun ? ' 试运行' : '') + '] ' + results.task + ' ' + results.status + (results.voided ? '（作废）' : '');
   if (results.error) return head + ' · ' + results.error + ' · ' + results.resultsFile;
   if (results.dryRun) {
     return head + ' · 指挥家模式' + (results.team?.conductor ? '开' : '关') + soloText(results.soloLead, results.ownAgents)
@@ -303,7 +362,7 @@ function summary(results) {
   }
   const families = Object.entries(results.usage?.families ?? {}).map(([name, value]) => name + ' 输出 ' + thousands(value.outputTokens)).join(' / ');
   return head + soloText(results.soloLead, results.ownAgents) + ' · 用时 ' + minutes(results.elapsedMs) + ' · npm test ' + counts(results.npmTest)
-    + ' · 隐藏测试 ' + counts(results.grade) + strictText(results.strict) + ' · ' + families + ' · ' + results.resultsFile;
+    + ' · 隐藏测试 ' + counts(results.grade) + pointsText(results.points) + strictText(results.strict) + ' · ' + families + ' · ' + results.resultsFile;
 }
 
 // Takes the GUI lock with this driver's process number in it. While it waits, a lock whose bench driver no longer runs
@@ -339,13 +398,13 @@ async function main() {
   const opts = options(process.argv.slice(2));
   if (opts.help) { console.log(help); return; }
   const program = programOf(opts.app), task = loadTask(opts.tasks, opts.task), questions = opts.probe ? loadQuestions(task) : null;
-  const run = newRun(task.id, opts.mode);
+  const run = newRun(task.id, opts.mode), seed = opts.seed ?? drawSeed();
   const results = { task: task.id, mode: opts.mode, app: program, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
-    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null, lead: opts.lead,
+    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null, lead: opts.lead, seed,
     ...(opts.ownAgents && { ownAgents: { ask: OWN_AGENTS_ASK, checks: [], usage: null } }) };
   const save = () => writeFileAtomic(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
   const tracked = trackRun(results, save);
-  const ctx = { ...opts, program, task, questions, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
+  const ctx = { ...opts, seed, program, task, questions, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage, save };
   console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
   console.log('[' + opts.mode + '] 测的软件：' + programText(program));
   try {

@@ -1,0 +1,13 @@
+# Closing the bill.
+
+Rounding
+  -- The tills have no small coins.
+  round the bill to 0.10 with ROUNDING
+
+Turnover tax
+  -- Goes straight on to the tax office. Ask Ingham before you change it.
+  charge TAX 16% of the bill, rounded down to 0.01
+
+Minimum charge
+  -- The least that covers the stop.
+  raise the bill to 7.15 with MINIMUM

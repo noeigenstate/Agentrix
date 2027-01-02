@@ -1,0 +1,289 @@
+# Vouchers. Of this whole file at most one rule is applied, the first that fits.
+
+CANDLE78
+  if voucher is CANDLE78
+  and dated 2024-02-16..2024-05-05
+  and channel is not api
+  drop PAPERWORK
+
+TRAM
+  if voucher is TRAM
+  and dated 2021-07-06..2021-12-11
+  charge PROMO -7% of BASE
+
+EMBER94
+  if voucher is EMBER94
+  and dated 2025-04-15..2025-05-07
+  and service is economy or express
+  charge PROMO -5% of BASE, at least -15.00
+
+EMBER94 (2)
+  if voucher is EMBER94
+  and channel is desk
+  and bill from 27.50
+  drop BULKY
+
+SKYLARK
+  if voucher is SKYLARK
+  and dated 2021-06-07..2021-09-07
+  and service is economy
+  charge PROMO -4.40
+
+RIVER59
+  if voucher is RIVER59
+  and dated 2025-06-14..2025-11-19
+  and service is economy or express
+  and bill from 52.50
+  charge PROMO -5% of BASE, at least -5.50
+
+MOSAIC97
+  if voucher is MOSAIC97
+  and dated 2025-08-25..2025-10-21
+  charge PROMO -23.5% of BASE
+
+PILOT29
+  if voucher is PILOT29
+  and dated 2024-04-03..2024-09-15
+  drop PIECES
+
+ANCHOR43
+  if voucher is ANCHOR43
+  and dated 2024-03-01..2024-04-02
+  and service is express or freight
+  and bill from 25.00
+  charge PROMO -22.5% of BASE, at least -13.00
+
+TROMBONE
+  if voucher is TROMBONE
+  and dated 2022-05-06..2022-07-14
+  charge PROMO -19.5% of BASE
+
+ANCHOR43 (2)
+  if voucher is ANCHOR43
+  and zone is green or red or white
+  and bill from 55.00
+  drop BUNDLE
+
+LANTERN22
+  if voucher is LANTERN22
+  and dated 2026-06-28..2026-10-16
+  and service is express
+  charge PROMO -20.5% of BASE
+
+LANTERN22 (2)
+  if voucher is LANTERN22
+  and card is not gold
+  and bill from 32.50
+  charge PROMO -5.10
+
+RADISH93
+  if voucher is RADISH93
+  and dated 2025-07-15..2025-12-07
+  and bill from 17.50
+  charge PROMO -18.5% of BASE, at least -17.50
+
+JASPER87
+  if voucher is JASPER87
+  and dated 2025-08-03..2025-11-04
+  and zone is orange or white
+  charge PROMO -15% of BASE
+
+JASPER87 (2)
+  if voucher is JASPER87
+  and channel is not api
+  charge PROMO -23.5% of BASE
+
+TEACUP58
+  if voucher is TEACUP58
+  and dated 2026-03-10..2026-06-11
+  and service is express or freight
+  charge PROMO -16% of BASE, at least -10.50
+
+TEACUP58 (2)
+  if voucher is TEACUP58
+  and dated 2024-08-21..2024-10-16
+  and card is none or bronze
+  and bill from 55.00
+  charge PROMO -14.5% of BASE, at least -18.00
+
+HARVEST85
+  if voucher is HARVEST85
+  and dated 2024-04-04..2024-09-14
+  and card is not silver or gold
+  and bill from 57.50
+  charge PROMO -13% of BASE
+
+DRIFT33
+  if voucher is DRIFT33
+  and dated 2024-07-15..2024-10-17
+  and service is economy
+  and bill from 47.50
+  drop GLASS
+
+DRIFT33 (2)
+  if voucher is DRIFT33
+  and dated 2025-05-03..2025-07-03
+  and channel is web
+  and bill from 52.50
+  charge PROMO -9% of BASE
+
+YARN57
+  if voucher is YARN57
+  and dated 2025-01-11..2025-07-11
+  charge PROMO -5% of BASE, at least -7.50
+
+ROBIN30
+  if voucher is ROBIN30
+  and dated 2024-10-15..2025-01-11
+  and weight up to 3 kg
+  charge PROMO -24.5% of BASE
+
+SADDLE62
+  if voucher is SADDLE62
+  and dated 2026-02-07..2026-05-03
+  and zone is green or yellow or orange
+  charge PROMO -10.5% of BASE
+
+SNOW59
+  if voucher is SNOW59
+  and dated 2026-02-05..2026-03-14
+  and service is express
+  and bill from 40.00
+  charge PROMO -5.30
+
+PUDDLE
+  if voucher is PUDDLE
+  and dated 2022-12-02..2023-03-23
+  charge PROMO -7% of BASE
+
+COMET84
+  if voucher is COMET84
+  and dated 2026-02-03..2026-06-25
+  and zone is not yellow
+  and bill from 27.50
+  charge PROMO -11.5% of BASE
+
+VILLAGE90
+  if voucher is VILLAGE90
+  and dated 2024-12-03..2025-05-25
+  charge PROMO -13.5% of BASE
+
+ZEPHYR77
+  if voucher is ZEPHYR77
+  and dated 2024-05-21..2024-11-19
+  drop DESK
+
+CLOVER38
+  if voucher is CLOVER38
+  and dated 2024-12-01..2025-02-03
+  and card is not gold
+  drop TYRE
+
+FALCON24
+  if voucher is FALCON24
+  and dated 2024-03-08..2024-07-10
+  and zone is not green
+  and bill from 35.00
+  charge PROMO -10% of BASE, at least -14.00
+
+MEADOW62
+  if voucher is MEADOW62
+  and dated 2025-04-13..2025-08-15
+  and card is not gold
+  and bill from 27.50
+  drop PLANT
+
+COBWEB
+  if voucher is COBWEB
+  and dated 2022-02-14..2022-06-13
+  and service is freight
+  charge PROMO -4.10
+
+NUTMEG99
+  if voucher is NUTMEG99
+  and dated 2024-02-05..2024-04-28
+  and card is none or bronze
+  charge PROMO -5.80
+
+HOMESTAY
+  if voucher is HOMESTAY
+  and dated 2021-10-29..2021-12-13
+  charge PROMO -16% of BASE
+
+NUTMEG99 (2)
+  if voucher is NUTMEG99
+  and dated 2025-02-23..2025-04-25
+  and service is economy or express
+  charge PROMO -23.5% of BASE
+
+ACORN97
+  if voucher is ACORN97
+  and dated 2025-05-03..2025-07-08
+  charge PROMO -10% of BASE, at least -4.00
+
+GINGER97
+  if voucher is GINGER97
+  and dated 2024-05-04..2024-08-06
+  and card is not silver or gold
+  charge PROMO -14% of BASE
+
+SPRING65
+  if voucher is SPRING65
+  and dated 2026-04-04..2026-07-13
+  drop PALLET
+
+OLIVE83
+  if voucher is OLIVE83
+  and dated 2024-04-22..2024-08-13
+  and zone is not yellow
+  charge PROMO -21% of BASE
+
+PARADE77
+  if voucher is PARADE77
+  and dated 2024-07-15..2024-09-14
+  and weight up to 5 kg
+  charge PROMO -18.5% of BASE, at least -7.50
+
+BREEZE57
+  if voucher is BREEZE57
+  and dated 2024-02-07..2024-05-25
+  and service is express
+  drop MONDAY
+
+BREEZE57 (2)
+  if voucher is BREEZE57
+  and dated 2024-04-24..2024-08-29
+  charge PROMO -6% of BASE
+
+HOLLY14
+  if voucher is HOLLY14
+  and dated 2025-06-20..2025-11-16
+  and service is express
+  and bill from 60.00
+  charge PROMO -9% of BASE
+
+MITTEN
+  if voucher is MITTEN
+  and dated 2023-02-15..2023-07-02
+  charge PROMO -11.5% of BASE
+
+UMBRA74
+  if voucher is UMBRA74
+  and dated 2026-01-04..2026-02-06
+  charge PROMO -5.5% of BASE, at least -13.50
+
+OPENING
+  if voucher is OPENING
+  and dated 2021-12-27..2022-06-01
+  and service is freight
+  charge PROMO -4.50
+
+FIFTY
+  if voucher is FIFTY
+  and dated 2022-08-07..2022-10-17
+  charge PROMO -19.5% of BASE
+
+BONFIRE78
+  if voucher is BONFIRE78
+  and dated 2025-03-28..2025-09-17
+  drop QUARTER

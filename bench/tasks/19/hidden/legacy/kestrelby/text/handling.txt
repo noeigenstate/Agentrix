@@ -1,0 +1,230 @@
+# Handling. Rules stand in the order in which they are applied, file after file as listed in index.js.
+
+Glass
+  -- Upright frames, and there are only so many. Left over from the 2018 reform, still right.
+  if containing glass
+  charge GLASS 7.55
+
+Carry upstairs
+  -- Fourth floor, always the fourth floor.
+  if with all of call, signature
+  and heaviest piece over 25 kg
+  charge STAIRS 7.40
+
+Cash on delivery
+  -- Coins are weighed, notes are counted twice. The Flintcliffe office asks about it every March.
+  if payment is cod
+  charge COD by value (up to 100.00 4.40, up to 500.00 5.90, up to 2000.00 12.65, above 12.45)
+
+Valuable goods
+  -- Photographed at every handover. Confirmed again in February 2017.
+  if value over 1500.00
+  charge GUARD 6.00 plus 1.15 for every 500.00 of value above 1500.00
+
+Tail lift
+  -- The lorry with the lift comes from the next depot. Confirmed again in July 2017.
+  if heaviest piece from 40 kg
+  and going to 14700-14899, 18500-18599, 30900-31399, 32000-32299, 76400-76899, 80800-80999, 84000-84799
+  charge TAIL 23.50
+
+Harbour dues
+  -- Gate, pass, second gate. Was done by hand until 2019.
+  if coming from 34400-34599, 58700-59099, 83700-83899, 93000-93099
+  charge HARBOUR 4.75
+
+Invoice fee
+  -- Envelope, stamp, and a person who checks the account. Garside in accounts signs for this.
+  if payment is account
+  and card is none or bronze
+  and channel is not api
+  charge CREDIT 2.70
+
+Summer cooling
+  -- Twice the ice from June on. Agreed with the drivers in June 2019.
+  if with cold
+  and every year 05-20..09-10
+  charge HEAT 4.30
+
+Many pieces
+  -- Counted at the door, one by one. New since April 2020.
+  if pieces from 9
+  and payment is not cod
+  charge PIECES by zone (green 0.90, orange 0.70, others 0.95) for every 1 of pieces above 8
+
+Road works
+  -- Detour while the trunk road is closed. Arkwright (Crangate) knows why.
+  if going to 46000-46599, 47900-48499, 55500-55699
+  and dated 2026-04-18..2026-07-17
+  and card is none
+  charge WORKS 3.10
+
+Quarantine
+  -- Everything wiped down twice.
+  if going to 14900-15099, 38600-39499, 62800-62999
+  and dated 2022-08-07..2023-01-07
+  charge QUARANTINE 3.40
+
+Bundle rebate
+  -- One stop, many boxes. Asked for by the Brentthorpe depot in February 2020.
+  if containing box
+  and pieces from 17
+  and weight from 10 kg
+  charge BUNDLE by pieces (up to 26 -3%, up to 46 -7%, above -8%) of BASE
+
+Peak season
+  -- The weeks before the holidays. Half as much until 2017.
+  if every year 11-20..12-24
+  and pieces up to 6
+  charge PEAK 23% of BASE, at least 1.00
+
+Mixed goods
+  -- Two cages for one consignment. Checked with Coombeley after the complaints of 2022.
+  if containing all of glass, battery
+  charge MIXED 5.30
+
+Living plants
+  -- Watered at the depot, so they say. Ask Arkwright before you change it.
+  if containing plant
+  charge PLANT by zone (yellow 3.10, orange 2.00, white 2.10, others 2.20)
+
+Jubilee rebate
+  -- Birthday present to everybody who sent something.
+  if service is express
+  and pieces from 2
+  and dated 2022-11-16..2023-01-25
+  charge JUBILEE -0.50
+
+Mountain roads
+  -- Winter tyres are ours to pay. Skeldale had its own figure until 2019.
+  if going to 00800-01099, 49500-49599, 78200-78499
+  and every year 11-01..12-31
+  or if going to 00800-01099, 49500-49599, 78200-78499
+  and every year 01-01..04-15
+  charge HILLS 1.40
+
+Same district
+  -- Out in the morning, there before lunch. In the price list since 2021.
+  if coming from 23300-23399, 63800-64499
+  and going to 23300-23399, 63800-64499
+  and payment is account
+  charge LOCAL -14% of BASE
+
+Quarter end
+  -- Everybody ships before the books close. Looked at in 2017 and left alone.
+  if every year on 03-31, 06-30, 09-30, 12-31
+  and service is express or freight
+  charge QUARTER 0.90
+
+Coast road
+  -- Caravans. Hartton wanted more, head office wanted less.
+  if going to 06000-06399, 26600-26899, 56700-58099
+  and every year 07-01..08-31
+  and dated 2024-04-15..
+  charge COAST by service (economy 3.90, freight 1.30, others 3.10)
+
+Island crossing
+  -- The ferry company bills us by weight. See the letter of 13 January 2014.
+  if going to 25900-26199, 32800-32999, 66400-66599
+  charge ISLAND 7.50 plus 0.65 for every 1 kg of weight above 2 kg
+
+Express envelope
+  -- Contracts, tenders, tickets. Printed on page 29 of the brochure.
+  if containing document
+  and service is express
+  charge ENVELOPE 1.70
+
+Frost cover
+  -- The heater runs on our bill.
+  if containing plant
+  and every year 11-15..12-31
+  or if containing plant
+  and every year 01-01..02-28
+  charge FROST 4.30
+
+Monday backlog
+  -- Three lorries stand at the gate at six. On the wall in Deepwell there is an older sheet.
+  if on day 1
+  and pieces from 8
+  charge MONDAY 1.95
+
+Saturday delivery
+  -- Overtime of the Saturday crew.
+  if with saturday
+  charge SATURDAY by card (silver 2.50, others 8.90)
+
+Low water
+  -- The ferry could only take half loads.
+  if zone is white
+  and containing pallet
+  and dated 2022-11-10..2023-03-09
+  charge DROUGHT 1.80
+
+Bulky but light
+  -- We carry air. Minutes of 26 January 2014.
+  if girth from 220 cm
+  and scale weight up to 4 kg
+  charge BULKY 1.60
+
+Bypass works
+  -- Traffic lights and a flagman.
+  if going to 10800-11399, 16400-16499, 74700-75499
+  and dated 2022-02-14..2022-03-31
+  charge DETOUR 3.10
+
+Pallets
+  -- The driver cannot do it alone. Ticket 1752, closed in 2015.
+  if containing pallet
+  and service is economy
+  charge PALLET 19.70
+
+Cage deposit
+  -- They keep the cages as garden furniture. Ticket 1152.
+  if containing glass or tyre
+  and pieces from 5
+  charge DEPOSIT 6.40
+
+Cooled transport
+  -- Ice packs are charged, the box is not. In the price list since 2016.
+  if with cold
+  charge COLD by service (economy 8.80, express 10.80, others 6.40)
+
+Label printing
+  -- Thermal paper is not free.
+  if channel is not api
+  and pieces from 4
+  and dated ..2025-12-12
+  charge LABEL 0.14 for every 1 of pieces
+
+Collection
+  -- The van has to turn round in their yard. Minutes of 21 November 2019.
+  if with pickup
+  and card is not gold
+  charge PICKUP by service (express 5.55, freight 6.80, others 6.40)
+
+Night warehouse
+  -- The shelf costs rent as well. New since November 2015.
+  if on day 5, 6
+  and zone is green or red
+  and card is not silver or gold
+  charge WAREHOUSE by zone (green 1.25, orange 0.65, red 1.50, others 2.50)
+
+Bridge closure
+  -- Until the new bridge is open. Went wrong twice in 2015, so do not simplify.
+  if coming from 27200-27799, 30300-30899, 99000-99099
+  and dated 2024-06-17..2025-01-23
+  charge BRIDGE 23% of BASE, at least 0.95
+
+Value declaration
+  -- Above this the office fills in a form. First for Torshaw only, for everybody since 2014.
+  if value over 900.00
+  and payment is not account
+  charge PAPERWORK 2.65
+
+Over length
+  -- Has to be carried by hand through the sorting hall.
+  if length from 100 cm
+  charge LENGTH by length (up to 140 cm 6.00, up to 180 cm 9.50, up to 210 cm 16.75, above 20.75)
+
+Only the dearest size fee
+  -- Customers complained about three fees for one sofa.
+  keep the dearest of LENGTH, TAIL, BULKY, PALLET

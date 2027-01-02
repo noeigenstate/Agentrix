@@ -1,0 +1,15 @@
+{
+  "name": "splitbook",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "splitbook": "bin/splitbook.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

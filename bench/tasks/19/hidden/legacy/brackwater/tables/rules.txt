@@ -1,0 +1,136 @@
+# Brackwater: fees, rebates and everything else that changes a bill.
+#
+#   number | code | what it is | when | amount
+#
+# The NUMBER is the turn. This list is sorted for people, the machine goes by number, lowest first, together with the
+# numbers in agreements.txt and exceptions.js. What has a low number is already on the bill when a higher one looks.
+#
+# WHEN      parts divided by ";" must all hold, " or " starts another set of parts
+#   svc service, zone, card customer card, via web/desk/api, pay, cust customer, word voucher, to, from, date,
+#   season month-day, day 1 Monday to 7 Sunday, kg the weight we charge, piecekg heaviest piece, scalekg weight on the
+#   scale, pcs pieces, long longest side in cm, girth in cm, worth declared value, sum the bill so far, opt, kind
+#   =a,b one of them     =a+b all of them     !=a,b none of them     =a..b from a to b, both included    > >= < <= as usual
+# AMOUNT    in BWT, one after the other
+#   4.50                flat                      +0.80/1kg>5         for every 1 kg begun above 5 kg
+#   12%BASE+FSC         share of those lines      zone{1:4.50 *:3.00} depends on the zone, * for the others
+#   worth{100.00:2.90 500.00:3.40 *:4.00}         up to 100.00, up to 500.00, above
+#   ~5 to the nearest 0.05, ~1v down, ~1^ up, ~1= half to even     min max limits after that
+#   = replaces the line     free takes the lines off     dearest leaves only the dearest     least, most for the whole bill
+
+# Size and weight
+# Same door, same signature. Tested in Slateby during June 2021.
+ 365 | BND  | Bundle rebate        | kind=box; pcs>=17; zone=1,2                  | pcs{26:-2 46:-4.5 *:-9}%BASE ~1v
+# One fee for an awkward box is enough. Minutes of 14 May 2023.
+ 340 | LNG+HVY | Only the dearest size fee |                                              | dearest
+# The first few are in the price.
+ 455 | PCS  | Many pieces          | pcs>=10                                      | +1.00/1pcs>9
+# Too thick for the chute.
+ 545 | GRT  | Large girth          | girth>360; zone=1,2                          | 17.30
+# Has to be booked the day before. Confirmed again in September 2020.
+ 500 | TTL  | Tail lift            | piecekg>45; to=00200..00399,09700..09799,13200..13499,20700..20999,27000..27099,30600..30899,34700..34899; via=web | 24.50
+# Above the lifting limit of one person. In the price list since 2022.
+ 165 | HVY  | Heavy piece          | piecekg>23; zone!=3                          | 8.75 +1.80/1piecekg>23
+# Needs the tail lift. Came up at the depot meeting in Westness.
+ 555 | PLL  | Pallets              | kind=pallet                                  | +6.15/1pcs>0
+# Has to be carried by hand through the sorting hall.
+ 255 | LNG  | Over length          | long>=140; via=desk                          | long{180:4.75 220:10.25 250:15.25 *:21.50}
+
+# Goods
+# Watered at the depot, so they say.
+ 530 | PLN  | Living plants        | kind=plant; pcs<=10                          | 4.60
+# Glass may not stand beside batteries. Confirmed again in June 2017.
+ 425 | MXD  | Mixed goods          | kind=plant+battery; zone=1,3                 | 7.80
+# Heated corner of the hall. New since February 2018.
+ 300 | FRS  | Frost cover          | kind=plant; season=11-01.. or kind=plant; season=..02-28 | 3.00
+# In the hot months the vans run their own compressor. Ticket 3383.
+ 325 | HHT  | Summer cooling       | opt=cold; season=06-01..09-15; zone!=2       | 3.80
+# The insulated cage holds six boxes. Ticket 3612.
+ 495 | CLD  | Cooled transport     | opt=cold                                     | 12.80
+# Cages that never come back. Deepshaw had its own figure until 2017.
+ 445 | DPS  | Cage deposit         | kind=glass,plant; pcs>=4                     | 6.40
+# Windows, mirrors, and a greenhouse every spring.
+ 315 | GLS  | Glass                | kind=glass; card!=gold                       | svc{freight:2.90 *:4.00}
+# They roll off the belt. Agreed with the drivers in April 2015.
+ 430 | TYR  | Tyres                | kind=tyre; via=web                           | +1.60/2pcs>0
+# Only when somebody has been told to expect it.
+ 210 | STR  | Carry upstairs       | opt=call+signature; piecekg>15; svc=courier,freight | 4.50
+# Fire brigade rules, printed in yellow.
+ 290 | BTT  | Batteries            | kind=battery                                 | 10.30 +1.20/1pcs>2
+# Posters, mostly.
+ 220 | TTB  | Tubes                | kind=tube; long>60                           | 2.80
+# Contracts, tenders, tickets.
+ 130 | ENV  | Express envelope     | kind=document; svc=courier; kg<=15           | 2.25
+# A letter is still cheaper to handle than a box.
+ 175 | PPR  | Single document      | kind=document; pcs<=1; scalekg<=0.25; via!=api | -1.30
+
+# Places
+# Change of drivers at the halfway inn. First for Garndale only, for everybody since 2021.
+ 405 | TRN  | Trunk route          | from=51500..51699,68900..68999,97800..98799; zone=1; pay!=cod | 18.5%BASE min1.90
+# Forty kilometres for a river ten metres wide.
+ 370 | BRD  | Bridge closure       | from=46200..46299,82900..83699,87600..87899; date=2024-12-16..2025-03-24; via=desk | 2.50
+# Detour while the trunk road is closed.
+ 435 | WRK  | Road works           | to=43900..43999,61700..62599,93100..93199; date=2024-04-29..2024-12-05; pay=account | 0.90
+# Ferry ticket, passed on. Arkwright in accounts signs for this.
+ 420 | ISL  | Island crossing      | to=10400..10599,24600..25099,92500..92699; svc=standard | 13.50 +0.55/1kg>5
+# Out in the morning, there before lunch. Minutes of 15 October 2019.
+ 395 | LCL  | Same district        | from=52600..52799,68800..68899; to=52600..52799,68800..68899 | -12%BASE
+# Snow chains from November, and nobody takes them off before April.
+ 190 | HLL  | Mountain roads       | to=67800..68499,69000..69199; season=11-01.. or to=67800..68499,69000..69199; season=..04-15 | 0.70 +0.35/1pcs>1
+# Half a day for two parcels. On the wall in Hazelbridge there is an older sheet.
+ 520 | RMT  | Remote district      | to=00800..00999,06000..06199,06200..06299,12200..12999,18500..18899,22700..22999,25800..25899,66800..67299,79200..79399,84000..84299,99900..99999; kg>=3 | 13%BASE ~1v min1.60
+
+# Calendar
+# When people are at home, the traffic is as well.
+ 240 | EVN  | Evening delivery     | opt=evening                                  | 8.30
+# Midweek the vans are half empty.
+ 510 | SPR  | Spare capacity       | day=3; svc=standard,freight; pcs<=3          | -7.5%BASE
+# Holiday pay for whoever drives. Looked at in 2022 and left alone.
+ 215 | HLD  | Public holiday       | date=2024-03-06,2024-03-30,2024-06-06,2024-06-11,2026-02-15,2026-06-18,2026-07-18,2026-07-20,2026-09-09; card=none,bronze | 7.20
+# Storage between two tours. Stansfield asked, nobody objected.
+ 120 | WRH  | Night warehouse      | day=5; zone=4,5; kg<=5                       | 1.35
+# Everybody ships before the books close.
+ 275 | QRT  | Quarter end          | season=03-31,06-30,09-30,12-31               | 1.45
+# The weeks before the holidays.
+ 465 | PPK  | Peak season          | season=11-20..12-23                          | 6.5%BASE ~1v min1.20
+# The depot opens for these only. Printed on page 7 of the brochure.
+ 265 | SDY  | Saturday delivery    | opt=saturday; pay=account                    | 4.30 +0.85/1pcs>1
+# The night shift starts on Sunday.
+ 295 | SND  | Sunday posting       | day=7                                        | zone{1:2.00 2:3.40 *:2.40}
+
+# Office
+# Gloves, masks and a second pair of hands. In the price list since 2023.
+ 235 | QRN  | Quarantine           | to=37900..37999,94100..94299,94300..94499; date=2021-02-01..2021-05-22 | 1.00
+# Ten kilometres round by the mill.
+ 205 | DTR  | Bypass works         | to=09500..09699,69000..69199,91600..91699; date=2023-02-14..2023-04-16 | 1.60
+# The clerk types what the customer could have typed. Ask Varley before you change it.
+ 145 | DSK  | Counter service      | via=desk; date=2025-09-21..                  | zone{2:2.05 3:2.00 5:0.70 *:2.20}
+# Free only for the best customers. See the letter of 22 November 2015.
+ 375 | PCK  | Collection           | opt=pickup; card!=gold                       | 5.90
+# For those who stay.
+ 585 | LYL  | Loyalty              | card!=none                                   | card{bronze:-1.5 silver:-4 gold:-11.5 *:0}%BASE ~1v
+# The driver has to wait at the door.
+ 385 | SGN  | Signature            | opt=signature; date=2025-07-18..             | 2.55
+# Somebody prints the label for them. Asked for by the Ormshurst depot in August 2016.
+ 535 | LBL  | Label printing       | via!=api; pcs>=4; date=2025-08-05..          | +0.09/1pcs>0
+# The policy is renewed every January.
+ 490 | INS  | Transport insurance  | opt=insured                                  | 1.35%worth min3.30 max110.00
+# Travels in the locked cage. Ticket 3114, closed in 2021.
+ 475 | GRD  | Valuable goods       | worth>=1000.00; kg<=5                        | 4.50 +2.00/500.00worth>1000.00
+# On everything above, the rebates taken off first.
+1625 | TTX  | Turnover tax         |                                              | 21%sum
+# The pilot refused more than half. Bannister (Lincombe) knows why.
+ 115 | DRG  | Low water            | zone=5; kind=pallet; date=2021-04-27..2021-07-02 | 3.00
+# Collecting the money costs more than posting the bill.
+ 155 | CRD  | Invoice fee          | pay=account; card=none,bronze                | 0.90
+# Half a century, with flags on the vans. The Fairminster office asks about it every May.
+ 110 | JBL  | Jubilee rebate       | svc=standard; pcs>=2; date=2022-04-05..2022-08-14 | -0.50
+# The advertisement says so. Checked with Meremoor after the complaints of 2022.
+1615 | CLN  | Ceiling              | svc=standard,freight; pcs<=2                 | most 40.00
+# The file comes at six and is right. Left over from the 2014 reform, still right.
+ 285 | WWR  | Data exchange rebate | via=api; pcs>=2; zone!=1                     | -0.50
+# Follows the index, six weeks behind. Kershaw worked this out on paper first.
+ 345 | FFL  | Fuel                 |                                              | date{2024-02-29:14.75 2024-04-26:16.5 2024-05-22:14.75 2024-07-26:14.75 2024-09-12:13.5 2024-11-07:13.75 2025-01-15:15.25 2025-03-15:14.75 2025-04-19:13.25 2025-05-31:12.25 2025-06-27:11.5 2025-08-25:12.25 2025-10-08:11.25 2025-12-18:11.75 2026-02-04:12.25 2026-04-03:13.5 2026-05-06:13 2026-06-26:11.25 2026-08-03:10.75 2026-10-12:11.25 *:12.25}%BASE+DSK+LNG+SND ~1v
+# The driver counts, the office counts again. Was done by hand until 2014.
+ 305 | CCD  | Cash on delivery     | pay=cod; zone=1                              | worth{50.00:3.90 250.00:9.40 1000.00:12.65 5000.00:15.40 *:18.90}
+# Kept in the safe until the evening tour leaves. Typed in by Redfearn on a Friday.
+ 390 | CST  | Evening custody      | opt=evening; worth>=600.00; card!=gold       | 4.90
