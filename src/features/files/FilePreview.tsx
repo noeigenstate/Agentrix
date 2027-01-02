@@ -596,13 +596,16 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   else if (text !== null) body = <TextContent key={`${key}:${preview?.revision}`} content={text} />;
   else body = <div className="file-preview-message"><FileText size={28} /><p>{preview?.kind === 'unsupported' ? t(preview.reason) : t('无法预览此文件。')}</p></div>;
 
+  const notice = saveMessage || (onDisk === 'changed' && dirty ? t(CHANGED) : ''), told = notice === t('已保存') || notice === t('已自动保存');
+  // Nothing saves itself while the file on disk is another one or the last save failed: then the text is called unsaved with auto save on, too.
+  const stuck = dirty && (onDisk !== 'same' || !!notice && !told);
   const status = markdown && mode === 'preview' ? t(dirty ? '预览 · 未保存' : 'Markdown 预览')
-    : editing ? loading ? t('正在读取文件…') : readOnly ? t('只读文件') : saving ? t('编辑模式 · 保存中…') : autoSave ? t('编辑模式 · 自动保存')
+    : editing ? loading ? t('正在读取文件…') : readOnly ? t('只读文件') : saving ? t('编辑模式 · 保存中…') : autoSave && !stuck ? t('编辑模式 · 自动保存')
       : dirty ? t('编辑模式 · 未保存，{key} 保存', { key: commandShortcut('S') }) : t('编辑模式')
       : t(preview?.kind === 'image' ? '图片预览' : preview?.kind === 'video' ? '视频预览' : preview?.kind === 'html' ? '网页预览' : '文本预览');
+  const standing = status + (editing && conflictCount ? t(' · {count} 处冲突', { count: conflictCount }) : '');
   // The question, asked again from the line that tells of the change.
   const choose = dirty && onDisk !== 'same' && <button className="text-button" disabled={saving} onClick={() => void save()}>{t('选择保留哪一份')}</button>;
-  const notice = saveMessage || (onDisk === 'changed' && dirty ? t(CHANGED) : '');
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
     <div className="file-tabs">
       <button className="terminal-tab" onClick={onClose}><ChatsCircle size={16} />{t('返回对话')}</button>
@@ -610,9 +613,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
         {dirty && <i className="file-tab-dirty" role="img" aria-label={t('未保存')} title={t('未保存')} />}
         <button className="icon-button" title={t('关闭文件预览')} aria-label={t('关闭文件预览')} onClick={onClose}><X size={16} /></button>
       </div>
-      <span className={`preview-readonly ${editing && (dirty || conflictCount) ? 'is-dirty' : ''}`} role="status">
-        {status}{editing && conflictCount ? t(' · {count} 处冲突', { count: conflictCount }) : ''}
-      </span>
+      <span className={`preview-readonly ${editing && (dirty || conflictCount) ? 'is-dirty' : ''}`} role="status" title={standing}>{standing}</span>
     </div>
     <div className="file-preview-toolbar"><span title={filePath}>{filePath.split('/').join('  /  ')}</span><div>
       {preview?.kind === 'image' && <div className="image-controls">
@@ -641,7 +642,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     </div></div>
     {body}
     {onDisk === 'missing' ? <div className="editor-message editor-error" role="status">{t(MISSING)}{choose}</div>
-      : notice && (notice === t('已保存') || notice === t('已自动保存')
+      : notice && (told
       ? <div className="editor-message" role="status">{notice}</div>
       : <div className="editor-message editor-error" role="status">{notice}{choose || <button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button>}</div>)}
     {unsureLines && <div className="editor-message" role="status">
@@ -655,7 +656,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       setPageInput(String(page));
       if (pageInput) goTo(page);
     }}>
-      <span>{t('分段读取 · 编辑仅影响当前段')}</span>
+      <span title={t('分段读取 · 编辑仅影响当前段')}>{t('分段读取 · 编辑仅影响当前段')}</span>
       <button type="button" className="preview-option" disabled={!hasPrevious || loading || saving} onClick={() => goTo(1)}>{t('首页')}</button>
       <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!hasPrevious || loading || saving} onClick={() => goTo('previous')}><CaretLeft size={16} /></button>
       <label>{t('第')} <input aria-label={t('文件页码')} type="number" min={1} max={textPage.count} value={pageInput} onChange={event => setPageInput(event.target.value)} />

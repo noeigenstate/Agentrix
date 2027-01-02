@@ -1019,13 +1019,27 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
   return { visible, open: () => setOpened(true), close, raw, toggle: () => setRaw(!raw), busy, refreshed, act };
 }
 
+// The names of these projects, as main has them when they are asked for; none until it answers.
+function useProjectNames(ids: string[]) {
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map()), key = ids.join('\n');
+  useEffect(() => {
+    if (!key) return;
+    let alive = true;
+    void window.agentrix?.getState?.().then(state => { if (alive && state.ok) setNames(new Map(state.value.projects.map(({ id, name }) => [id, name]))); }, () => {});
+    return () => { alive = false; };
+  }, [key]);
+  return ids.flatMap(id => names.get(id) ?? []);
+}
+
 // The app is about to quit or to install an update: main asks once about what is not saved here (editor-guard.cjs) and waits for the answer. The dialog's own
 // question asks it, or that of the role editor open over it. Either answer only takes the question away: a later one can still keep the app, and the changes with it.
-// Other projects' right columns may hold unsaved changes too: the window asks for them as well.
-function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<typeof usePanels>, roles: ReturnType<typeof useRoleActions>, clear: () => void, projectId?: string) {
+// Other projects' right columns may hold unsaved changes too: the window asks for them as well, and names every project whose changes would go.
+type QuitDraft = ReturnType<typeof useDraft> & { memoryUnsaved: boolean };
+function useQuitQuestion(draft: QuitDraft, panels: ReturnType<typeof usePanels>, roles: ReturnType<typeof useRoleActions>, clear: () => void, projectId?: string) {
   const bridge = (): Window['agentrix'] | undefined => window.agentrix;
   const [editorDirty, setEditorDirty] = useState(false), [asked, setAsked] = useState(false), pending = useRef<string | null>(null), from = useRef<HTMLElement | null>(null);
-  const unsaved = draft.hasDrafts || editorDirty || unsavedProjects().some(id => id !== projectId), shown = asked && (!!roles.editor || draft.discardShown);
+  const others = unsavedProjects().filter(id => id !== projectId);
+  const unsaved = draft.hasDrafts || editorDirty || others.length > 0, shown = asked && (!!roles.editor || draft.discardShown);
   const answer = (accepted: boolean) => {
     const id = pending.current;
     pending.current = null;
@@ -1052,7 +1066,12 @@ function useQuitQuestion(draft: ReturnType<typeof useDraft>, panels: ReturnType<
   }, []);
   // Whatever else takes the question away, a save or another change, is no leave to go.
   useEffect(() => { if (asked && !shown) answer(false); }, [asked, shown]);
-  return { shown, keep, discard, from: from.current, setEditorDirty };
+  const here = draft.unsaved.project > 0 || draft.memoryUnsaved || editorDirty && draft.scope === 'project';
+  const template = draft.unsaved.template > 0 || editorDirty && draft.scope === 'template';
+  const ids = shown ? [...(here && projectId ? [projectId] : []), ...others] : [], names = useProjectNames(ids);
+  const lost = ids.length && !names.length ? [] : [...names, ...(template ? [t('我的默认模板')] : [])];
+  return { shown, keep, discard, from: from.current, setEditorDirty, lost: lost.length ? t('未保存的修改在：{names}。', { names: listed(lost) }) : null,
+    discardWord: t(ids.length + Number(template) > 1 ? '放弃全部修改' : '放弃修改') };
 }
 
 // The window goes and a shared draft stays: with no editor open over it, without the template's part, and only while it holds a change.
@@ -1270,12 +1289,14 @@ function DialogStrip({ state }: DialogPart) {
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={16} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refused && <div className="seats-banner is-bad" role="alert"><Prohibit size={16} aria-hidden="true" /><span>{refused}</span></div>}
-      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '有改动还没保存')}><Warning size={16} aria-hidden="true" />
-        <span>{(!slow || asks) && t(quit.shown || slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
+      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '有改动还没保存')}
+        aria-describedby="seats-discard-words"><Warning size={16} aria-hidden="true" />
+        <span id="seats-discard-words">{(!slow || asks || quit.shown) && t(quit.shown || slow || memoryUnsaved ? '关闭会丢掉未保存的修改。' : '有改动还没保存，要保存后再关闭吗？')}
           {!slow && memoryUnsaved && t('团队记忆里写到一半的内容，请先到「团队记忆」里保存。')}
-          {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
+          {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}
+          {quit.shown && quit.lost && <b className="seats-lost">{quit.lost}</b>}</span>
         {!quit.shown && !slow && !memoryUnsaved && <button type="button" className="seats-btn" data-save-close disabled={dirty && blocked} onClick={saveAndClose}>{t('保存并关闭')}</button>}
-        <button type="button" className="seats-btn" data-discard onClick={quit.shown ? quit.discard : discard}>{t(slow && !quit.shown ? '直接关闭' : '放弃修改')}</button>
+        <button type="button" className="seats-btn" data-discard onClick={quit.shown ? quit.discard : discard}>{quit.shown ? quit.discardWord : t(slow ? '直接关闭' : '放弃修改')}</button>
         <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow && !quit.shown ? '继续等' : '继续编辑')}</button></div>}
       {batch?.reset && <div className="seats-banner" role="status" data-reset-notice><span>{t('草稿已恢复默认设置')}</span>
         <button type="button" className="seats-btn" data-reset-undo onClick={state.roles.undo}>

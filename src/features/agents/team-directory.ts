@@ -8,7 +8,7 @@ import { callModelName } from '../../shared/call-model-name';
 import { knownTime } from '../../shared/time.ts';
 import { memberMark, stuckMinutes, timeRuns, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
-import { callSeatRole } from './routing-seats.ts';
+import { callRoleName, callSeatRole } from './routing-seats.ts';
 import { isLiveRow, leftOpenStep, stoppedEnd, type MemberWindowRequest } from './member-window.ts';
 import { followSeats } from './routing-store.ts';
 import type { CallRow } from './subagent-splits.ts';
@@ -48,7 +48,7 @@ export const leadPresence = (info: SeatsInfo | null | undefined): MemberPresence
 export const roleTitle =(role: Pick<TeamRole, 'name' | 'source'>, t: Translate) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
 
 // The seat a call belongs to: its declared role when the team has it; a call outside the enabled team is a temporary member under its recorded
-// role name, and a call that names no role (an in-session helper) under its model's name.
+// role name (a built-in one in the language shown), and a call that names no role (an in-session helper) under its model's name.
 function seatOf(row: CallRow, roles: readonly TeamRole[], t: Translate) {
   const { item } = row;
   if (!item.seat) {
@@ -57,7 +57,7 @@ function seatOf(row: CallRow, roles: readonly TeamRole[], t: Translate) {
   }
   const { role } = callSeatRole(roles, item), known = roles.find(candidate => candidate.id === role.id);
   if (known && !item.offTeam) return { seat: known.id, name: roleTitle(known, t), temporary: false };
-  return { seat: `temporary:${role.id}`, name: item.seatName ?? routingRoleName(role.name, t), temporary: true };
+  return { seat: `temporary:${role.id}`, name: callRoleName(role, t), temporary: true };
 }
 
 // The member a called model's row belongs to, by the team it was drawn with (the Agent tab's model list and the chip open its window by it).

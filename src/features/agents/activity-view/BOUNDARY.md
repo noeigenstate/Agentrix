@@ -1,7 +1,7 @@
 # Boundary: Activity view
 
 The right column of the expanded project, with one lead as with two positions: who of the team works on what and for how long, who waits for the owner or is stuck,
-who stands by, and always at its foot how full each account is. Below 1200px it lies over the conversation.
+who stands by, who is offline, and always at its foot how full each account is. Below 1200px it lies over the conversation.
 Its settings open behind a button, left of the column over the conversation; the routing dialog's module supplies them, and this one the usage in them.
 There each account on a plan is a row of a table, 5 hours and the week its columns; what they do not hold, its run mode, API spend and notices are short rows under it. An allowance split by model (`usage.quotaGroup`) shows the groups of the models the project runs.
 ## Owns
@@ -38,7 +38,7 @@ There each account on a plan is a row of a table, 5 hours and the week its colum
 - The usage is only read — test: `tests/boundary-activity-pane.test.cjs` › "the usage only reads the main process"
 - A quota update refreshes only that project's usage — test: `tests/native-session-ui.test.cjs` › "a quota change reported for one project makes only that project’s usage card read again"
 - No agent, in any run mode, shows this round's or this conversation's token counts — test: `tests/activity-route.test.cjs` › "no CLI shows round or conversation token rows, and the limits and other rows stay"
-- Whoever works stands with what it works on and a clock, whoever needs the owner apart with the shared word, the rest in one line; a click leads to a lead's conversation, a member's window or the stuck dialog — test: `tests/team-work.test.cjs` › "who waits for the owner, is stuck or waits for room stands apart with the shared word and no clock; an offline member stands by and says why"; test: `tests/team-column.test.cjs` › "a click leads to a lead’s conversation, a member’s window, or for a stuck one the dialog that ends its task or waits"
+- Whoever works stands with what it works on and a clock, whoever needs the owner apart with the shared word, the rest in one line, those offline apart from those standing by; a click leads to a lead's conversation, a member's window or the stuck dialog — test: `tests/team-work.test.cjs` › "who waits for the owner, is stuck or waits for room stands apart with the shared word and no clock; an offline one is headed as offline and says why"; test: `tests/team-column.test.cjs` › "a click leads to a lead’s conversation, a member’s window, or for a stuck one the dialog that ends its task or waits"
 - What main says again draws nothing again — test: `tests/team-work.test.cjs` › "what main says again is the same list, so nothing of it is drawn again"
 - A working member's hammer moves in steps of 40 ms, on an HTML box round its icon, by the one timer that moves the spinner (`PACED`, `src/shared/seen.ts`): between two steps nothing runs for it, and unseen or with motion off it is still — test: `tests/member-working-rest.test.cjs` › "the working hammer moves with the other paced marks, a whole step of 40 ms at a time"
 - The panel's words stand 24px from both edges, with a scroll bar or without — test: `tests/activity-pane-gutter.test.cjs` › "both sides of the panel have the same gap, and a scroll bar stands inside it"

@@ -17,7 +17,7 @@ import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { exactCount } from './Metric';
 import { leftOpenStep, openStepWord, stoppedEnd } from './member-window.ts';
 import { wakeAt } from '../../shared/useNow.ts';
-import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
+import { callRoleName, callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
 import { followSeats } from './routing-store.ts';
 import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import {
@@ -337,7 +337,7 @@ function teamTask({ row, roles, info, now, labels, heading, model, onOpen }: {
   const routingNote = verdict === 'mismatch' || verdict === 'unknown' && (item.endedAt != null || item.state === 'done') ? t(VERDICTS[verdict]) : null;
   // A temporary replica sits in its base seat's group; its line names it with its number (开发 #2), or just #2 under the group's heading.
   const { role, inferred } = callSeatRole(roles, item), replica = replicaOfSeat(item.seat);
-  const seat = formatReplicaName(item.seatName ?? routingRoleName(role.name, t), replica);
+  const seat = formatReplicaName(callRoleName(role, t), replica);
   const showName = !heading || (item.seatName && item.seatName !== heading);
   const specialty = item.specialty;
   const specialtyRole = specialty && (info?.currentRoles ?? info?.roles ?? roles).find(role => role.id === specialty);
@@ -428,10 +428,10 @@ export function CallsCard({ calls, terminalId, terminals, opener }: {
     return <section className="activity-card activity-calls" aria-label={t('调用的模型')}>
     {nothing && <p className="activity-empty">{t('还没有调用其他模型。总指挥分派任务后，会显示在这里。')}</p>}
     {!empty && <ul className="activity-call-groups">
-      {team ? roleGroups(roles, groups.flatMap(group => group.rows), selectedRoles).map(({ role, rows, offTeam, recordedName }) => {
+      {team ? roleGroups(roles, groups.flatMap(group => group.rows), selectedRoles).map(({ role, rows, offTeam }) => {
         const entries = rows.map(row => ({ row, model: modelOf(row) }));
         const key = JSON.stringify([role.id, offTeam]), RoleMark = roleIconOf(role.id);
-        const name = role.source === 'custom' || recordedName && !role.source ? role.name : routingRoleName(role.name, t);
+        const name = callRoleName(role, t);
         return <li key={key} className="agent-team-group" data-role={role.id} data-off-team={offTeam || undefined}>
           <h4 className="agent-team-heading">
             <span className="activity-row-icon"><RoleMark size={16} aria-hidden="true" /></span>

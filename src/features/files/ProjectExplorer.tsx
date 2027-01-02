@@ -1,6 +1,5 @@
 import { Activity, createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode,
   type RefObject, type SetStateAction, type UIEvent } from 'react';
-import { flushSync } from 'react-dom';
 import {
   ArrowsInLineVertical, ArrowClockwise,
   CaretDown, CaretRight, ChatCircleText, Folder, FolderOpen, GitBranch, ListChecks, UsersThree,
@@ -10,6 +9,7 @@ import type { DirectoryListing, FileEntry, Project } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
 import { isCache, isQuiet } from './entry-noise';
 import { moveInMenu, useExplorerFileActions } from './ExplorerFileActions';
+import { focusRow } from './list-focus.ts';
 import { useTreeReveal } from './tree-reveal.ts';
 import { addPage, foregroundPoll, listingKey } from './explorer-poll.ts';
 import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
@@ -50,11 +50,7 @@ function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, di
   } else return;
   event.preventDefault();
   event.stopPropagation();
-  if (!target) return;
-  // The row is drawn as the Tab stop before it takes the focus: away from the view it is not.
-  const path = target.getAttribute('data-node-path')!;
-  flushSync(() => setStop(path));
-  target.focus();
+  if (target) focusRow(target, setStop);
 }
 
 // With the focus on the tree itself (a click beside its rows) these keys go to the row that is its Tab stop.
@@ -369,7 +365,7 @@ export function ProjectExplorer({ project, questions, talk, foot,
     // An open folder stays open under its new name, and so do the folders open in it.
     opened.current = opened.current.map(path => path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path);
     onExpandedChange(opened.current);
-  }, path => showPath(path, true));
+  }, path => showPath(path, true), setTabStop);
   useFarRows(files.tree);
   useEffect(() => { if (changeRevision) { reread(); setGitRevision(value => value + 1); } }, [changeRevision]);
   // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.

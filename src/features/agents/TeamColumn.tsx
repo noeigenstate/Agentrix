@@ -51,7 +51,7 @@ function useWork({ projectId, terminal, terminals, work: tasks }: ColumnProps) {
   const stuck = useStuckDialog(projectId, members);
   // A lead's row leads to its conversation, a stuck member's to what the owner can do about it, any other's to its window.
   const show = (id: string, button: HTMLElement) => {
-    const lead = work && [...work.working, ...work.pressing, ...work.standby].find(person => person.id === id)?.lead, member = members.find(({ seat }) => seat === id);
+    const lead = work && [...work.working, ...work.pressing, ...work.standby, ...work.offline].find(person => person.id === id)?.lead, member = members.find(({ seat }) => seat === id);
     if (lead) { if (lead === 'only') setActiveTerminal(projectId, terminal.id); else showPosition(projectId, lead); }
     else if (member?.status === 'stuck') stuck.open(member, button); else if (member) openMemberWindow(memberRequest(projectId, member, button));
   };

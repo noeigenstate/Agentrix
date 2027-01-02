@@ -116,6 +116,17 @@ test('the Orchestrator’s idle line names its model by its catalog label, as ev
   assert.equal(indicator(html, '总指挥')[1], '待命 · Opus 5 (1M)');
 });
 
+test('a lead that never started wears the mark of its configured model’s program, and its role’s until the team is read', async t => {
+  stubWindow(t); slots = [];
+  const info = { ...seats, effective: { lead: { model: 'gpt-6.1-sol', effort: 'high' } }, current: null }, { TeamDirectory } = source('features/agents/TeamDirectory.tsx');
+  window.agentrix.routingSeats = () => (read = Promise.resolve(info));
+  const project = { id: `display-${++projects}`, name: 'P', terminals: [] };
+  const draw = () => { cursor = 0; return renderToStaticMarkup(React.createElement(TeamDirectory, { project, previewOpen: false, onShowRoom: async () => true })); };
+  const avatar = () => draw().match(/team-member-avatar"[^>]*>(.*?)<\/span>/)[1];
+  assert.match(avatar(), /data-icon="GitBranch"/); await read;
+  assert.match(avatar(), /agent-brand-codex/);
+});
+
 test('in the stuck dialog 再等等 is a secondary button, as tall as the two ends and on the left', t => {
   stubWindow(t);
   const { StuckDialog } = source('features/agents/StuckDialog.tsx');

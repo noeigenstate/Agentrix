@@ -20,7 +20,7 @@ const painted = {
     '.seats-review-scroll', '.seats-role-editor-body', '.seats-role-fields :is(input:not([type="checkbox"]), textarea)'],
   'src/features/team-memory/team-memory.css': ['.tm-panel', '.tm-form > :is(input, textarea)'],
   'src/features/workspace/workspace.css': ['.grid-area', '.recent-projects ul', '.ssh-auth-message'],
-  'src/features/owner-questions/owner-questions.css': ['.column-questions'],
+  'src/features/owner-questions/owner-questions.css': ['.column-questions', '.owner-question-body'],
   'src/shared/styles/styles.css': ['.dropdown'], 'src/shared/Select.css': ['.select-menu'],
 };
 // A scroller whose colour another rule paints.

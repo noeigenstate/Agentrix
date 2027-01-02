@@ -6,7 +6,7 @@ import { keepUnchanged } from '../../shared/keep-unchanged.ts';
 import { useClock } from './subagent-splits.ts';
 import type { Person, TeamWork } from './team-work.ts';
 
-// What the right column shows of the team (team-work.ts): who works on what and for how long, who waits for the owner or is stuck, and who stands by.
+// What the right column shows of the team (team-work.ts): who works on what and for how long, who waits for the owner or is stuck, who stands by and who is offline.
 
 type Show = (id: string, button: HTMLElement) => void;
 // language: not read here; the words drawn inside follow it, so a list that skips its render must not skip a change of it.
@@ -54,17 +54,29 @@ function Fold({ word, count, open, toggle, children }: { word: string; count: nu
     <b>{word}</b><span className="team-fold-count">{count}</span>{children}<Caret size={14} aria-hidden="true" /></button>;
 }
 
-export const TeamWorkList = memo(function TeamWorkList({ work: { working, pressing, standby }, ...listed }: { work: TeamWork } & Listed) {
-  const [folded, setFolded] = useState(false), [named, setNamed] = useState(false);
-  if (!working.length && !pressing.length) return <section className="team-work-part"><h4>{t('全员待命')}</h4><People people={standby} label={t('全员待命')} {...listed} /></section>;
+// Those with nothing to do: folded to one line of names while others work.
+function RestPart({ part, word, people, open, toggle, ...listed }: { part: string; word: string; people: readonly Person[]; open: boolean; toggle: () => void } & Listed) {
+  return <section className="team-work-part" data-part={part}>
+    <Fold word={word} count={people.length} open={open} toggle={toggle}>
+      {!open && <span className="team-fold-names">{people.map(({ name }) => name).join(t('、'))}</span>}</Fold>
+    {open && <People people={people} label={word} {...listed} />}</section>;
+}
+
+export const TeamWorkList = memo(function TeamWorkList({ work: { working, pressing, standby, offline }, ...listed }: { work: TeamWork } & Listed) {
+  const [folded, setFolded] = useState(false), [named, setNamed] = useState(false), [away, setAway] = useState(false);
+  if (!working.length && !pressing.length) {
+    const rest = t(offline.length ? '待命' : '全员待命');
+    return <>
+      {standby.length > 0 && <section className="team-work-part" data-part="standby"><h4>{rest}</h4><People people={standby} label={rest} {...listed} /></section>}
+      {offline.length > 0 && <section className="team-work-part" data-part="offline"><h4>{t('离线')}</h4><People people={offline} label={t('离线')} {...listed} /></section>}
+    </>;
+  }
   return <>
     {working.length > 0 && <section className="team-work-part" data-part="working">
       <Fold word={t('工作中')} count={working.length} open={!folded} toggle={() => setFolded(!folded)} />
       {!folded && <People people={working} label={t('工作中')} {...listed} />}</section>}
     {pressing.length > 0 && <section className="team-work-part" data-part="pressing"><People people={pressing} label={t('等待处理')} {...listed} /></section>}
-    {standby.length > 0 && <section className="team-work-part" data-part="standby">
-      <Fold word={t('待命')} count={standby.length} open={named} toggle={() => setNamed(!named)}>
-        {!named && <span className="team-fold-names">{standby.map(({ name }) => name).join(t('、'))}</span>}</Fold>
-      {named && <People people={standby} label={t('待命')} {...listed} />}</section>}
+    {standby.length > 0 && <RestPart part="standby" word={t('待命')} people={standby} open={named} toggle={() => setNamed(!named)} {...listed} />}
+    {offline.length > 0 && <RestPart part="offline" word={t('离线')} people={offline} open={away} toggle={() => setAway(!away)} {...listed} />}
   </>;
 });

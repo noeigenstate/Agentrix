@@ -1,12 +1,12 @@
 // One native GUI check at a time across workers (AGENTS.md): wrap each Electron launch, or a whole run of suites, in withGuiLock.
-// The lock is a file created exclusively under .test-output; a long run keeps it fresh, and one untouched for 20 minutes was left by a crashed run.
+// The lock is a file created exclusively under .test-output; a run touches it every minute, and one untouched for 5 was left by a crashed run.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const output = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.test-output');
 const LOCK = path.join(output, 'gui-probe.lock');
-const STALE = 20 * 60 * 1000;
+const STALE = 5 * 60 * 1000;
 
 // A holder's child processes (a smoke started by ci-preflight's GUI step) inherit AGENTRIX_GUI_LOCK, the held lock's text:
 // they already own the GUI, and waiting on their parent's lock, which it keeps fresh, would never end.

@@ -6,6 +6,7 @@ import type { FileEntry, FileProgress, Project, Result } from '../../shared/type
 import { t } from '../../shared/i18n';
 import { showModalHeld } from '../../shared/held-turns.ts';
 import { changeFile } from './file-change.ts';
+import { closeDeleted, followRename, placesBeside } from './list-focus.ts';
 
 type Edit = { kind: 'file' | 'directory' | 'rename'; directory: string; entry?: FileEntry };
 const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
@@ -50,12 +51,21 @@ export function EditDialog({ edit, save, close, failedLater }: { edit: Edit; sav
 }
 
 export function useExplorerFileActions(project: Project, changed: (directory?: string) => void, select: (path: string) => void,
-  removed: (paths: string[]) => void, renamed: (oldPath: string, newPath: string) => void, showFolder: (path: string) => void) {
+  removed: (paths: string[]) => void, renamed: (oldPath: string, newPath: string) => void, showFolder: (path: string) => void,
+  setTabStop: (path: string) => void) {
   const tree = useRef<HTMLDivElement>(null), menuElement = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const anchor = useRef<string>('');
   const [menu, setMenu] = useState<{ x: number; y: number; entry: FileEntry; targets: string[] } | null>(null);
   const [edit, setEdit] = useState<Edit | null>(null);
+  // A row just renamed, and where the focus goes as it leaves the list: looked for once the dialog is gone, which gives the old row the focus back.
+  const leaving = useRef<{ from: string; places: string[] } | null>(null);
+  useEffect(() => {
+    const row = leaving.current;
+    if (edit || !row) return;
+    leaving.current = null;
+    return tree.current ? followRename(tree.current, row.from, row.places, setTabStop) : undefined;
+  }, [edit]);
   const [message, setMessage] = useState('');
   const [progress, setProgress] = useState<FileProgress>(null);
   useEffect(() => {
@@ -132,8 +142,9 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
   });
   const touching = (paths: string[]) => ({ projectId: project.id, paths, local: project.kind !== 'ssh' });
   const remove = (paths: string[]) => run(async () => {
+    const places = placesBeside(tree.current, paths);
     const { deleted } = await changeFile(touching(paths), () => unwrap(window.agentrix.deleteEntries(project.id, paths)), result => !!result.deleted.length);
-    removed(deleted); setSelected([]);
+    closeDeleted(tree, deleted, places, setTabStop, () => { removed(deleted); setSelected([]); });
   });
   // A link's row opens what it names, as the popup does: a folder in its own place in the tree. Main refuses one that leaves the project.
   const linkAsked = useRef(0);
@@ -181,7 +192,11 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     const result = await (edit.kind === 'rename'
       ? changeFile(touching([edit.entry!.path]), () => unwrap(window.agentrix.renameEntry(project.id, edit.entry!.path, name)))
       : unwrap(window.agentrix.createEntry(project.id, edit.directory, name, edit.kind)));
-    if (edit.kind === 'rename') renamed(edit.entry!.path, result.path);
+    if (edit.kind === 'rename') {
+      const from = edit.entry!.path;
+      if (result.path !== from) leaving.current = { from, places: [result.path, ...placesBeside(tree.current, [from])] };
+      renamed(from, result.path);
+    }
     setSelected([result.path]); anchor.current = result.path;
     if (edit.kind === 'file') select(result.path);
     changed(edit.directory);

@@ -254,7 +254,8 @@ type EditorProps = {
   // What the dialog says about model lists that could not be read.
   listNotes?: ReactNode;
   // The app is about to go and asks about unsaved changes, from: what had the focus then; onDirty tells whether the editor holds any.
-  quit?: { keep: () => void; discard: () => void; from: HTMLElement | null }; onDirty?: (dirty: boolean) => void;
+  // lost: where the changes are that would go with it, and discardWord: what gives them all up.
+  quit?: { keep: () => void; discard: () => void; from: HTMLElement | null; lost: string | null; discardWord: string }; onDirty?: (dirty: boolean) => void;
 };
 type Shown = 'name' | 'description';
 type Form = {
@@ -393,13 +394,15 @@ function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; 
   </section>;
 }
 
-function EditorFooter({ editor, discard, keep, requestClose, prompt, close }: {
+function EditorFooter({ editor, discard, keep, requestClose, prompt, close, quit }: {
+  quit: EditorProps['quit'];
   editor: ReturnType<typeof useEditor>; close: () => void; discard: boolean; keep: () => void; requestClose: () => void; prompt: RefObject<HTMLDivElement | null>;
 }) {
-  if (discard) return <footer><div ref={prompt} className="seats-banner is-warn seats-editor-discard" role="alertdialog" aria-label={t('放弃未保存的修改？')}>
-    <Warning size={14} aria-hidden="true" /><span>{t('关闭会丢掉未保存的修改。')}</span>
+  if (discard) return <footer><div ref={prompt} className="seats-banner is-warn seats-editor-discard" role="alertdialog" aria-label={t('放弃未保存的修改？')}
+    aria-describedby="role-discard-words">
+    <Warning size={14} aria-hidden="true" /><span id="role-discard-words">{t('关闭会丢掉未保存的修改。')}{quit?.lost && <b className="seats-lost">{quit.lost}</b>}</span>
     <button type="button" className="seats-btn" onClick={keep}>{t('继续编辑')}</button>
-    <button type="button" className="seats-btn" onClick={close}>{t('放弃修改')}</button>
+    <button type="button" className="seats-btn" onClick={close}>{quit?.discardWord ?? t('放弃修改')}</button>
   </div></footer>;
   return <footer><div className="seats-editor-actions">
     <button type="button" className="seats-btn" onClick={requestClose}>{t('取消')}</button>
@@ -448,7 +451,7 @@ export function RoleEditor(props: EditorProps) {
         <SharedRules />
         {!locked && form.tried > 0 && team && <p role="status" className="seats-role-error">{routingError(team)}</p>}
       </div>
-      <EditorFooter editor={editor} close={leave} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />
+      <EditorFooter editor={editor} close={leave} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} quit={props.quit} />
     </div>
   </div>;
 }

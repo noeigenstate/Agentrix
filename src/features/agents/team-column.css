@@ -3,11 +3,18 @@
 /* A scroll bar stands in the 24px beside the words, so no column moves as it comes. */
 .team-pane-list { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 -24px 0 calc(-1 * var(--space-2)); padding: 0 18px 0 0;
   overflow: hidden scroll; overscroll-behavior: contain; background: var(--bg-aside); }
-/* Left of the column, over the conversation: their lower end stays above the message box (one line of it), they grow upward to the line of the project's own buttons, and scroll inside. */
+/* Left of the column, over the conversation: they grow upward to the line of the project's own buttons, and scroll inside. */
 .team-settings { container: activity / inline-size; position: absolute; bottom: 96px; right: calc(100% + var(--space-3)); display: flex; flex-direction: column;
   box-sizing: border-box; width: 388px; max-height: calc(100% - 144px); padding: var(--space-4) 24px; border: 1px solid var(--hairline);
   border-radius: var(--radius-panel); outline: 0; background: var(--bg-card); box-shadow: var(--shadow-dialog);
   --btn-fill: transparent; --btn-over: var(--bg-hover); }
+/* Their lower end stays above the message box, however tall it is and whatever stands under it: the box is an anchor (styles.css), and being fixed they can be
+   placed by it, which an element inside the column cannot. With no box on screen they end 96px above the column's end. */
+.activity-pane { anchor-name: --team-pane; }
+@container project-slot (width > 751px) {
+  .team-settings { position: fixed; top: calc(anchor(--team-pane top) + 48px); right: calc(anchor(--team-pane left) + var(--space-3));
+    bottom: calc(anchor(--chat-input top, calc(anchor(--team-pane bottom) + 72px)) + var(--space-6)); align-self: end; max-height: stretch; }
+}
 /* With no room beside the column they lie over it, its head and its last line left free. */
 @container project-slot (max-width: 751px) { .team-settings { right: var(--space-2); width: min(388px, 100% - 2 * var(--space-2)); } }
 .team-settings > .team-pane-list { padding-left: var(--space-2); background: var(--bg-card); }

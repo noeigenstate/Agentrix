@@ -1,11 +1,12 @@
-/* The questions that wait for the owner, at the top of the left column over the content of its tab: half the column at the most, scrolling in themselves. Their
+/* The questions that wait for the owner, at the top of the left column over the content of its tab: half the column at the most. The open
+   one gives way and scrolls in itself, so the lines of the others stay in sight; only where they leave it less than 120px do the cards scroll together. Their
    fills keep the tabs' 16px from the sidebar's edges, the scroll bar's 6px inside that gap. */
 .column-questions { display: flex; flex: none; flex-direction: column; gap: var(--space-2); max-height: 50%; padding: var(--space-1) 2px var(--space-4) var(--space-2);
   overflow-y: scroll; overscroll-behavior: contain; border-bottom: 1px solid var(--divider); background: var(--bg-sidebar); }
 .owner-question { flex: none; min-width: 0; border-radius: var(--radius-panel); background: var(--bg-card); transition: opacity var(--motion-enter) var(--ease-out); }
-.owner-question.is-open { box-shadow: inset 3px 0 0 var(--warning); }
+.owner-question.is-open { display: flex; flex: 0 1 auto; flex-direction: column; box-sizing: border-box; min-height: 120px; padding-bottom: var(--space-3); box-shadow: inset 3px 0 0 var(--warning); }
 .owner-question.is-leaving { opacity: 0; }
-.owner-question h3 { margin: 0; }
+.owner-question h3 { flex: none; margin: 0; }
 .owner-question-line { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 40px; padding: 0 var(--space-4); border: 0; border-radius: inherit;
   background: transparent; color: var(--text-2); font: var(--fw-regular) var(--fs-ui)/var(--lh-ui) var(--font-ui); text-align: left; }
 .owner-question h3 { border-radius: inherit; }
@@ -18,7 +19,9 @@
 .owner-question-line > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 :is(.owner-question, .owner-question-line):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 
-.owner-question-body { padding: 0 var(--space-4) var(--space-3); }
+/* Painted, as every scroller of words, so it leaves the card's amber edge and its round corners free. At each side of the words 12px are free in it: as far an
+   option's ground goes past them. */
+.owner-question-body { min-height: 0; margin-left: var(--space-1); padding: 0 var(--space-3); overflow-y: scroll; background: var(--bg-card); }
 .owner-question-text { color: var(--text-2); font-size: var(--fs-body); overflow-wrap: anywhere; }
 /* One text, not a list of messages: their space (.conversation-feed) would come on top of the lead's own. */
 .owner-question .owner-question-text { display: block; }

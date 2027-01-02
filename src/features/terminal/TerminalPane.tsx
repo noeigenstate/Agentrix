@@ -14,6 +14,7 @@ import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
 import { FILE_POSITION } from '../../shared/file-position.ts';
+import { leftToColumn } from '../../shared/column-focus.ts';
 
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
@@ -539,10 +540,13 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     terminal.options.fontSize = fontSize;
     connection.current?.fit();
   }, [fontSize]);
+  const opened = useRef<boolean | null>(null);
   useEffect(() => {
+    const before = opened.current;
+    opened.current = focused;
     if (focused && sessionId) {
       const frame = requestAnimationFrame(() => {
-        if (!term.current) return;
+        if (!term.current || leftToColumn(before)) return;
         // ResizeObserver fits after reveal settles; fitting while xterm is still paused can leave its viewport a row behind.
         // Selecting a split through its controls, or with the press that opened its menu, must leave the keyboard there.
         if (!menuRef.current && !host.current?.closest('.terminal-split')?.contains(document.activeElement)) term.current.focus();

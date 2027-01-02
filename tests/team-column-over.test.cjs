@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { appView } = require('./helpers/app-view.cjs');
 const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { assertRule, readCss } = require('./helpers/css-rules.cjs');
 const columns = require('../src/features/agents/team-column.ts');
 
 const none = () => null, fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]), icons = new Proxy({}, { get: () => none });
@@ -89,4 +90,12 @@ test('the project’s menu button says that it opens a menu, and whether it is o
   const said = () => { const { type, props } = menu(), button = type(props).props; return [button['aria-label'], button['aria-haspopup'], button['aria-expanded']]; };
   assert.deepEqual(said(), ['P 的更多操作', 'menu', false]);
   menu().props.onClick(); assert.deepEqual(said(), ['P 的更多操作', 'menu', true]);
+});
+
+test('beside the column the settings end above the message box’s own top, however tall it is, and without one above the column’s end', () => {
+  const css = readCss('src/features/agents/team-column.css'), beside = css.rule('.team-settings', '@container project-slot (width > 751px)');
+  assert.deepEqual([beside.position, beside.bottom, beside['align-self'], beside['max-height']],
+    ['fixed', 'calc(anchor(--chat-input top, calc(anchor(--team-pane bottom) + 72px)) + var(--space-6))', 'end', 'stretch']);
+  assertRule(css, '.activity-pane', { 'anchor-name': '--team-pane' });
+  assertRule(readCss('src/shared/styles/styles.css'), '.reading-composer', { 'anchor-name': '--chat-input' });
 });

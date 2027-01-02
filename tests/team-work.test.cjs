@@ -40,13 +40,13 @@ test('the two positions stand as the row above their conversations says them; a 
   assert.deepEqual(names(work.standby), ['研究员', '设计师']);
 });
 
-test('who waits for the owner, is stuck or waits for room stands apart with the shared word and no clock; an offline member stands by and says why', () => {
+test('who waits for the owner, is stuck or waits for room stands apart with the shared word and no clock; an offline one is headed as offline and says why', () => {
   const team = { ...info, roles: info.roles.map(one => one.id === 'designer' ? { ...one, presence: { state: 'offline', reason: 'no_lead' } } : one) };
   const stuck = { since: Date.now() - 600_000, reason: 'silent', runId: 'r' };
   const work = people([pane('a', { needsInput: '允许吗？', waitingFor: null, agentUsage: calls(item('qa', { stuck }), item('developer', { awaiting: 'x' })) })], { team });
   assert.deepEqual(work.pressing.map(({ name, state, word, since }) => [name, state, word, since]),
     [['总指挥', 'waiting', t(WAIT_WORDS.permission), null], ['开发', 'waiting', t(MARK_WORDS.awaiting), null], ['测试', 'bad', t(MARK_WORDS.stuck), null]]);
-  assert.deepEqual([work.working, work.standby.map(({ title }) => title)], [[], ['离线 · 总指挥没在运行']]);
+  assert.deepEqual([work.working, work.standby, work.offline.map(({ title }) => title)], [[], [], ['离线 · 总指挥没在运行']]);
   const held = people([pane('a', { agentUsage: calls(item('qa', { waitingFor: { reason: 'memory', freePercent: 5 } })) })]);
   assert.deepEqual(held.pressing.map(({ state, word }) => [state, word]), [['held', t(POSITION_WORDS.memory)]]);
 });
@@ -63,12 +63,23 @@ test('a member of no seat of the team shows only while it works; parallel tasks 
   assert.deepEqual(work.working.map(({ name, count, temporary }) => [name, count, temporary]), [['测试', 2, false], ['外援', 1, true]]);
 });
 
+test('a call of a role off the team says a built-in name in the language shown and the owner’s own as written', () => {
+  const english = text => ({ '席位 · 开发': 'Developer', 写手: 'Writer' })[text] ?? text, off = (seat, seatName) => ({ item: item(seat, { seatName, offTeam: true }), call: {}, terminalId: 'a', number: 1 });
+  const named = directoryMembers({ roles: [], active: [off('developer', '开发'), off('x-role-1', '写手')], finished: [], t: english, unread: () => false });
+  assert.deepEqual(named.map(({ name, temporary }) => [name, temporary]), [['Developer', true], ['写手', true]]);
+});
+
 const html = work => renderToStaticMarkup(React.createElement(load('src/features/agents/TeamWork.tsx').TeamWorkList, { work, onShow() {}, language: 'zh' }));
 test('the list: 工作中 with the moving hammer and a clock, 待命 in one line with the names, and 全员待命 with nobody at work', () => {
   const busy = html(people([pane('a', { codexActivity: 'working', prompts: [prompt('改结算页', Date.now() - 104_000)] })]));
   assert.match(busy, /aria-expanded="true"><b>工作中<\/b><span class="team-fold-count">1<\/span>/);
   assert.match(busy, /data-person="orchestrator"[\s\S]*class="activity-routing-hammer"[\s\S]*<time title="用时 1:4\d">1:4\d<\/time>[\s\S]*改结算页/);
   assert.match(busy, /aria-expanded="false"><b>待命<\/b><span class="team-fold-count">3<\/span><span class="team-fold-names">开发、测试、设计师<\/span>/);
+  const offline = { ...info, roles: info.roles.map(one => one.kind === 'lead' ? one : { ...one, presence: { state: 'offline', reason: 'no_lead' } }) };
+  const away = html(people([pane('a', { needsInput: 'x' })], { team: offline }));
+  assert.match(away, /aria-expanded="false"><b>离线<\/b><span class="team-fold-count">3<\/span>/); assert.doesNotMatch(away, /待命/);
+  const none = html(people([pane('a')], { team: offline }));
+  assert.match(none, /<h4>待命<\/h4>[\s\S]*orchestrator[\s\S]*<h4>离线<\/h4>[\s\S]*developer/); assert.doesNotMatch(none, /全员待命/);
   const rest = html(people([pane('a')]));
   assert.match(rest, /<h4>全员待命<\/h4>/); assert.equal(rest.match(/data-person=/g).length, 4); assert.doesNotMatch(rest, /<time|Hammer|aria-expanded/);
 });

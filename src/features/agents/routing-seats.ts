@@ -4,7 +4,7 @@ import type {
   FastMode, RoleAccess, RoleConfig, RoleDefinition, RoutingConfig, Seat, SeatId, SeatIssue, SeatMap, SeatModel,
   SeatRole, SeatsInfo, SeatsSaveError, TeamRole,
 } from '../../shared/types';
-import { aliasTarget } from '../../shared/routing-command.ts';
+import { aliasTarget, routingRoleName } from '../../shared/routing-command.ts';
 import { effortWord, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import {
@@ -546,19 +546,21 @@ export function callSeatRole(roles: readonly CallRole[], item: CallRow['item']) 
   return { role, inferred: item.seatSource !== 'declared' || !knownRole && !item.seatName && !item.offTeam };
 }
 
+/** The name of a call's role: the owner's own as written, a built-in one in the language shown. A call records the built-in's Chinese name, and a role off the team has no source. */
+export const callRoleName = ({ id, name, source }: CallRole, t: (key: string) => string) => source === 'custom' || validCustomRoleId(id) ? name : routingRoleName(name, t);
+
 export function roleGroups(roles: readonly CallRole[], rows: CallRow[], selectedRoles = roles) {
-  const groups = new Map<string, { role: CallRole; rows: CallRow[]; offTeam: boolean; newest: number; recordedName: boolean }>();
+  const groups = new Map<string, { role: CallRole; rows: CallRow[]; offTeam: boolean; newest: number }>();
   for (const row of rows) {
     const { role } = callSeatRole(roles, row.item);
     const offTeam = !!row.item.offTeam, key = JSON.stringify([role.id, offTeam]);
     const selected = selectedRoles.find(candidate => candidate.id === role.id);
     const name = selected?.name ?? role.name, started = row.item.startedAt ?? -1;
-    const recordedName = !selected && !!row.item.seatName;
     const group = groups.get(key);
-    if (!group) groups.set(key, { role: { ...(selected ?? role), name }, rows: [row], offTeam, newest: started, recordedName });
+    if (!group) groups.set(key, { role: { ...(selected ?? role), name }, rows: [row], offTeam, newest: started });
     else {
       group.rows.push(row);
-      if (!selected && started > group.newest) { group.role = role; group.newest = started; group.recordedName = recordedName; }
+      if (!selected && started > group.newest) { group.role = role; group.newest = started; }
     }
   }
   const order = new Map(selectedRoles.map((role, index) => [role.id, index]));

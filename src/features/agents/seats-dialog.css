@@ -83,6 +83,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-banner.is-warn { border-color: var(--warning); }
 .seats-banner.is-warn > svg { color: var(--warning); }
 .seats-banner b { font-weight: 600; }
+.seats-banner .seats-lost { display: block; overflow-wrap: anywhere; }
 .seats-nows { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .seats-now { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: var(--radius-control); background: var(--bg-hover);
   color: var(--text-2); white-space: nowrap; }

@@ -74,11 +74,16 @@ function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number, wait
   return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
 }
 
+// The program a seat's model runs on.
+function seatFamily(info: SeatsInfo | null, seat: string | undefined) {
+  const model = seat && (info?.current ?? info?.effective)?.[seat]?.model;
+  return model ? modelRow(info?.catalog ?? [], model)?.family ?? agentOfModel(model) : undefined;
+}
+
 // The member's mark: the maker of the model it runs (its live call's, else its seat's), else its role's icon.
 function memberAvatar(member: Member, info: SeatsInfo | null) {
   const call = (leadingRow(member) ?? member.finished)?.call;
-  const seatModelId = (info?.current ?? info?.effective)?.[member.seat]?.model;
-  const family = call ? agentIdForLabel(call.agent) : seatModelId ? modelRow(info?.catalog ?? [], seatModelId)?.family ?? agentOfModel(seatModelId) : undefined;
+  const family = call ? agentIdForLabel(call.agent) : seatFamily(info, member.seat);
   if (family) { const Mark = brandIconOf(family); return <Mark size={16} />; }
   const Mark = member.temporary ? Robot : roleIconOf(member.seat);
   return <Mark size={16} />;
@@ -187,7 +192,8 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   // What it runs now, then what it is on its way to: the tooltip keeps the two apart as the card's face does.
   const title = [t('总指挥'), [name, effortWord(settings?.effort), settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, switching, t('点击回到项目群聊')].filter(Boolean).join('\n');
-  const Mark = brandIconOf(terminal?.agent ?? 'claude');
+  // One that never started has no program yet: its configured model's, and its role's mark until the team is read.
+  const family = terminal?.agent ?? seatFamily(info, info?.lead), Mark = family ? brandIconOf(family) : roleIconOf('orchestrator');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now, waits)} preview={preview} title={title}
     label={[t('总指挥'), t(status === 'awaiting' ? waits : STATUS_WORDS[status]), turn?.cli.waiting && !turn.cli.message ? null : preview, switching].filter(Boolean).join(t('，'))} onOpen={onOpen}
     onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />}>

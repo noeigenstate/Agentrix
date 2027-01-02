@@ -59,7 +59,7 @@ function page(t, api, root) {
   };
   // Whether the page lets its window go, as its own beforeunload has it.
   const unloads = () => { let held = false; unload.forEach(run => run({ preventDefault() { held = true; } })); return !held; };
-  return { draw, unloads, find: (name, value) => draw().find(node => node.props?.[name] === value) };
+  return { load, draw, unloads, find: (name, value) => draw().find(node => node.props?.[name] === value) };
 }
 
 const row = model => ({ model, label: model, family: 'claude', efforts: ['low', 'medium', 'high'], fast: false, fastReason: 'unsupported', rank: 3, available: true, listed: true });
@@ -78,7 +78,7 @@ const info = { seats: [...team.seats, own.id], roles: [...team.roles.map(shipped
 
 // The app with its team dialog open. `file`: a file with unsaved edits is open too, and how its question is answered. `boxes`: a terminal runs, and which button
 // each question about it gets.
-function open(t, { file, boxes } = {}) {
+function open(t, { file, boxes, getState } = {}) {
   const f = { open: true, asked: [], shown: 0, quits: 0, installs: 0 }, live = boxes ? [['t1', { status: 'running' }]] : [], main = new Map(), handlers = new Map(), heard = {};
   let seq = 0, bridge;
   const guard = createEditorGuard({ getWindow: () => ({ isDestroyed: () => false }), showWindow: () => { f.shown++; }, randomUUID: () => `id-${++seq}`, dialog: {}, t: text => text,
@@ -90,7 +90,7 @@ function open(t, { file, boxes } = {}) {
   if (file) main.get('editor:dirty')(true, 'p1', 'a.txt');
   loadPreload('electron/preload.cjs', { webUtils: {}, contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } }, ipcRenderer: { invoke: () => new Promise(() => {}),
     on: (channel, run) => { heard[channel] = run; }, removeListener: channel => { delete heard[channel]; }, send: (channel, ...args) => main.get(channel)?.(...args) } });
-  const api = { ...bridge, routingSeats: async () => info, onRouting: () => () => {}, saveRouting: async () => ({ ok: true, digest: 'two' }) };
+  const api = { ...bridge, routingSeats: async () => info, onRouting: () => () => {}, saveRouting: async () => ({ ok: true, digest: 'two' }), ...(getState && { getState }) };
   const drawn = page(t, api, load => f.open && React.createElement(load('src/features/agents/SeatsDialog.tsx').SeatsDialog,
     { info, projectId: 'p1', terminalId: 't1', onClose() { f.open = false; }, onError: assert.fail }));
   const window = Object.assign(new EventEmitter(), { webContents: new EventEmitter(), isDestroyed: () => false,
@@ -102,7 +102,7 @@ function open(t, { file, boxes } = {}) {
     updateManager: { assertCanInstall() {}, cancelInstall() {}, install: async ready => { f.installs++; ready(); } } });
   const press = (name, value) => drawn.find(name, value).props.onClick({ detail: 0, currentTarget: { focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }) } });
   const said = text => drawn.draw().find(node => node.props?.onClick && node.props.children === text);
-  return Object.assign(f, { ...drawn, press, said, guard, main, requestQuit, install: () => handlers.get('updates:install')(),
+  return Object.assign(f, { ...drawn, drafts: () => drawn.load('src/features/agents/seats-draft.ts'), press, said, guard, main, requestQuit, install: () => handlers.get('updates:install')(),
     asks: () => drawn.draw().filter(node => node === WORDS).length,
     changeModel() { press('data-pick', 'developer'); press('data-assign', 'sonnet'); drawn.draw(); },
     model: () => drawn.find('data-pick', 'developer').props.title,
@@ -144,6 +144,25 @@ for (const [name, go, done] of [['a quit', f => f.requestQuit(), f => f.quits], 
     }
   });
 }
+
+test('the question names every project with unsaved changes, and its discard says it drops them all', async t => {
+  const names = { p1: '商店', p2: '官网', p3: '没改过' }, getState = async () => ({ ok: true, value: { projects: Object.entries(names).map(([id, name]) => ({ id, name, terminals: [] })) } });
+  const asks = async (f, lost, word) => {
+    const kept = f.requestQuit(); await settle(); f.draw(); await settle();
+    assert.equal(f.find('className', 'seats-lost')?.props.children, lost); assert.ok(f.said(word), word);
+    f.said('继续编辑').props.onClick(); f.draw(); assert.equal(await kept, false);
+  };
+  const f = open(t, { getState }); f.changeModel();
+  await asks(f, '未保存的修改在：商店。', '放弃修改');
+  f.drafts().projectDraft('p2').count(1);
+  await asks(f, '未保存的修改在：商店、官网。', '放弃全部修改');
+  f.press('data-scope', 'template'); f.changeModel();
+  await asks(f, '未保存的修改在：商店、官网、我的默认模板。', '放弃全部修改');
+  const other = open(t, { getState }); other.editRole(); other.drafts().projectDraft('p2').count(1);
+  await asks(other, '未保存的修改在：商店、官网。', '放弃全部修改');
+  const unread = open(t, { getState: async () => ({ ok: false }) }); unread.changeModel(); unread.drafts().projectDraft('p2').count(1);
+  await asks(unread, undefined, '放弃全部修改');
+});
 
 test('changes in an open role editor are asked about in the editor, and stay when the owner goes on editing', async t => {
   const f = open(t); f.editRole();

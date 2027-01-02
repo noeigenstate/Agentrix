@@ -146,6 +146,8 @@ test('slash commands are shown as the command while their original wrapper remai
     assert.equal(queue.list()[0].summary, '/model'); assert.equal(queue.list()[0].text, original);
   }
   assert.equal(promptSummary('/model'), '/model');
+  for (const [words, kept] of [['把 user_id 改成 account_id', null], ['算一下 2*3*4 和 5 * 6 * 7', null], ['修好 __init__ 里的 get_user_name', null], ['删掉 *.log 和 ~/tmp 里的 *.bak', undefined],
+    ['把**按钮**做大', '把按钮做大'], ['*Only* the __save button__ and ~~not~~ **_this_**', 'Only the save button and not this']]) if (kept !== undefined) assert.equal(promptSummary(words), kept ?? words);
   const q = new PromptQueue(); q.start(original, 1000, 'command', true);
   assert.equal(q.task.summary, '/model'); assert.deepEqual(q.list(), []);
   q.start('Human request.', 1100); q.submit('Next request.', true, 1200);

@@ -29,6 +29,7 @@ import { conversationIn, CONVERSATION_LEFT, copyTarget, deliveryTold, isPerson, 
 import { soughtMessage } from '../../shared/message-jump.ts';
 import { resourceWords } from '../../shared/project-state.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
+import { leftToColumn } from '../../shared/column-focus.ts';
 import type { ConversationEntry, OwnerDecision, ResourceWait } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { boxFocused } from './composer-state.ts';
@@ -464,6 +465,19 @@ export function focusLaidOut(input: RefObject<HTMLTextAreaElement | null>) {
   return stop;
 }
 
+// A box shut for a moment on a card already open takes the focus back at once: nothing else is laid out then. That, or a new session's box in an open
+// card (null), is not the owner going to the conversation: it leaves the focus with the keys they use in the left column.
+export function useBoxFocus(input: RefObject<HTMLTextAreaElement | null>, autoFocus: boolean, writable: boolean, sessionId: string) {
+  const opened = useRef<boolean | null>(null);
+  useEffect(() => {
+    const before = opened.current;
+    opened.current = autoFocus;
+    if (!autoFocus || !writable || leftToColumn(before)) return;
+    if (!before) return focusLaidOut(input);
+    input.current?.focus();
+  }, [autoFocus, sessionId, writable]);
+}
+
 // A sent message ↑ brought, whole, as a draft that is nowhere among the terminal's yet. proof: whether main's team bears its marks out, until it answered.
 type Walked = { draft: Draft; proof?: Promise<boolean> };
 type AsksFiles = Pick<Window['agentrix']['nativeSession'], 'goneFiles'>;
@@ -698,15 +712,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
   // Typing goes on where it was in the box this one takes the place of: another session's, or the one of the pane before any (LeadStart).
   useLayoutEffect(() => { goOnTyping(terminalId, input.current); return () => leaveTyping(terminalId, input.current); }, []);
-  // A box shut for a moment on a card already open takes the focus back at once: nothing else is laid out then.
-  const opened = useRef(false);
-  useEffect(() => {
-    const opens = autoFocus && !opened.current;
-    opened.current = autoFocus;
-    if (!autoFocus || !writable) return;
-    if (opens) return focusLaidOut(input);
-    input.current?.focus();
-  }, [autoFocus, sessionId, writable]);
+  useBoxFocus(input, autoFocus, writable, sessionId);
   // Main may have released this session's process: it is woken as the owner turns to the card, once for a visit to the box and at once for what is done
   // outside it (a picture dropped, a dictation, the card opened). Never by a drawing, the pointer or a scroll.
   const inBox = useRef(false), wakeUp = () => { if (!inBox.current) { retried(); warmSession(terminalId); } };

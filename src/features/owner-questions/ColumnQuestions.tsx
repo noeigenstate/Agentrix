@@ -119,6 +119,11 @@ export const ColumnQuestions = memo(function ColumnQuestions({ projectId, questi
   }, [onOpenProject]);
   const any = rows.length > 0;
   useLayoutEffect(() => any ? settleClicks(box.current!) : undefined, [any]);
+  // The open card scrolls in itself: what grows or moves in it changes no card's size, so the rule for a press is held there too.
+  useLayoutEffect(() => {
+    const body = box.current && open !== null && !away && cardOf(box.current, open)?.querySelector<HTMLElement>('.owner-question-body');
+    return body ? settleClicks(body) : undefined;
+  }, [open, away]);
   if (!any) return null;
   return <section ref={box} className="column-questions" aria-label={t('等你回答的问题')} onFocus={event => hold(event.target)} onBlur={event => hold(event.relatedTarget)}>
     {!away && rows.map(({ item, leaving }) => <QuestionCard key={item.key} item={item} project={projects.find(({ id }) => id === item.projectId)?.name ?? ''} open={item.key === open}

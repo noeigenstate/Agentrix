@@ -1,4 +1,4 @@
-// Who of a project's team works on what, who waits for the owner or is stuck, and who stands by, as the right column lists them. Pure: it reads what main
+// Who of a project's team works on what, who waits for the owner or is stuck, who stands by and who is offline, as the right column lists them. Pure: it reads what main
 // published, and the words of a state are the shared ones (src/shared).
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { MARK_WORDS, offlineWords, timeRuns, type MemberPresence } from '../../shared/member-state.ts';
@@ -17,7 +17,7 @@ type PersonState = 'working' | 'waiting' | 'bad' | 'held' | 'offline' | 'idle';
 export type Person = {
   id: string; name: string; lead: Position | 'only' | null; state: PersonState; word: string; title: string; task: string | null; since: number | null; count: number; temporary: boolean;
 };
-export type TeamWork = { working: Person[]; pressing: Person[]; standby: Person[] };
+export type TeamWork = { working: Person[]; pressing: Person[]; standby: Person[]; offline: Person[] };
 
 // A state not listed asks something of the owner.
 const LEAD_STATES: Partial<Record<PositionState, PersonState>> = { working: 'working', memory: 'held', stuck: 'bad', error: 'bad', unread: 'idle', stopped: 'idle', done: 'idle', idle: 'idle' };
@@ -66,8 +66,8 @@ export function memberPeople(members: readonly Member[], { split, t }: { split: 
   });
 }
 
-/** The three parts of the column. */
+/** The parts of the column. */
 export function teamWork(people: readonly Person[]): TeamWork {
   const of = (...states: PersonState[]) => people.filter(({ state }) => states.includes(state));
-  return { working: of('working'), pressing: of('waiting', 'bad', 'held'), standby: of('offline', 'idle') };
+  return { working: of('working'), pressing: of('waiting', 'bad', 'held'), standby: of('idle'), offline: of('offline') };
 }

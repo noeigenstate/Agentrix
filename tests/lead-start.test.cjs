@@ -281,7 +281,7 @@ test('with no CLI that can lead, the conversation says so in one sentence with t
     await view.run();
     assert.match(view.text(), /<p class="lead-start-notice" role="alert">还没有可以做总指挥的编码助手：请安装 Claude Code、Antigravity 或 Codex，再到「团队与模型」里选总指挥。<\/p>/);
     assert.doesNotMatch(view.text(), /只打开终端|点一下这里/);
-    view.button('打开智能体设置').props.onClick();
+    view.button('打开「编码助手」设置').props.onClick();
     view.button('团队与模型').props.onClick();
     assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'agents' }], ['event', 'agentrix:open-seats', { projectId: 'p', terminalId: 't1' }]]);
     view.type('hello'); view.press();
@@ -362,7 +362,7 @@ test('a pane with a saved conversation starts that one’s program, whatever the
   try {
     await missing.run();
     assert.deepEqual(none, []);
-    assert.match(missing.text(), /总指挥用的 Codex 还没有安装，请在智能体设置里安装。/);
+    assert.match(missing.text(), /总指挥用的 Codex 还没有安装，请在设置的「编码助手」里安装。/);
   } finally { missing.done(); }
   const other = [], beside = leadStart(other, { routing: { ...routing, savedLeads: { t2: 'codex' } } });
   try { await beside.started(); assert.deepEqual(other[0], ['resume', 't1', { agent: 'claude' }], 'another pane’s says nothing here'); } finally { beside.done(); }
@@ -387,7 +387,7 @@ test('a CLI that twice exits right after starting is not started again by itself
     assert.deepEqual(calls, [], 'no third start by itself');
     assert.doesNotMatch(halted.text(), /只打开终端/);
     halted.button('新建终端').props.onClick();
-    halted.button('打开智能体设置').props.onClick();
+    halted.button('打开「编码助手」设置').props.onClick();
     assert.deepEqual(calls, [['new terminal'], ['event', 'agentrix:open-settings', { section: 'agents' }]]);
     calls.length = 0;
     halted.button('重试').props.onClick(); await halted.started();
@@ -412,8 +412,8 @@ test('a seat CLI that is not installed is said in the pane with the settings but
     try {
       await view.run();
       assert.deepEqual(calls, []);
-      assert.match(view.text(), /<p class="lead-start-notice" role="alert">总指挥用的 Claude Code 还没有安装，请在智能体设置里安装。<\/p>/);
-      view.button('打开智能体设置').props.onClick();
+      assert.match(view.text(), /<p class="lead-start-notice" role="alert">总指挥用的 Claude Code 还没有安装，请在设置的「编码助手」里安装。<\/p>/);
+      view.button('打开「编码助手」设置').props.onClick();
       assert.deepEqual(calls, [['event', 'agentrix:open-settings', { section: 'agents' }]]);
       calls.length = 0;
       view.render({ agents: installed() }); await view.started();
@@ -424,13 +424,13 @@ test('a seat CLI that is not installed is said in the pane with the settings but
 
 test('an incomplete install and a CLI too old to run natively say so, and nothing starts', async () => {
   const cases = [
-    [routingOf('opus'), installed({ claude: { installed: true, incomplete: true } }), /Claude Code 的安装不完整，请在智能体设置里查看。/],
-    [routingOf('agy:gemini-4-neon'), installed({ agy: { installed: true, reason: 'too_old' } }), /Antigravity 版本过低，请在智能体设置里升级。/],
-    [routingOf('opus'), installed({ claude: { installed: true, reason: 'too_old' } }), /Claude Code 版本过低，请在智能体设置里升级。/],
+    [routingOf('opus'), installed({ claude: { installed: true, incomplete: true } }), /Claude Code 的安装不完整，请在设置的「编码助手」里查看。/],
+    [routingOf('agy:gemini-4-neon'), installed({ agy: { installed: true, reason: 'too_old' } }), /Antigravity 版本过低，请在设置的「编码助手」里升级。/],
+    [routingOf('opus'), installed({ claude: { installed: true, reason: 'too_old' } }), /Claude Code 版本过低，请在设置的「编码助手」里升级。/],
   ];
   for (const [routing, agents, words] of cases) {
     const calls = [], view = leadStart(calls, { routing, agents });
-    try { await view.run(); assert.deepEqual(calls, []); assert.match(view.text(), words); assert.ok(view.button('打开智能体设置')); } finally { view.done(); }
+    try { await view.run(); assert.deepEqual(calls, []); assert.match(view.text(), words); assert.ok(view.button('打开「编码助手」设置')); } finally { view.done(); }
   }
 });
 
@@ -646,7 +646,7 @@ test('a message that waited for a CLI that cannot start comes back to the box be
     view.type('hello'); view.press(); view.type('second');
     view.render({ agents: installed({ claude: { installed: false } }) });
     assert.deepEqual([view.box().props.value, owners(view), first.heldFirstMessage('t1'), calls], ['hello\n\nsecond', undefined, null, []]);
-    assert.match(view.text(), /role="alert">总指挥用的 Claude Code 还没有安装，请在智能体设置里安装。/);
+    assert.match(view.text(), /role="alert">总指挥用的 Claude Code 还没有安装，请在设置的「编码助手」里安装。/);
   } finally { view.done(); }
 });
 

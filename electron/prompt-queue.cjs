@@ -76,6 +76,10 @@ function promptText(content, record = {}) {
 // The notes of attached files and of a video that end a message (src/shared/message-notes.ts) are none of the owner's words.
 const NOTES = /(?:^|\n\n)(?:\[Attached files\. Open each one at its path\.\](?=\r?\n|$)|\[Video "(?:[^"\\\n]|\\.)*", [\d.]+ s, \d+x\d+\](?=\r?\n|$))[^]*$/;
 
+// Markdown's marks around words, never those within a name or a sum (user_id, 2*3*4); a name in underscores (__init__) keeps them. Marks within marks go in a second pass,
+// and so does a mark whose other half was cut off with the words before.
+const EMPHASIS = /(?<![\w*~])(\*{1,3}|_{1,3}|~~)(?=\S)(.+?)(?<=\S)\1(?![\w*~])/g, HALF_PAIR = /(?<!\w)(?:\*\*|~~)|(?:\*\*|~~)(?!\w)/g;
+const unmarked = (whole, mark, words) => mark === '__' && /^\w+$/.test(words) ? whole : words;
 function promptSummary(prompt, { spoken = false, maxChars = spoken ? 28 : 60, maxWords = spoken ? 12 : Infinity, keepFollowUp = false } = {}) {
   const original = promptText(prompt);
   if (original === null) return '';
@@ -94,8 +98,9 @@ function promptSummary(prompt, { spoken = false, maxChars = spoken ? 28 : 60, ma
     .replace(/["'](?:[a-z]:[\\/]|\/|\.{1,2}[\\/])[^"'\r\n]*["']/gi, ' ')
     .replace(/(?:[a-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/]|[\w@.-]+[\\/])[^\s<>"'。！？!?，,；;]+/gi, omitPath)
     .replace(/\b[\w.-]+\.(?:png|jpe?g|gif|webp|svg|bmp|heic|pdf|txt|md|tsx?|jsx?|[cm]js|json|py|go|rs|csv|docx?|xlsx?|zip|log|ya?ml|html?|css|sh|ps1)\b/gi, ' ')
+    .replace(EMPHASIS, unmarked).replace(EMPHASIS, unmarked).replace(HALF_PAIR, '')
     .replace(/^\s*(?:[-*>#]+|\d+[.)、])\s*/gm, '')
-    .replace(/[*_~`]/g, '')
+    .replace(/`/g, '')
     .trim().split(/\r?\n|(?<=[。！？!?；;])|(?<=\.)(?=\s|$)/u)[0].replace(/\s+/g, ' ').replace(/\s+([。！？.!?])/g, '$1').trim().replace(/^[。！？.!?]+$/, '');
   const phrase = text.replace(/[，,：:、\s。！？!?；;.]+$/u, '');
   if (!keepFollowUp && FOLLOW_UP.test(phrase)) return '';

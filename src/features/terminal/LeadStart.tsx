@@ -9,6 +9,7 @@ import { followSeats } from '../../shared/routing-store.ts';
 import { draftOf, heldFirstMessage, keepDraft, watchFirstMessage } from '../../shared/first-message.ts';
 import { onWorkspaceGone, terminalGone } from '../../shared/workspace-gone.ts';
 import { savedWords } from '../../shared/source-sentence.ts';
+import { leftToColumn } from '../../shared/column-focus.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { markedWords, memberLabel, missedWords, TimelineStep, UserMessage, withQuote } from '../reading/feed-parts';
@@ -108,10 +109,10 @@ function blocked(agent: AgentProvider, agents: Installed, remote: boolean, lead:
   if (remote || agents === 'unreadable') return null;
   if (!agents) return undefined;
   const found = agents[agent], name = labelOf(agent);
-  if (!found?.installed) return { text: lead ? t('{lead}用的 {name} 还没有安装，请在智能体设置里安装。', { lead, name })
-    : t('总指挥用的 {name} 还没有安装，请在智能体设置里安装。', { name }), section: 'agents' };
-  if ('incomplete' in found && found.incomplete) return { text: t('{name} 的安装不完整，请在智能体设置里查看。', { name }), section: 'agents' };
-  if (found.reason === 'too_old') return { text: t('{name} 版本过低，请在智能体设置里升级。', { name }), section: 'agents' };
+  if (!found?.installed) return { text: lead ? t('{lead}用的 {name} 还没有安装，请在设置的「编码助手」里安装。', { lead, name })
+    : t('总指挥用的 {name} 还没有安装，请在设置的「编码助手」里安装。', { name }), section: 'agents' };
+  if ('incomplete' in found && found.incomplete) return { text: t('{name} 的安装不完整，请在设置的「编码助手」里查看。', { name }), section: 'agents' };
+  if (found.reason === 'too_old') return { text: t('{name} 版本过低，请在设置的「编码助手」里升级。', { name }), section: 'agents' };
   return null;
 }
 
@@ -204,7 +205,7 @@ function statusLine(notice: Notice | null, line: string | null, starting: boolea
   return <div className="lead-start-status">
     <p className="lead-start-notice" role="alert">{notice.text}</p>
     {!starting && <div className="lead-start-actions">
-      {notice.section && <button type="button" className="text-button" onClick={settings}>{t('打开智能体设置')}</button>}
+      {notice.section && <button type="button" className="text-button" onClick={settings}>{t('打开「编码助手」设置')}</button>}
       {notice.seats && <button type="button" className="text-button" onClick={actions.seats}>{t('团队与模型')}</button>}
       {notice.retry && <button type="button" className="text-button" onClick={actions.retry}>{t('重试')}</button>}
       {notice.exits && <button type="button" className="text-button" onClick={actions.newTerminal}><TerminalIcon size={13} />{t('新建终端')}</button>}
@@ -361,7 +362,12 @@ export function LeadStart({
   useEffect(() => {
     if (ready && agent) begin(agent, false);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- one start per arming
-  useEffect(() => { if (armed) box.current?.focus(); }, [armed]);
+  const opened = useRef<boolean | null>(null);
+  useEffect(() => {
+    const before = opened.current;
+    opened.current = armed;
+    if (armed && box.current && !leftToColumn(before)) box.current.focus();
+  }, [armed]);
   useEffect(() => { if (sent) scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'instant' }); }, [sent]);
   const sendable = !!draft && !!(text.trim() || draft.images.length || draft.clip || draft.files.length) && !sent && !block && !refused;
   // The owner's message is the owner asking: it starts the CLI also after it kept exiting. One sent while the pane's own start is on its way waits for
@@ -378,7 +384,7 @@ export function LeadStart({
   };
   // After a sign-in main looks at the CLI again first; the button goes meanwhile, so the keyboard stays in the box.
   const retry = () => { askPast(); setWanted(true); if (seat === null && signedOut) { void check(); box.current?.focus(); } };
-  const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
+  const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开「编码助手」设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
   const notice = (start?.notice && withCause(start.notice, error, local)) ?? block ?? refused ?? (told ? { text: failedWords(told, local), retry: true } : exits);
   const line = (starting || opening) && agent ? t('正在启动 {name}…', { name: labelOf(agent) })

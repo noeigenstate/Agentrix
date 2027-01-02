@@ -42,11 +42,12 @@ test('a card for each: the project’s first whole, the others one line with wha
 
 // The column on real hooks, its cards as elements, over a stand-in page.
 function column(t) {
-  const open = new Map(), opened = [], scrolled = [], focused = [], typed = {}, box = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }), contains: () => false,
-    querySelector: selector => ({ focus: () => focused.push([selector, 'card']), querySelector: () => ({ value: typed[selector] ?? '', focus: () => focused.push([selector, 'field']) }),
+  const open = new Map(), opened = [], settled = [], scrolled = [], focused = [], typed = {}, box = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 100, height: 100 }), contains: () => false,
+    querySelector: selector => ({ focus: () => focused.push([selector, 'card']), querySelector: part => ({ part, selector, value: typed[selector] ?? '', focus: () => focused.push([selector, 'field']) }),
       getBoundingClientRect: () => { scrolled.push(selector); return { top: 150, bottom: 190, height: 40 }; } }) };
   stubGlobals(t, { CSS: { escape: text => text }, document: { activeElement: null, body: {}, documentElement: { dataset: { motion: 'off' } } }, window: { agentrix: {} } });
-  const view = hookHarness('src/features/owner-questions/ColumnQuestions.tsx', stands(open, { './QuestionCard': { QuestionCard: 'card' } }), { memo: part => part });
+  const view = hookHarness('src/features/owner-questions/ColumnQuestions.tsx', stands(open, { './QuestionCard': { QuestionCard: 'card' },
+    './NativeRequestCard': { settleClicks: held => { settled.push(held); return () => settled.splice(settled.indexOf(held), 1); } } }), { memo: part => part });
   t.after(() => view.dispose());
   const onOpenProject = async id => { opened.push(id); return true; }, props = { projectId: 'p1', questions: [], projects, language: 'zh', folded: false, onOpenProject };
   let hold, node;
@@ -56,7 +57,7 @@ function column(t) {
     return elements(node).filter(({ type }) => type === 'card').map(card => card.props);
   };
   const shown = cards => cards.find(card => card.open)?.item.question.id;
-  return { draw, shown, list: () => node?.props.className, box, opened, scrolled, open, typed, hold: key => hold(key), focusedLast: () => focused.at(-1) };
+  return { draw, shown, list: () => node?.props.className, box, opened, settled, scrolled, open, typed, hold: key => hold(key), focusedLast: () => focused.at(-1) };
 }
 
 test('a click opens another project’s card where it stands, without leaving the open project; only 在对话中查看 opens that one', async t => {
@@ -69,6 +70,18 @@ test('a click opens another project’s card where it stands, without leaving th
   assert.deepEqual(opened, ['p2']);
   const left = draw({ questions: [questions[0]] });
   assert.deepEqual([shown(left), left[1].leaving], ['a', true]);
+});
+
+test('the rule for a press is held in the open card too, which scrolls in itself, and in no folded one', t => {
+  const { draw, settled } = column(t), bodies = () => settled.filter(held => held?.part === '.owner-question-body').map(({ selector }) => selector);
+  const [, line] = draw({ questions: [question('a', 9), question('b', 1)] });
+  line.onToggle(line.item.key); draw();
+  assert.deepEqual(bodies(), ['[data-question="question:b"]']);
+  line.onToggle(line.item.key); draw();
+  assert.deepEqual(bodies(), []);
+  line.onToggle(line.item.key); draw();
+  draw({ away: true });
+  assert.deepEqual(bodies(), []);
 });
 
 test('behind another project’s column no card is drawn; back, the card they opened is open, what was settled meanwhile is gone at once, and the same list stands', t => {
@@ -208,9 +221,11 @@ test('what is typed for a request outlasts its card, in every column; its answer
   assert.equal(kept.workOf('r'), undefined);
 });
 
-test('the cards take half the column at the most and scroll in themselves; the open one alone has the amber edge', () => {
+test('the cards take half the column at the most, the open one gives way to the lines of the others and scrolls in itself; it alone has the amber edge', () => {
   const css = readCss('src/features/owner-questions/owner-questions.css');
   assertRule(css, '.column-questions', { 'max-height': '50%', 'overflow-y': 'scroll', 'overscroll-behavior': 'contain', flex: 'none' });
-  assertRule(css, '.owner-question.is-open', { 'box-shadow': 'inset 3px 0 0 var(--warning)' });
+  assertRule(css, '.owner-question', { flex: 'none' });
+  assertRule(css, '.owner-question-body', { 'min-height': '0', 'overflow-y': 'scroll', background: 'var(--bg-card)' });
+  assertRule(css, '.owner-question.is-open', { display: 'flex', flex: '0 1 auto', 'min-height': '120px', 'box-shadow': 'inset 3px 0 0 var(--warning)' });
   assert.equal(css.rule('.owner-question')['box-shadow'], undefined);
 });
