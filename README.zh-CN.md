@@ -212,7 +212,7 @@ Kapelo 是一个替你运行 AI 编程助手的桌面应用。把项目文件夹
 curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | bash
 ```
 
-macOS 安装命令会校验 SHA-256 后安装最新版本；在 `bash` 前加上 `AGENTRIX_VERSION=1.7.5` 可以指定版本。应用是临时签名、未经 Apple 公证，从浏览器下载 DMG 后首次打开可能需要在「系统设置 → 隐私与安全性」中选择「仍要打开」。更多安装细节见 [使用文档](docs/usage.md#安装细节)。
+macOS 安装命令会校验 SHA-256 后安装最新版本；在 `bash` 前加上 `AGENTRIX_VERSION=1.7.6` 可以指定版本。应用是临时签名、未经 Apple 公证，从浏览器下载 DMG 后首次打开可能需要在「系统设置 → 隐私与安全性」中选择「仍要打开」。更多安装细节见 [使用文档](docs/usage.md#安装细节)。
 
 <details>
 <summary><strong>⌨️ 快捷键</strong>（都可以在设置里改；macOS 同样使用 Control）</summary>

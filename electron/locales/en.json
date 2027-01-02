@@ -5295,5 +5295,9 @@
   "无效的团队记忆请求。": "Invalid team memory request.",
   "协作记忆操作未能完成。": "The team memory operation could not be completed.",
   "无效的终端启动选项。": "Invalid terminal start options.",
-  "无效的 Antigravity CLI 权限设置。": "Invalid Antigravity CLI permission setting."
+  "无效的 Antigravity CLI 权限设置。": "Invalid Antigravity CLI permission setting.",
+  "刚打开项目就换总指挥，原来的对话会交给新的总指挥，消息按顺序送到。原来的程序 20 秒没回应也不用等，随时可以停止。": "Change the lead right after opening a project and the earlier conversation is handed to the new one, messages in order. A program that stays silent is given up after 20 seconds, and you can stop the wait at any time.",
+  "用两个岗位时，点开做完的任务，也能看到工程经理自己改的文件；可能没列全时会写明。": "With two positions, a finished task also lists the files the Engineering Manager changed, and says so when the list may be incomplete.",
+  "记录更可靠": "More reliable records",
+  "文件名不再消失，待批准的事一直看得到，按 Tab 不会选中被挡住的按钮。": "File names no longer vanish, waiting approvals stay in sight, and Tab no longer reaches covered buttons."
 }

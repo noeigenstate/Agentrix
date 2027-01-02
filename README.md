@@ -212,7 +212,7 @@ The installer file, the program file and the `agentrix` command still carry the 
 curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | bash
 ```
 
-The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.7.5` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
+The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.7.6` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
 
 <details>
 <summary><strong>⌨️ Shortcuts</strong> (all remappable in Settings; macOS also uses Control)</summary>
