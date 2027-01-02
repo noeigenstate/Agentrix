@@ -5239,5 +5239,17 @@
   "界面更省资源": "Lighter on your computer",
   "新界面的动画不再多占资源，看不到的问题卡片也不再绘制。": "The animations of the new interface no longer cost extra, and question cards you cannot see are no longer drawn.",
   "未保存的修改在：{names}。": "Unsaved changes in: {names}.",
-  "放弃全部修改": "Discard all changes"
+  "放弃全部修改": "Discard all changes",
+  "草稿不会误发": "Drafts are not sent by accident",
+  "消息写到一半去删除或重命名文件，键盘会留在文件列表，按 Enter 不会再把草稿发出去。": "Delete or rename a file with a half-written message in the box: the keyboard stays in the file list, and Enter no longer sends the draft.",
+  "停止后马上能输入": "Type right after Stop",
+  "换总指挥时也能停止等待。停止后输入框立刻可用，没发出的消息都还在，并写明原本发给谁。": "You can now stop the wait while the lead changes. The message box works at once, unsent messages are kept, and each says who it was for.",
+  "成员步骤不丢失": "No lost member steps",
+  "项目记录被占用时，成员的步骤和结果会先保留，稍后补上。": "When a project’s record is busy, a member’s steps and result are kept and added a moment later.",
+  "关闭前看清修改": "See what you would discard",
+  "多个项目有未保存的团队修改时，关闭前会列出全部项目名。": "If several projects have unsaved team changes, all of them are named before you close.",
+  "窄窗口更好用": "Better in narrow windows",
+  "文件名不再消失，其他项目的待批准也一直看得到；团队设置不再挡住发送按钮。": "File names no longer vanish, approvals waiting in other projects stay in sight, and the team settings no longer cover the send button.",
+  "标题保留原样": "Titles keep names whole",
+  "user_id、2*3*4 这样的内容在任务标题里不再缺符号。": "Words such as user_id or 2*3*4 keep their signs in task titles."
 }

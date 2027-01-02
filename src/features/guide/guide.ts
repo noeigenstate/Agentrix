@@ -3,8 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "换总指挥接着聊", text: "刚打开项目就换总指挥，原来的对话会交给新的总指挥，期间发出的消息按顺序送到它那里。", highlight: true },
-  { title: "旧程序没反应也不用等", text: "原来的程序 20 秒没有回应，新的总指挥会先开始，并告诉你怎么打开之前的对话。" },
-  { title: "键盘操作更稳", text: "窗口较窄时，按 Tab 不会再选中被右栏挡住的按钮；按 Esc 可以关闭右栏。" },
-  { title: "界面更省资源", text: "新界面的动画不再多占资源，看不到的问题卡片也不再绘制。" },
+  { title: "草稿不会误发", text: "消息写到一半去删除或重命名文件，键盘会留在文件列表，按 Enter 不会再把草稿发出去。", highlight: true },
+  { title: "停止后马上能输入", text: "换总指挥时也能停止等待。停止后输入框立刻可用，没发出的消息都还在，并写明原本发给谁。", highlight: true },
+  { title: "成员步骤不丢失", text: "项目记录被占用时，成员的步骤和结果会先保留，稍后补上。" },
+  { title: "关闭前看清修改", text: "多个项目有未保存的团队修改时，关闭前会列出全部项目名。" },
+  { title: "窄窗口更好用", text: "文件名不再消失，其他项目的待批准也一直看得到；团队设置不再挡住发送按钮。" },
+  { title: "标题保留原样", text: "user_id、2*3*4 这样的内容在任务标题里不再缺符号。" },
 ];
