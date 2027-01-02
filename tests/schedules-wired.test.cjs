@@ -17,6 +17,7 @@ const { createSchedules } = require('../electron/features/schedules/index.cjs');
 const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
+const { handOver, settled, split, waitFor } = require('./positions-joined.test.cjs');
 
 const at = text => new Date(text).getTime();
 const names = roles => roles.list().map(({ name }) => name);
@@ -30,7 +31,7 @@ async function setup(t) {
     remove: id => projects.splice(projects.findIndex(item => item.id === id), 1) };
   const deps = h.deps = { directory: path.join(root, 'host'), sessions, store, randomUUID, report: assert.ifError, routing: { seatsInfo: () => ({ conductor: true, roles: [] }) },
     nativeSessions: { rest: () => 'idle', isOwnerStopped: () => false, stopTookBack: () => false, switchState: () => ({ phase: 'stable' }), savedInputs: async () => new Set(),
-      async send(id, _runtime, { clientMessageId, text }) { h.sent.push({ id, clientMessageId, text }); return { clientMessageId, status: 'queued' }; } } };
+      async send(id, _runtime, { clientMessageId, text, onlyIdle }) { h.sent.push({ id, clientMessageId, text, onlyIdle }); return { clientMessageId, status: h.answers ?? 'queued' }; } } };
   Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
   h.open = () => {
     h.schedules = createSchedules({ folder, store, report: assert.ifError, now: () => h.clock, rest: id => deps.nativeSessions.rest(id),
@@ -144,4 +145,105 @@ test('a job holds back neither an update nor a quit, which ends the one timer, a
   h.read(h.sent[0]);
   await h.until('2027-01-04T12:30');
   assert.equal(h.sent.length, 1);
+});
+
+test('a notice the conversation refuses is not sent into a later turn: the host gives it back, and what is still wanted comes when it is idle', async t => {
+  const h = await setup(t), lead = h.lead('p'), { job } = await lead.add('Publish.', { at: '2027-01-04 09:00' });
+  await lead.add('Report.', { at: '2027-01-04 09:00' });
+  h.answers = 'rejected';
+  await h.until('2027-01-04T09:00:30');
+  assert.deepEqual(h.sent.splice(0).map(({ onlyIdle }) => onlyIdle), [true]);
+  h.answers = undefined;
+  h.deps.nativeSessions.rest = () => 'turn';
+  h.deps.roleInputEvent(h.sessions.get('p'), { type: 'turn.started', turnId: 'owner', payload: { origin: 'user', clientMessageId: randomUUID() }, transport: 'claude-sdk' });
+  await h.deps.flushRoleEnds('p');
+  await h.until('2027-01-04T09:01');
+  await lead.remove(job.id);
+  assert.deepEqual(h.sent, []);
+  h.deps.nativeSessions.rest = () => 'idle';
+  await h.until('2027-01-04T09:01:30');
+  const [{ text }, ...more] = h.sent;
+  assert.equal(more.length, 0);
+  assert.match(text, /due: 1\.[^]*due 2027-01-04 09:00:\nReport\.$/);
+});
+
+// The scheduled jobs beside the real router, positions and letters, as main.cjs wires them.
+async function positioned(t) {
+  const a = await split(t), { host, project } = a, h = { a, clock: at('2027-01-04T08:00'), timer: null };
+  const schedules = host.schedules = createSchedules({ folder: path.join(a.disk.dir, 'schedules'), store: host.store, report: host.report, now: () => h.clock, rest: id => host.nativeSessions.rest(id),
+    wakeLead: (id, owner, notice) => h.delivery = host.deliverSystemNotice(host.sessions.get(id), owner, notice),
+    isStopped: id => host.positionStopped(id), hasNotice: (id, key) => host.hasRoleNotice(id, { id: key, kind: 'system' }),
+    setTimeout: (fn, ms) => h.timer = { at: h.clock + ms, fn }, clearTimeout: () => { h.timer = null; } });
+  schedules.hearStops(host.nativeSessions);
+  schedules.start();
+  t.after(() => schedules.dispose());
+  h.add = (pane, position, text, time) => schedules.request({ projectId: pane, project, position }, { action: 'add', text, at: `2027-01-04 ${time}` });
+  h.until = async time => {
+    while (h.timer?.at <= at(`2027-01-04T${time}`)) { const { fn, at: due } = h.timer; h.timer = null; h.clock = due; fn(); await h.delivery; }
+    h.clock = at(`2027-01-04T${time}`);
+    await settled(a);
+  };
+  h.told = pane => a.live(pane).sent.filter(({ text }) => text.startsWith('[Agentrix] Scheduled')).length;
+  return h;
+}
+
+// Opened again with its new tools, the conversation is told so in a turn of its own; one that is stopped is told nothing.
+async function noted(a, old) {
+  await waitFor(() => a.live(a.manager) && a.live(a.manager) !== old, 'the renewed conversation');
+  await settled(a);
+  a.live(a.manager).finish();
+  await a.ready(a.manager);
+}
+
+test('the manager’s Stop on the page holds its jobs until the owner’s next task, and over a join until the owner’s words', async t => {
+  const h = await positioned(t), { a } = h;
+  await h.add(a.manager, 'manager', 'Publish.', '09:00');
+  assert.deepEqual(await a.host.stopManager(a.project.id), { ok: true });
+  await h.until('09:10');
+  assert.equal(h.told(a.manager), 0);
+  await handOver(a, 'make it blue', 'Blue');
+  await waitFor(() => a.letterOf(a.manager).length, 'the letter');
+  await h.until('09:11');
+  assert.equal(h.told(a.manager), 0, 'its turn runs');
+  a.live(a.manager).finish();
+  await settled(a);
+  await h.until('09:13');
+  assert.equal(h.told(a.manager), 1);
+  a.live(a.manager).finish();
+  await settled(a);
+
+  await h.add(a.manager, 'manager', 'Publish again.', '10:00');
+  const manager = a.live(a.manager);
+  await a.host.stopManager(a.project.id);
+  assert.deepEqual(a.host.leadPositions.join(a.project.id), { ok: true });
+  await noted(a, manager);
+  await settled(a);
+  a.live(a.project.id).finish();
+  await a.ready(a.project.id);
+  const before = h.told(a.project.id);
+  await h.until('11:00');
+  assert.equal(h.told(a.project.id), before);
+  a.host.schedules.hearInput(() => {})({ terminalId: a.project.id }, {}, 'owner');
+  await h.until('11:05');
+  assert.deepEqual([h.told(a.project.id), a.reports], [before + 1, []]);
+});
+
+test('a Stop of the one lead goes with its jobs over a split, and ends with the first task of the owner’s to the manager', async t => {
+  const h = await positioned(t), { a } = h, manager = a.live(a.manager);
+  assert.deepEqual(a.host.leadPositions.join(a.project.id), { ok: true });
+  await noted(a, manager);
+  const lead = a.live(a.project.id);
+  await h.add(a.project.id, undefined, 'Publish.', '09:00');
+  await a.native.interrupt(a.project.id, lead.spec.runtimeSessionId);
+  assert.deepEqual(a.host.leadPositions.split(a.project.id), { ok: true });
+  await a.ready(a.researcher);
+  await noted(a, lead);
+  await h.until('09:10');
+  assert.equal(h.told(a.manager), 0);
+  await handOver(a, 'make it blue', 'Blue');
+  await waitFor(() => a.letterOf(a.manager).length, 'the letter');
+  a.live(a.manager).finish();
+  await settled(a);
+  await h.until('09:20');
+  assert.deepEqual([h.told(a.manager), a.reports], [1, []]);
 });

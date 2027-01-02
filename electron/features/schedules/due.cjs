@@ -5,6 +5,10 @@ const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const MIN_MINUTES = 10, MAX_MINUTES = 366 * 24 * 60;
 // How many days hold one of a weekly job for certain, also where the last one told was named by another time zone's day.
 const LOOK_DAYS = 9;
+// A time told further ahead than this was told by another clock than the one of now.
+const AHEAD_MS = 24 * 60 * MINUTE;
+// How many earlier courses of a job are kept, the oldest forgotten first.
+const COURSE_LIMIT = 50;
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/, MOMENT = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d)$/;
 
 const two = number => String(number).padStart(2, '0');
@@ -69,4 +73,23 @@ function dueBy(job, now) {
   return { first, last: first };
 }
 
-module.exports = { DAYS, MIN_MINUTES, MAX_MINUTES, validWhen, whenText, localText, nextDue, dueBy };
+// A course: the times told one after the other under one clock, all between `from` and `last`. A job whose record is of an earlier version knows its last one alone.
+const courseOf = ({ since, last, from = last?.at ?? since }) => ({ from, since, last });
+const withCourse = (job, course, past) => ({ ...job, last: undefined, ...course, courses: past.slice(-COURSE_LIMIT) });
+
+// Which clock was the wrong one nobody can tell once it was set back. So the job follows the newest of its courses that has begun by the clock of now, or begins
+// another, and keeps the others: what was told in them is not told again, and one of a clock that was ahead silences nothing before it.
+function followClock(job, now) {
+  const own = courseOf(job), { courses = [] } = job;
+  if (job.when.at || own.from > now && (own.last?.at ?? own.since) <= now + AHEAD_MS) return job;
+  const [course = { from: now, since: now }] = [own, ...courses].filter(({ from }) => from <= now).sort((left, right) => right.from - left.from);
+  return course === own ? job : withCourse(job, course, [...courses.filter(each => each !== course), own]);
+}
+// The job with these of its times told. Those left out between may be a jump of the clock where they span more than a day: another course begins then.
+function withTold(job, { first, last }) {
+  const own = courseOf(job);
+  return last.at - first.at <= AHEAD_MS ? { ...job, from: own.from, last }
+    : withCourse(job, { from: last.at, since: own.since, last }, [...job.courses ?? [], { ...own, last: first }]);
+}
+
+module.exports = { followClock, withTold, DAYS, MIN_MINUTES, MAX_MINUTES, validWhen, whenText, localText, nextDue, dueBy };

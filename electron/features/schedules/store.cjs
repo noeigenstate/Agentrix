@@ -15,9 +15,11 @@ const text = value => typeof value === 'string' && !!value.trim();
 const moment = value => Number.isSafeInteger(value);
 const optional = (value, test) => value === undefined || test(value);
 const validNotice = notice => text(notice?.key) && moment(notice.due) && [1, 2].includes(notice.tries);
+const validLast = (last, when) => optional(last, () => moment(last?.at) && (!(when.daily || when.weekly) || text(last.day)));
 const validJob = job => text(job?.id) && text(job.text) && validWhen(job.when) && text(job.pane) && moment(job.since)
   && optional(job.position, position => POSITIONS.includes(position)) && optional(job.notice, validNotice)
-  && optional(job.last, last => moment(last?.at) && (!(job.when.daily || job.when.weekly) || text(last.day)));
+  && validLast(job.last, job.when) && optional(job.from, moment)
+  && optional(job.courses, courses => Array.isArray(courses) && courses.every(each => moment(each?.from) && moment(each.since) && validLast(each.last, job.when)));
 const validState = state => state?.format === FORMAT && state.version === VERSION && Array.isArray(state.jobs) && state.jobs.every(validJob)
   && Array.isArray(state.stopped) && state.stopped.every(text);
 
@@ -32,9 +34,10 @@ function save(file, state) {
   }
 }
 
-// A state: { jobs, stopped }. A job: { id, text, when, pane, position, since, last, notice }, see due.cjs for `when`, `since` and `last`. pane, position: the
+// A state: { jobs, stopped }. A job: { id, text, when, pane, position, since, last, from, courses, notice }, see due.cjs for all of its times. pane, position: the
 // conversation that added it. notice: the one it was last told in, until it is known as read: { key, due, tries, final }, final: told a third and last time (not
-// tries 3, which an earlier version would take for a damaged file). stopped: the panes the owner stopped.
+// tries 3, which an earlier version would take for a damaged file). stopped: the panes the owner stopped, with those whose
+// jobs they had: a job waits with the pane that added it, whoever has it after a join or a split.
 function createScheduleStore({ folder, now = Date.now, report = () => {} }) {
   const states = new Map();
   const fileOf = projectId => {

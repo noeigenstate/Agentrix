@@ -21,16 +21,18 @@ const GOES_ON_MS = 24 * 60 * 60_000;
 // One conversation of the record: how: how the app ended, 'quit', 'crash' or 'update' (absent in older records, where `roles` marks a crash); held: why it waits for
 // the owner, 'quit' or 'late', absent for one that goes on by itself; telling: the id of its notice, from just before that is sent until it is known to be read.
 const isWhole = saved => ['projectId', 'terminalId', 'threadId', 'version'].every(key => typeof saved?.[key] === 'string' && saved[key]);
-// The file is the first conversation, with the others as its `also`. An earlier version wrote one there alone, as an object without the fields both share.
+// The file is the first conversation, with the others as its `also`, each whole in itself. 1.7.6 wrote one there alone, as an object without the fields both share,
+// the time of the end among them. In a list a row without a time has none (takeOver): the first may have waited for days.
 function conversationsOf(record) {
   const { also = [], ...first } = record ?? {}, { projectId, version, closedAt } = first;
-  return [first, ...[also].flat().map(other => ({ projectId, version, closedAt, ...other }))].filter(isWhole);
+  return [first, ...(Array.isArray(also) ? also : [{ projectId, version, closedAt, ...also }])].filter(isWhole);
 }
 const recordOf = ([first, ...also]) => ({ ...first, ...(also.length && { also }) });
 const union = (one = [], other = []) => [...new Set([...one ?? [], ...other ?? []])];
 // The same conversation cut off again before it was told of the last time: one notice tells both, and names every member.
 function joined(before, next) {
-  if (!before) return next;
+  // Another conversation in the same pane has nothing to do with the one before.
+  if (!before || before.threadId !== next.threadId) return next;
   if (before.held && !before.telling) return before;
   const roles = union(before.roles, next.roles), letters = union(before.letters, next.letters);
   return { ...next, ...(before.asked && { asked: true }), ...((before.roles || next.roles) && { roles }), ...(letters.length && { letters }) };
@@ -56,7 +58,7 @@ const noticeText = ({ reason, ownNotices, byOwner, asked, letters, ...what }) =>
   + (asked ? 'A question or an approval was open and was cut off unanswered: assume no answer to it, and ask again if it is still needed. ' : '')
   + (letters?.length ? `Letters of the turn that was cut off: ${letters.join(', ').replaceAll('[Agentrix]', 'Agentrix')}. ` : '') + (reason ? `Why the update failed: ${reason}. ` : '')
   + "The owner's latest words come before this notice: if they say to stop or not to go on, do not go on. "
-  + 'Jobs kept with schedule are still there; timers of your own program are gone, so set those still wanted again with schedule. '
+  + 'Jobs kept with schedule are still there. Timers of your own program may be back: list both, and add only what is missing. '
   + 'If nothing is left to do, say so in one line.';
 
 // A role of this conversation at work, here or on its server, by its seat (validSeat in dispatch-events.cjs) and its run.
@@ -88,13 +90,16 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   // What a start leaves that ends without a quit: { work, waiting }, written while it runs. written: what of it is on the disk.
   const openFile = path.join(path.dirname(file), 'carry-on-open.json');
   // left: the messages of the last start that could not go to the kept ones yet. stops: the turn the owner stopped in a terminal, null for all until they write again.
-  // closed: the owner's quit is on the disk. again: the next try to write a record the disk did not take.
-  let written = null, installs = false, closed = false, left = [], again = null, byItself = !ended || closedAt !== null && isRecent(closedAt);
+  // closed: the owner's quit is on the disk. ending: what was at work as the app began to close, null while it stays.
+  // unsaved: the disk refused the record last. again: the next try to write a record the disk did not take.
+  let written = null, installs = false, closed = false, ending = null, unsaved = false, left = [], again = null, byItself = !ended || closedAt !== null && isRecent(closedAt);
   const stops = new Map();
 
   function isRecent(at = now()) { return now() - at <= GOES_ON_MS; }
   const entry = saved => ({ saved, kept: null, until: 0, timer: null, passing: false, given: false, click: null, owned: null, turn: undefined });
   const isHeld = one => !!one?.saved.held && !one.passing;
+  // The held conversation of a pane, where the pane still has it.
+  function heldAt(id) { const one = pending.get(id); return isHeld(one) && !isGone(one.saved) ? one : null; }
   // Whether the owner lets it go on, by a click, words or a task, and not the app by itself.
   const isOwners = ({ saved, owned }) => !!(saved.held || owned) || howOf(saved) === 'quit';
 
@@ -104,12 +109,18 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     // One of this same version that waits for nobody is there only when the app closed for an update that was not installed, whoever opened the app again.
     return conversationsOf(record).filter(saved => saved.held || !isOlder(version, saved.version));
   }
-  // The record: what waits, and with it `more`. It throws where the disk does not take it.
-  function save(more = []) {
+  // What waits, and with it `more`.
+  function waitingWith(more) {
     const rows = new Map([...pending].map(([id, { saved }]) => [id, saved]));
     for (const saved of more) rows.set(saved.terminalId, joined(rows.get(saved.terminalId), saved));
-    if (!rows.size) return retryFileOperation(() => fs.rmSync(file, { force: true }));
-    writeFileAtomic(file, JSON.stringify(recordOf([...rows.values()])), undefined, { flush: true });
+    return [...rows.values()];
+  }
+  // The record: what waits, and what was at work as the app began to close, however late a notice is answered. It throws where the disk does not take it.
+  function save() {
+    const rows = waitingWith(ending ?? []);
+    unsaved = true;
+    if (rows.length) writeFileAtomic(file, JSON.stringify(recordOf(rows)), undefined, { flush: true }); else retryFileOperation(() => fs.rmSync(file, { force: true }));
+    unsaved = false;
   }
   // The same, tried again until the disk has it: what is over must not come back at the next start.
   function put(isFirst = true) {
@@ -183,7 +194,7 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   // After a quit one click lets it go on, so a question card takes nothing away there, nor does a Stop that left its members at work.
   function isLeftOut(s, how) {
     const id = s.terminalId;
-    if (isHeld(pending.get(id))) return true;
+    if (heldAt(id)) return true;
     if (how !== 'quit') return hasCard(id) || isStopped(id, s);
     return isStopped(id, s) && (host.positionStopped?.(id) || !s.calls?.openDispatch?.()?.count);
   }
@@ -205,10 +216,16 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   const closedNow = works => works.map(saved => ({ ...saved, closedAt: now() }));
   // An update the owner installs by hand closes the app as their quit does, and its notice tells of the update.
   const quitNow = () => closedNow(worksAt('quit')).map(saved => installs ? { ...saved, how: 'update' } : saved);
+  // The turn a notice began as the app closes is cut off like the others.
+  function cutAsToldOf({ saved: { projectId, terminalId, threadId } }) {
+    return { projectId, terminalId, threadId, version, how: installs ? 'update' : 'quit', closedAt: now(), ...(!(installs && host.store.settings.autoUpdate) && { held: 'quit' }) };
+  }
 
   // An app that is killed writes nothing any more, so this is on the disk all the time: the work with its roles, and the owner's messages no CLI has.
   function keep() {
-    const works = worksAt('crash'), work = works.length ? recordOf(works) : null;
+    // With what the disk did not take into the record: this is all there is of it then. busy: it is to wait after a quit too (takeOver).
+    const atWorkNow = worksAt('crash'), works = unsaved ? waitingWith(atWorkNow).map(saved => pending.has(saved.terminalId) ? { ...saved, busy: true } : saved) : atWorkNow;
+    const work = works.length ? recordOf(works) : null;
     const waiting = [...host.sessions.keys()].flatMap(id => heldMessages.unsent(id).map(message => ({ id, message })));
     const state = JSON.stringify([work, left.length, waiting.map(({ id, message }) => [id, message.id])]);
     if (state === written) return;
@@ -230,18 +247,19 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     for (const saved of read()) if (saved.held || !isSetup) found.set(saved.terminalId, saved);
     // Without a mark of a sudden end, what still lies there is of a quit that did not get to write its record (closing): what was at work then is held.
     const cut = conversationsOf(work).filter(({ busy }) => ended ? !isSetup : busy).map(({ busy: _busy, ...saved }) =>
-      ({ ...saved, closedAt: closedAt ?? now(), ...(ended ? { how: 'crash' } : { how: 'quit', held: 'quit' }) }));
+      ({ how: 'crash', ...saved, ...(!ended && { how: 'quit', held: 'quit' }) }));
     for (const saved of cut) found.set(saved.terminalId, joined(found.get(saved.terminalId), saved));
-    for (const saved of found.values()) {
+    for (const row of found.values()) {
+      // What was at work has no time of its own yet: it is that of this end.
+      const saved = { ...row, closedAt: row.closedAt ?? closedAt ?? now() };
       const isLate = !saved.held && !isRecent(saved.closedAt);
       if (isLate && !ended) byItself = false;
       pending.set(saved.terminalId, entry(isLate ? { ...saved, held: 'late' } : saved));
     }
-    const rows = ended ? waiting : [];
-    try { save(); } catch (error) { report(error); }
+    const rows = ended ? waiting : [], isSaved = put();
     try {
       if (rows.length || !byItself || [...pending.values()].some(isHeld)) keepMessages(rows);
-      fs.rmSync(openFile, { force: true });
+      if (isSaved) fs.rmSync(openFile, { force: true });
     } catch (error) { report(error); left = rows; }
   }
   // Whether this start may let the pane's conversation go on by itself.
@@ -271,10 +289,10 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     one.timer?.unref?.();
   }
   const wait = one => now() < one.until ? later(one) : late(one);
-  // One whose pane is gone, or holds another conversation by now.
+  // One whose pane is gone, or holds another conversation by now, or none: a project's first pane stays in the workspace after it was closed.
   function isGone({ projectId, terminalId, threadId }) {
-    const found = host.store.findTerminal(terminalId), saved = found?.record?.restore?.threadId;
-    return host.workspaceLoaded !== false && (found?.project.id !== projectId || !!saved && saved !== threadId);
+    const found = host.store.findTerminal(terminalId);
+    return host.workspaceLoaded !== false && (found?.project.id !== projectId || found.record.restore?.threadId !== threadId);
   }
   // A message of the owner's that stands there as not sent may say to stop. After the owner's own click or words it is theirs to send.
   const mayNotGoOn = (one, s) => !one.saved.held && !one.owned && (hasCard(one.saved.terminalId) || asks(s) || host.nativeSessions?.standsUnsent(one.saved.terminalId));
@@ -358,7 +376,10 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
       host.ownerRound?.(project, id);
     } else if (!armed) host.store.expectCompletion(project.id, false);
     if (pending.get(id) !== one) return;
-    if (receipt?.status === 'consumed') return finish(one);
+    if (receipt?.status === 'consumed') {
+      ending?.push(cutAsToldOf(one));
+      return finish(one, what.byOwner);
+    }
     if (accepted) return look(one);
     one.passing = false;
     // Refused, the session never had it. After any other failure it may have.
@@ -367,9 +388,9 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     else one.failed = true;
     wait(one);
   }
-  // The conversation has its notice.
-  function finish(one) {
-    const { terminalId: id, roles } = one.saved, byOwner = isOwners(one);
+  // The conversation has its notice. byOwner: as it was sent, for a quit may have come since.
+  function finish(one, byOwner = isOwners(one)) {
+    const { terminalId: id, roles } = one.saved;
     try { for (const role of byOwner && roles || []) host.markRoleNotice?.(id, { id: runOf(role), kind: 'finished' }); } catch (error) { report(error); }
     // A sudden end from here on finds it at work by this.
     keepOn(true);
@@ -416,7 +437,7 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     const { terminalId: id } = one.saved, { kind } = host.store.findTerminal(id).project;
     await host.pendingStartupRestore?.(id);
     const s = host.sessions.get(id), isShell = s && !s.nativeStructured && s.status !== 'exited';
-    if (!one.click || host.nativeSessions.rest(id) !== null) return;
+    if (!one.click || isGone(one.saved) || host.nativeSessions.rest(id) !== null) return;
     // A server's pane opens as its terminal, and its conversation from there.
     if (kind === 'ssh') { if (!isShell) host.startTerminal(id); return; }
     if (isShell) return answer(one, host.t('这里开着一个终端，原来的对话没有打开。先关掉这个终端，再点“接着做”。'));
@@ -439,11 +460,11 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
   return {
     goesOn,
     // Whether the pane's conversation waits for the owner: nothing else wakes it (native-session/host.cjs).
-    holds: id => isHeld(pending.get(id)),
+    holds: id => !!heldAt(id),
     // Whether the one message the owner lets out names this member: until then its end waits, and then it needs no notice of its own (finish).
     tells(id, runId) { const one = pending.get(id); return !!one && isOwners(one) && (one.saved.roles ?? []).some(role => runOf(role) === runId); },
     // A task of the owner's goes to a conversation that is held: the same as the click.
-    letGo(id) { const one = pending.get(id); if (isHeld(one)) release(one); },
+    letGo(id) { const one = heldAt(id); if (one) release(one); },
     // Whether this message told a conversation of an end of the app: nobody asked for its turn.
     isNotice: clientMessageId => notices.has(clientMessageId) || [...pending.values()].some(one => !isOwners(one) && one.saved.telling === clientMessageId),
     // For the page: Project.heldWork.
@@ -484,7 +505,8 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
       installs = starts;
       written = null;
       try {
-        save(!starts ? [] : host.store.settings.autoUpdate ? closedNow(worksAt('update')) : quitNow());
+        ending = !starts ? null : host.store.settings.autoUpdate ? closedNow(worksAt('update')) : quitNow();
+        save();
         // One that is ended while it closes for an update was updated.
         if (starts) fs.rmSync(openFile, { force: true });
       } catch (error) { report(error); }
@@ -493,9 +515,14 @@ function createCarryOn({ host, heldMessages, file, version, keeps = false, ended
     // The owner quits, before any session closes: what is at work is held, and with it what an earlier end left that nobody was told of yet.
     closing() {
       if (closed || installs && host.store.settings.autoUpdate) return;
-      for (const one of pending.values()) if (!one.saved.held) one.saved = { ...one.saved, held: one.owned ?? 'quit' };
       try {
-        save(quitNow());
+        ending = quitNow();
+        // What is at work again since the owner's words, or before it was told, is told with what was cut off before.
+        for (const one of pending.values()) if (!one.saved.held) {
+          const again = ending.find(({ terminalId }) => terminalId === one.saved.terminalId);
+          one.saved = { ...(again ? joined(one.saved, again) : one.saved), held: one.owned ?? 'quit' };
+        }
+        save();
         closed = true;
         fs.rmSync(openFile, { force: true });
       } catch (error) { report(error); }

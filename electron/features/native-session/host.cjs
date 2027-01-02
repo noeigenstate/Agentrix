@@ -94,7 +94,7 @@ function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, 
       // The router can cache an unknown receipt before the queue acknowledgement, even when send returns no id.
       const freshId = status === 'rejected' ? identified || entry.started : replay && ['unknown', 'lost'].includes(status);
       if (entry.retrying && !entry.retrying.withdraw(false)) return;
-      try { entry.retrying = finish(replay, freshId); }
+      try { entry.retrying = finish(replay, freshId, status === 'rejected'); }
       finally {
         active.delete(entry);
         if (!entry.retrying) known.set(clientMessageId, null);
@@ -893,10 +893,11 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
         addGiven(pending, clientMessageId, names);
       } catch (error) { deps.report(error); }
     } : undefined;
-    const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId) => {
+    const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId, refused) => {
       for (const name of names) inFlight.delete(name);
       if (ends.get(id) !== pending) return;
       try {
+        if (refused && system?.returned) return system.returned();
         if (!replay) {
           // If the journal is unwritable, recovery only needs to record the receipt.
           try {
@@ -917,7 +918,8 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
       } catch (error) { deps.report(error); }
     }, release, system && !provable ? undefined : pending.queued, answered, given, provable);
     try {
-      const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text, ...(system?.letters && { onlyIdle: true }), ...(system?.images?.length && { images: system.images }) }, 'system');
+      const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text,
+        ...((system?.letters || system?.onlyIdle) && { onlyIdle: true }), ...(system?.images?.length && { images: system.images }) }, 'system');
       // A refusal before admission names no input and has no cached receipt.
       settle(receipt?.status, receipt?.clientMessageId === clientMessageId);
       noted?.(receipt?.status);
@@ -1037,6 +1039,7 @@ function createRoleDelivery(deps, staysStopped = () => false, cutOffs = createCu
     stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts. `sent` runs as it is handed over
     // and may return what follows its receipt; `taken` runs once the lead has it. `lasts`: its sender does not tell it again after an app restart.
+    // `onlyIdle`: it begins a turn of its own. `returned`: one the conversation refused goes back to its sender and is not tried again here.
     // It belongs to the conversation it is accepted in. `letters`: it begins a turn of its own or waits, and comes with `expired` (createPositions).
     // While held notices go out it only joins them, for their next pass. It never returns that flush: the end being sent can be what
     // brings the notice (risks.resume in deliver), and the flush would then wait for itself.
@@ -2463,6 +2466,9 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     } };
 }
 
+// Whether a letter brings work the owner asked for, or resumes it.
+const isOwnersWork = ({ kind, owner, resumes }) => !!resumes || ['task', 'change'].includes(kind) && owner?.length > 0;
+
 // The positions the owner stopped, kept over an app restart with the letters that waited then: those wake it no more. `opening`: the stop
 // ended its start, so it has no conversation to wake. `manager`: it was the Engineering Manager's, whose members stop with it.
 // `paused`: its tasks are paused on the disk (letters.cjs). owed: the panes that go on and have not been given what was held for them yet.
@@ -2526,8 +2532,7 @@ function createOwnerStops(deps, delivery, { waiting, projectAt, rest, stopMember
   function wakeable(project, id, letters) {
     const stop = stopOf(id), held = isHeld(deps, id);
     if (!stop && !held) return true;
-    const isAsked = ({ id: letter, kind, owner, resumes, at }) => (resumes || ['task', 'change'].includes(kind) && owner?.length)
-      && !stop?.letters.includes(letter) && (!held || at >= began);
+    const isAsked = letter => isOwnersWork(letter) && !stop?.letters.includes(letter.id) && (!held || letter.at >= began);
     if (!letters.some(isAsked)) return false;
     if (stop) letGo(project, id);
     if (held) deps.carryOn.letGo(id);
@@ -2840,6 +2845,7 @@ function createPositions(deps, delivery, cutOffs) {
       expired: () => !!stopOf(id) || !going.every(letter => ready(project, position).some(other => letterName(other) === letterName(letter))),
       sent(_s, clientMessageId) {
         carried.set(id, { clientMessageId, project, letters: going });
+        if (positionOf(project, id) === 'manager' && going.some(isOwnersWork)) deps.schedules?.hearTask(id);
         // The session is idle and stays so: nothing else would bring them up again.
         return status => { if (status === 'rejected') lookAgain(project.id); };
       },

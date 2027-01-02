@@ -196,6 +196,95 @@ test('a conversation the owner stopped hears nothing until the owner writes, ove
   assert.deepEqual(h.texts(), [], 'nor one the host says is stopped');
 });
 
+test('a notice that waits is void once one of its jobs is removed or the owner stops, and what is still wanted is told anew', async t => {
+  const h = profile(t), next = ms => { h.until(ms); return h.host.notices.splice(0); };
+  h.host.reads = false;
+  const { job } = await h.ask({ action: 'add', text: 'Publish.', at: '2027-01-04 09:00' });
+  await h.ask({ action: 'add', text: 'Report.', at: '2027-01-04 09:00' });
+  await h.ask({ action: 'add', text: 'Daily.', daily: '09:00' });
+  const [all] = next(61 * MINUTE);
+  await h.ask({ action: 'remove', id: job.id });
+  const [left, ...more] = next(MINUTE);
+  assert.deepEqual([all.expired(), left.expired(), left.key === all.key, more.length], [true, false, false, 0]);
+  assert.match(left.text, /due: 2\.[^]*Report\.[^]*Daily\./);
+  assert.doesNotMatch(left.text, /Publish|uncertain/);
+  h.app.hearStops({ interrupt() {}, stop() {} }).interrupt('p1', 'run');
+  assert.deepEqual([left.expired(), next(HOUR)], [true, []]);
+  h.app.hearInput(() => {})({ terminalId: 'p1' }, {}, 'owner');
+  const [anew] = next(MINUTE);
+  assert.deepEqual([anew.text, anew.expired()], [left.text, false]);
+  anew.sent();
+  h.host.rest = 'turn';
+  anew.returned();
+  assert.deepEqual([anew.expired(), next(10 * MINUTE)], [true, []], 'one that was refused waits for the end of the turn');
+  h.host.rest = 'idle';
+  const [out] = next(5000);
+  assert.equal(out.text, left.text);
+  out.sent();
+  await h.ask({ action: 'remove', id: (await h.jobs()).find(({ text }) => text === 'Daily.').id });
+  assert.deepEqual([out.expired(), next(MINUTE)], [true, []], 'one the CLI may have is not told beside it');
+  out.taken();
+  assert.deepEqual(await h.jobs(), []);
+});
+
+test('a notice refused while an earlier writing of it is open stays uncertain, and an idle conversation that refuses is asked once a minute', async t => {
+  const h = profile(t);
+  h.host.reads = false;
+  await h.ask({ action: 'add', text: 'Publish.', at: '2027-01-04 09:00' });
+  h.until('2027-01-04T09:00:30');
+  let [notice] = h.host.notices.splice(0);
+  for (let n = 0; n < 2; n++) {
+    notice.sent();
+    notice.returned();
+    h.until(50_000);
+    assert.deepEqual(h.texts(), []);
+    h.until(15_000);
+    [notice] = h.host.notices.splice(0);
+    assert.doesNotMatch(notice.text, /uncertain/);
+  }
+  notice.sent(); notice.sent();
+  notice.returned();
+  h.until(2 * MINUTE);
+  const [again] = h.host.notices.splice(0);
+  assert.equal(again.key, notice.key);
+  assert.match(again.text, /uncertain/);
+});
+
+test('a Stop holds the jobs over a join and a split, until the owner’s next words or task to whoever has them then', async t => {
+  for (const restart of [false, true]) {
+    const h = profile(t), sessions = () => h.app.hearStops({ interrupt() {}, stop() {}, stopNow: async () => true }), again = () => { if (restart) { h.close(); h.open(); } };
+    const say = terminalId => h.app.hearInput(() => {})({ terminalId }, {}, 'owner'), told = () => h.host.notices.splice(0).map(({ pane, text }) => [pane, ...text.match(/^Of \w+\.$/gm)]);
+    h.project.positions = { researcher: 't2', manager: 'p1' };
+    await h.ask({ action: 'add', text: 'Of talk.', at: '2027-01-04 09:00' }, { projectId: 't2', position: 'researcher' });
+    await h.ask({ action: 'add', text: 'Of manager.', at: '2027-01-04 09:00' }, { position: 'manager' });
+    sessions().interrupt('t2', 'run');
+    await sessions().stopNow('p1', { byOwner: false });
+    h.until('2027-01-04T09:01');
+    assert.deepEqual(told(), [['p1', 'Of manager.']], 'a start the app gave up by itself is no stop');
+    await h.ask({ action: 'add', text: 'Of manager.', at: '2027-01-04 09:30' }, { position: 'manager' });
+    await sessions().stopNow('p1');
+    Object.assign(h.project, { positions: undefined, terminals: [] });
+    again();
+    await h.ask({ action: 'add', text: 'Of lead.', at: '2027-01-04 11:00' });
+    h.until('2027-01-04T12:00');
+    assert.deepEqual(told(), []);
+    say('p1');
+    h.until(MINUTE);
+    assert.deepEqual(told(), [['p1', 'Of talk.', 'Of manager.', 'Of lead.']]);
+
+    await h.ask({ action: 'add', text: 'Of lead.', at: '2027-01-04 13:00' });
+    sessions().interrupt('p1', 'run');
+    Object.assign(h.project, { positions: { researcher: 't3', manager: 'p1' }, terminals: [{ id: 't3' }] });
+    again();
+    say('t3');
+    h.until('2027-01-04T14:00');
+    assert.deepEqual(told(), [], 'words to the Researcher are none to the manager');
+    h.app.hearTask('p1');
+    h.until(MINUTE);
+    assert.deepEqual(told(), [['p1', 'Of lead.']]);
+  }
+});
+
 test('a daily job keeps its local time and comes once a day over both changes of the clocks', async t => {
   const h = profile(t, '2027-03-26T12:00');
   await h.ask({ action: 'add', text: 'Night.', daily: '02:30' });
@@ -222,6 +311,58 @@ test('a clock that ran far ahead and is set right does not silence a job', async
   h.close();
   h.open().until('2027-01-05T09:01');
   assert.match(h.texts().join(), /due 2027-01-05 09:00/);
+});
+
+test('a clock set back by days and forward again repeats nothing that was told, and the jobs go on meanwhile', async t => {
+  const h = profile(t), set = text => { h.close(); h.clock = at(text); h.open().until(2 * MINUTE); };
+  const due = () => h.texts().flatMap(text => [...text.matchAll(/due (\d{4}-\S+ \d\d:\d\d)[^\n]*\n(\w+)/g)].map(([, time, job]) => `${job} ${time}`));
+  await h.ask({ action: 'add', text: 'Day.', daily: '09:00' });
+  await h.ask({ action: 'add', text: 'Week.', weekly: { days: ['sun', 'mon', 'tue'], time: '09:00' } });
+  await h.ask({ action: 'add', text: 'Often.', every: { minutes: 30 } });
+  h.until('2027-01-04T09:01');
+  const seen = due();
+  set('2027-01-03T08:59');
+  assert.equal(due().length, 2, 'the daily and the weekly one go on');
+  set('2027-01-04T09:02');
+  assert.deepEqual(due(), []);
+  set('2027-01-03T08:58');
+  assert.deepEqual(due(), []);
+  set('2015-06-01T12:00');
+  set('2027-01-04T09:03');
+  assert.deepEqual(due(), []);
+  h.until('2027-01-06T09:10');
+  const later = due();
+  assert.deepEqual([later.length, new Set(later).size, later.some(one => seen.includes(one))], [2 + 1 + 48 * 2, 2 + 1 + 48 * 2, false], 'each later time once');
+  set('2027-01-05T08:50');
+  h.until('2027-01-06T09:05');
+  assert.deepEqual(due(), [], 'nor what was told on the days between');
+  h.until('2027-01-06T09:31');
+  assert.equal(due().length, 1);
+});
+
+test('one that was added and told under a clock far ahead goes on once it is set right', async t => {
+  const h = profile(t, '2030-01-01T08:00');
+  await h.ask({ action: 'add', text: 'Day.', daily: '09:00' });
+  h.until('2030-01-03T10:00');
+  assert.equal(h.texts().length, 3);
+  h.close();
+  h.clock = at('2027-01-04T08:00');
+  h.open().until('2027-01-06T10:00');
+  assert.deepEqual(h.texts().map(text => text.match(/due (2\S+)/)[1]), ['2027-01-04', '2027-01-05', '2027-01-06']);
+});
+
+test('one whose first missed time fell while the app was closed warns, though its last came after the start', async t => {
+  const h = profile(t);
+  await h.ask({ action: 'add', text: 'Often.', every: { minutes: 10 } });
+  h.close();
+  h.clock = at('2027-01-04T08:59:45');
+  h.host.rest = 'busy';
+  h.open().until(MINUTE);
+  h.host.rest = 'idle';
+  h.until(5000);
+  const [text, ...more] = h.texts();
+  assert.equal(more.length, 0);
+  assert.match(text, /was last due 2027-01-04 09:00, first 2027-01-04 08:10 while the app was closed:\nOften\.[^]*may have been handled already/);
 });
 
 test('a removed project takes its jobs and the one timer with it', async t => {

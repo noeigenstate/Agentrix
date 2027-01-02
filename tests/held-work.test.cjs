@@ -174,6 +174,69 @@ test('an update installed with automatic updates off counts as a quit, whose mes
   }
 });
 
+// What terminal:close does (features/terminal/ipc.cjs).
+async function closePane(app, id) { await app.host.nativeSessions.forget(id); app.host.disposeTerminal(id); app.store.removeTerminal(id); }
+
+test('a conversation whose pane was closed is gone: no line, no blank conversation by the click, and what is at work there next is held by itself', async t => {
+  const directory = folder(t), before = await startApp(t, directory, { keeps: true }), { first } = before, role = roleOf('backend');
+  await before.say(first); atWork(before, first, [role]); await before.pass(); await before.leave();
+  const app = await startApp(t, directory, { keeps: true });
+  assert.equal(app.carryOn.heldWork(first).reason, 'quit');
+  await closePane(app, first);
+  assert.deepEqual([app.carryOn.heldWork(first), app.carryOn.holds(first), await click(app, first), app.opened, app.sent], [null, false, OK, undefined, []]);
+  await app.open(first);
+  assert.equal((await system(app, first)).status, 'consumed', 'a new conversation there is woken as usual');
+  await app.leave();
+  const next = await startApp(t, directory, { keeps: true });
+  assert.deepEqual([next.carryOn.heldWork(first).reason, await click(next, first), next.sent.length, next.sent[0].text.includes(role.key)], ['quit', OK, 1, false]);
+
+  const other = folder(t), crashed = await startApp(t, other, { keeps: true });
+  await crashed.say(crashed.first); await crashed.pass();
+  const opening = await startApp(t, other, { keeps: true, ended: true, restore: false });
+  opening.store.removeTerminal(opening.first);
+  await opening.pass(6 * MINUTE);
+  assert.deepEqual([opening.carryOn.heldWork(opening.first), opening.record()], [null, null], 'nor is one closed as it opened late');
+});
+
+test('a notice that is answered only as the app closes takes nothing off the record, by a quit or an update', async t => {
+  for (const update of [false, true]) for (const status of ['consumed', 'rejected']) {
+    const directory = folder(t), before = await startApp(t, directory, { keeps: true }), { first, second } = before, both = [first, second].sort(), role = roleOf('backend');
+    await before.say(first); await before.say(second); atWork(before, first, [role]); await before.pass();
+    const app = await startApp(t, directory, { keeps: true, ended: true }), { nativeSessions } = app.host, { send } = nativeSessions, asked = Promise.withResolvers(), gate = Promise.withResolvers();
+    nativeSessions.send = async (id, ...rest) => {
+      if (id === first) { asked.resolve(); await gate.promise; if (status === 'rejected') return { status }; }
+      return send.call(nativeSessions, id, ...rest);
+    };
+    const passing = app.pass();
+    await asked.promise;
+    if (update) app.carryOn.installing(true); else app.carryOn.closing();
+    app.host.quitting = true;
+    gate.resolve(); await passing; await app.quit();
+    const next = await startApp(t, directory, { keeps: true, ...(update && { version: '1.1.0' }) }), why = `${update ? 'update' : 'quit'}, ${status}`;
+    assert.equal(app.host.hasRoleNotice(first, { id: role.key, kind: 'finished' }), false, 'the end of its member, which it left to a notice of its own, is still to be told');
+    assert.deepEqual(both.map(next.carryOn.holds), [!update, !update], why);
+    if (update) await next.pass(); else await click(next, first);
+    assert.deepEqual(next.sent.map(({ id }) => id).sort(), both, why);
+  }
+});
+
+test('the owner\'s words, then a second quit: the one message names the members, the letters and the open request of both times', async t => {
+  for (const conductor of [true, false]) {
+    const { next, role, app: { first } } = await quit(t, { conductor }), app = await next(), later = roleOf('frontend');
+    await app.say(first, 'do this instead');
+    app.host.leadPositions = { carried: id => id === first ? ['task 2 "Red"'] : [] };
+    atWork(app, first, [later]); app.clis.get(first).ask();
+    await app.pass(3 * SECOND); await app.leave();
+    const last = await next();
+    await last.pass(MINUTE);
+    assert.deepEqual([last.sent, last.carryOn.heldWork(first).reason], [[], 'quit']);
+    await click(last, first);
+    const [text, ...more] = textsTo(last, first);
+    assert.ok([role.key, later.key, 'task 2 "Red"', 'cut off unanswered', 'closed by the owner'].every(part => text.includes(part)), text);
+    assert.deepEqual(more, []);
+  }
+});
+
 test('a quit writes it before any conversation is closed', async () => {
   const steps = [], handlers = {}, { promise, resolve } = Promise.withResolvers();
   registerQuit({ app: { on: (name, run) => { handlers[name] = run; }, quit: resolve }, platform: 'win32', report: assert.fail, sessions: new Map(), fs: {}, path: {},

@@ -177,7 +177,7 @@ for (const agent of AGENTS) for (const conductor of [true, false]) {
     assert.equal(app.record(), null, 'and nothing of it once it was read');
     assert.equal(app.sent.length, 1);
     assert.deepEqual([app.sent[0].id, app.sent[0].thread, app.sent[0].internal], [second, before.record.threadId, true], 'its own words, in the kept conversation');
-    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Jobs kept with schedule are still there; timers of your own program are gone, so set those still wanted again with schedule\. .+ in one line\.$/);
+    assert.match(app.sent[0].text, /^\[Agentrix\] Kapelo was updated from 1\.0\.0 to 1\.1\.0 and reopened\. Go on with .+ Jobs kept with schedule are still there\. Timers of your own program may be back: list both, and add only what is missing\. .+ in one line\.$/);
     assert.ok(app.sent[0].text.includes("The owner's latest words come before this notice: if they say to stop or not to go on, do not go on."));
     assert.ok(isNoticeText(app.sent[0].text), 'known again as the app\'s own in a history');
     assert.equal(app.host.sessions.get(second).codexActivity, 'working');
@@ -676,6 +676,38 @@ test('the conversation goes on by itself within 24 hours of the closure alone; l
   assert.equal((await twice.next({ closedAt: null })).record(), null, 'Setup ends what an earlier start had not told');
 });
 
+test('each of several conversations waits when a crash is opened after 24 hours, also from a record of 1.7.6, whose one time is that of both', async t => {
+  const waitsAll = async (app, ids, why) => {
+    await app.pass(10 * MINUTE);
+    assert.deepEqual([app.sent, ids.map(app.carryOn.holds)], [[], ids.map(() => true)], why);
+    assert.deepEqual([app.record(), ...[app.record().also].flat()].map(({ closedAt }) => closedAt), ids.map(() => -72 * HOUR), why);
+  };
+  const three = await killed(t, async app => { await app.say(app.first); await app.say(app.store.projects[1].id); }, { more: 1 }), { first, second, store } = three.app;
+  await waitsAll(await three.next({ closedAt: -72 * HOUR }), [first, second, store.projects[1].id], 'three in two projects');
+
+  const both = app => app.say(app.first), asBefore = ({ also: [{ terminalId, threadId, roles }], how: _how, ...record }) => ({ ...record, also: { terminalId, threadId, roles } });
+  const crash = await killed(t, both), open = path.join(crash.directory, 'carry-on-open.json'), { work } = JSON.parse(fs.readFileSync(open, 'utf8'));
+  fs.writeFileSync(open, JSON.stringify({ work: asBefore(work), waiting: [] }));
+  await waitsAll(await crash.next({ closedAt: -72 * HOUR }), [crash.app.first, crash.app.second], 'a crash of 1.7.6');
+
+  const update = await updated(t, {}, async app => { await app.say(app.first); await app.say(app.second); });
+  fs.writeFileSync(path.join(update.directory, 'carry-on.json'), JSON.stringify({ ...asBefore(update.record), closedAt: -72 * HOUR }));
+  await waitsAll(await update.next(), [update.app.first, update.app.second], 'an update of 1.7.6');
+});
+
+test('work cut off just now goes on by itself beside one that waits since days ago, also where the disk refused the record', async t => {
+  const directory = folder(t), file = path.join(directory, 'carry-on.json'), before = await startApp(t, directory, { keeps: true }), { first, second } = before, { renameSync } = fs;
+  await before.say(first); await before.pass(); await before.leave();
+  fs.writeFileSync(file, JSON.stringify({ ...before.record(), closedAt: -72 * HOUR }));
+  const locked = t.mock.method(fs, 'renameSync', (from, to) => { if (to === file) throw Object.assign(new Error('locked'), { code: 'EIO' }); return renameSync(from, to); });
+  const refused = await startApp(t, directory, { keeps: true });
+  await refused.say(second); await refused.pass(3 * SECOND);
+  locked.mock.restore();
+  const app = await startApp(t, directory, { keeps: true, ended: true, closedAt: 0 });
+  await app.pass();
+  assert.deepEqual([app.sent.map(({ id }) => id), app.carryOn.holds(first), app.carryOn.heldWork(first).at], [[second], true, -72 * HOUR]);
+});
+
 test('an update opened again after 24 hours goes on with nothing by itself, and a message kept for it comes back', async t => {
   const before = await wroteAsItClosed(t), app = before.record, directory = folder(t);
   for (const name of ['workspace.json', 'held-messages.json']) fs.copyFileSync(path.join(before.directory, name), path.join(directory, name));
@@ -810,6 +842,25 @@ test('a second crash before the notice went out loses no name of a cut-off membe
   await third.pass();
   const [text] = textsTo(third, third.second);
   assert.ok([role, later].every(({ key }) => text.includes(key)), text);
+});
+
+test('the record of a crash stays on the disk while its successor cannot be written, so a second end loses none of it, nor the owner\'s Stop in between', async t => {
+  for (const stops of [false, true]) {
+    const before = await killed(t, app => app.say(app.first)), { first, second } = before.app, file = path.join(before.directory, 'carry-on.json'), { renameSync } = fs;
+    const locked = t.mock.method(fs, 'renameSync', (from, to) => { if (to === file) throw Object.assign(new Error('locked'), { code: 'EIO' }); return renameSync(from, to); });
+    const refused = await before.next({ closedAt: 0 });
+    await refused.pass(3 * SECOND);
+    if (stops) await refused.stop(second);
+    await refused.pass(3 * SECOND);
+    locked.mock.restore();
+    assert.deepEqual([refused.sent.length, refused.record()], [0, null]);
+    const app = await before.next({ closedAt: 0 });
+    await app.pass();
+    assert.deepEqual(app.sent.map(({ id }) => id).sort(), (stops ? [first] : [first, second]).sort());
+    for (const { id } of app.sent) app.clis.get(id).finish();
+    await app.pass(10 * MINUTE);
+    assert.deepEqual([app.sent.length, app.record()], [stops ? 1 : 2, null]);
+  }
 });
 
 module.exports = { MINUTE, HOUR, SECOND, atWork, folder, held, roleOf, startApp, textsTo };
