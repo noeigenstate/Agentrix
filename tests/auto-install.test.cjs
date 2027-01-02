@@ -467,6 +467,31 @@ test('a conversation is at work while it answers, waits for the owner or has bac
   assert.deepEqual(router.draftPanes(), ['one']);
 });
 
+test('a window whose first picture is never reported appears all the same, once, and as it stood', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const open = ({ place, quits = false } = {}) => {
+    const calls = [], window = new EventEmitter(), state = { visible: false, destroyed: false };
+    for (const name of ['show', 'showInactive', 'minimize', 'flashFrame']) window[name] = () => { calls.push(name); state.visible = true; };
+    Object.assign(window, { webContents: Object.assign(new EventEmitter(), { setBackgroundThrottling() {} }), isDestroyed: () => state.destroyed, isVisible: () => state.visible });
+    registerWindowLifecycle({ window, openAs: place && { place }, putBehind() {}, platform: 'win32', getSettings: () => ({}), isQuitting: () => quits, hasTray: () => true,
+      clearAttention() {}, updateIndicators() {}, send() {} });
+    return { calls, window, state };
+  };
+  // Its page is in, but nothing was drawn: two seconds later. Without even that: ten seconds after the start.
+  const loaded = open(), silent = open(), minimized = open({ place: 'minimized' });
+  for (const { window } of [loaded, minimized]) window.webContents.emit('did-finish-load');
+  t.mock.timers.tick(1999); assert.deepEqual([loaded.calls, minimized.calls], [[], []]);
+  t.mock.timers.tick(1); assert.deepEqual([loaded.calls, minimized.calls, silent.calls], [['show'], ['showInactive', 'minimize'], []]);
+  t.mock.timers.tick(8000); assert.deepEqual(silent.calls, ['show']);
+  // A late report, or a page loaded again, shows nothing twice; a window hidden by then stays hidden.
+  loaded.state.visible = false;
+  loaded.window.emit('ready-to-show'); loaded.window.webContents.emit('did-finish-load'); t.mock.timers.tick(20_000);
+  assert.deepEqual([loaded.calls, silent.calls, minimized.calls], [['show'], ['show'], ['showInactive', 'minimize']]);
+  const gone = open(), leaving = open({ quits: true }), quick = open();
+  gone.state.destroyed = true; quick.window.emit('ready-to-show'); t.mock.timers.tick(20_000);
+  assert.deepEqual([gone.calls, leaving.calls, quick.calls], [[], [], ['show']]);
+});
+
 test('after an automatic install the window comes back as it stood and never takes the focus', () => {
   for (const [place, tray, expected] of [['hidden', true, []], ['hidden', false, ['showInactive', 'minimize']], ['minimized', true, ['showInactive', 'minimize']], ['behind', true, ['showInactive', 'putBehind']], [null, true, ['show']]]) {
     const calls = [], window = new EventEmitter();

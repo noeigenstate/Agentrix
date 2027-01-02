@@ -141,6 +141,9 @@ function windowPlace(window) {
   return { place: !window.isVisible() ? 'hidden' : window.isMinimized() ? 'minimized' : 'behind', maximized: window.isMaximized(), fullScreen: window.isFullScreen() };
 }
 
+// How long a window waits for its first picture, from when its page is in and from its start.
+const LOADED_MS = 2000, START_MS = 10_000;
+
 // openAs: how the window stood (windowPlace) before a restart nobody asked for. It comes back that way and never takes the focus.
 function registerWindowLifecycle({ window, openAs = null, putBehind, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
   showRendererFailure, onRendererReset, log, onPreventUnload, platform = process.platform }) {
@@ -177,7 +180,17 @@ function registerWindowLifecycle({ window, openAs = null, putBehind, getSettings
     // Elsewhere looking at the other windows would ask for the right to record the screen.
     putBehind?.(window);
   }
-  window.once('ready-to-show', () => { if (openAs) reopen(openAs); else window.show(); });
+  // Shown at its first picture. Chromium now and then never reports one (seen after an update): the app would run on with no window, so it appears without it.
+  let appeared = false;
+  function appear() {
+    if (appeared || window.isDestroyed() || isQuitting()) return;
+    appeared = true;
+    if (openAs) reopen(openAs); else window.show();
+  }
+  window.once('ready-to-show', appear);
+  const appearIn = ms => setTimeout(appear, ms).unref?.();
+  window.webContents.once('did-finish-load', () => appearIn(LOADED_MS));
+  appearIn(START_MS);
   window.on('focus', () => { clearAttention(); window.flashFrame(false); });
   // Renderer reloads must preserve the fullscreen and unread-count titles owned by main.
   window.on('page-title-updated', event => event.preventDefault());
