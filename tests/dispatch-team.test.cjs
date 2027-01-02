@@ -418,7 +418,8 @@ test('a signal between the launch check and spawn stops the new worker', async t
   assert.ok(child.pid); assert.match(result.stdout, /reason (?:killed|unconfirmed)/);
   // An unconfirmed stop answers before the killed worker is gone.
   if (child.exitCode === null && child.signalCode === null) await once(child, 'exit', { signal: AbortSignal.timeout(10_000) });
-  assert.throws(() => process.kill(child.pid, 0), { code: 'ESRCH' });
+  // Its own end says it is gone; its number may belong to another program by now.
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
   assert.deepEqual(projectTeam(f.repo).live(), []);
 });
 

@@ -182,7 +182,7 @@ test('the notice after an update is not told where a message stands as not sent'
     assert.ok(ownerDecisionsOf(sessions));
     const nativeSessions = { keptFor: () => false, standsUnsent: () => stands, providerSessionId: () => 'thread', snapshot: () => ({ events: [] }), atWork: () => false, isOwnerStopped: () => false,
       send: async (_id, _session, { text }) => { told.push(text); return { status: 'consumed' }; } };
-    createCarryOn({ host: { sessions, nativeSessions, store: { findTerminal: () => ({ project: { id: 'x', completionArmed: true } }) } }, file, version: '1.1.0', argv: [], report: assert.fail,
+    createCarryOn({ host: { sessions, nativeSessions, store: { findTerminal: () => ({ project: { id: 'x', completionArmed: true }, record: { restore: { threadId: 'thread' } } }) } }, file, version: '1.1.0', argv: [], report: assert.fail,
       setTimer: look => { looks.push(look); }, clearTimer() {} }).start();
     await looks[0]();
     assert.deepEqual([told.length, fs.existsSync(file)], [stands ? 0 : 1, false]);
