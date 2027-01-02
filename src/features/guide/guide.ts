@@ -3,14 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "左栏直接回答", text: "成员问你的问题和要你批准的命令，都在左栏最上面。别的项目的也在这里，不用切换项目就能回答。", highlight: true },
-  { title: "谁在忙一眼看到", text: "右栏显示谁在做什么、做了多久，最下面始终是已用额度。模型和成员点「设置」就能改。", highlight: true },
-  { title: "标题栏切换项目", text: "点标题栏上的项目名，就能看到所有项目和它们的状态，点一下就切过去。", highlight: true },
-  { title: "换总指挥接着聊", text: "刚打开项目就换总指挥，原来的对话会交给新的总指挥，消息按顺序送到。原来的程序 20 秒没回应也不用等，随时可以停止。", highlight: true },
-  { title: "草稿不会误发", text: "消息写到一半去删除或重命名文件，键盘会留在文件列表，按 Enter 不会再把草稿发出去。" },
-  { title: "连点不会误批准", text: "刚出现或刚移动过的按钮，0.7 秒内点了不算，不会批准你还没看到的命令。" },
-  { title: "改动列得全", text: "用两个岗位时，点开做完的任务，也能看到工程经理自己改的文件；可能没列全时会写明。" },
-  { title: "记录更可靠", text: "项目记录被占用时，成员的步骤和结果会先保留，稍后补上。" },
-  { title: "长对话不再跳动", text: "往上翻、加载更早的消息时，正在看的那一行不会动。" },
-  { title: "窄窗口更好用", text: "文件名不再消失，待批准的事一直看得到，按 Tab 不会选中被挡住的按钮。" },
+  { title: "圆桌讨论", text: "研究员一起讨论时，圆桌会自己打开：谁答完了、最新说了什么，一眼看到。打字不受影响，随时可以收起。", highlight: true },
+  { title: "退出后点一下接着做", text: "正常退出后，没做完的工作不会自己开始；下次打开点「接着做」就继续。", highlight: true },
+  { title: "意外中断全都接着做", text: "软件意外中断或自动更新后，当时在工作的每个对话都会接着做，不只是最后一个。", highlight: true },
+  { title: "停止就是停止", text: "按了停止，重启后也不会自己继续，到点的定时任务也会等你发话。", highlight: true },
+  { title: "定时任务由软件保管", text: "让总指挥定时做事，重启或更新后也不会丢；错过的会告诉它。" },
+  { title: "问题只出现一次", text: "左栏显示问题和待批准的命令时，对话里只留一行指过去；左栏没显示时，按钮就在对话里。" },
+  { title: "暂停的任务可以继续", text: "停止后，每个暂停的任务都有「继续」，可以只继续其中一个。" },
+  { title: "团队工作更省电脑", text: "团队工作时，窗口和后台程序占用的处理器时间明显减少，锤子照样在动。" },
 ];

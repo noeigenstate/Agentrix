@@ -5299,5 +5299,19 @@
   "刚打开项目就换总指挥，原来的对话会交给新的总指挥，消息按顺序送到。原来的程序 20 秒没回应也不用等，随时可以停止。": "Change the lead right after opening a project and the earlier conversation is handed to the new one, messages in order. A program that stays silent is given up after 20 seconds, and you can stop the wait at any time.",
   "用两个岗位时，点开做完的任务，也能看到工程经理自己改的文件；可能没列全时会写明。": "With two positions, a finished task also lists the files the Engineering Manager changed, and says so when the list may be incomplete.",
   "记录更可靠": "More reliable records",
-  "文件名不再消失，待批准的事一直看得到，按 Tab 不会选中被挡住的按钮。": "File names no longer vanish, waiting approvals stay in sight, and Tab no longer reaches covered buttons."
+  "文件名不再消失，待批准的事一直看得到，按 Tab 不会选中被挡住的按钮。": "File names no longer vanish, waiting approvals stay in sight, and Tab no longer reaches covered buttons.",
+  "研究员一起讨论时，圆桌会自己打开：谁答完了、最新说了什么，一眼看到。打字不受影响，随时可以收起。": "When researchers discuss something, a roundtable opens by itself and shows who has answered and what was said last. Your typing stays as it is, and you can fold it at any time.",
+  "退出后点一下接着做": "Go on after quitting",
+  "正常退出后，没做完的工作不会自己开始；下次打开点「接着做」就继续。": "After a normal quit, unfinished work does not start by itself. Next time, press “Go on” to continue it.",
+  "意外中断全都接着做": "Everything goes on after a crash",
+  "软件意外中断或自动更新后，当时在工作的每个对话都会接着做，不只是最后一个。": "After a crash or an automatic update, every conversation that was at work goes on, not only the last one.",
+  "按了停止，重启后也不会自己继续，到点的定时任务也会等你发话。": "After you press Stop, work stays stopped over a restart, and scheduled jobs wait until you write again.",
+  "定时任务由软件保管": "Kapelo keeps scheduled jobs",
+  "让总指挥定时做事，重启或更新后也不会丢；错过的会告诉它。": "Jobs you ask the lead to do at a set time survive a restart or an update, and it is told about missed ones.",
+  "问题只出现一次": "Each question appears once",
+  "左栏显示问题和待批准的命令时，对话里只留一行指过去；左栏没显示时，按钮就在对话里。": "While the left column shows a question or an approval, the conversation has one line that leads there. Otherwise its buttons are in the conversation.",
+  "暂停的任务可以继续": "Continue a paused task",
+  "停止后，每个暂停的任务都有「继续」，可以只继续其中一个。": "After a Stop, each paused task has “Continue”, so you can go on with just one of them.",
+  "团队工作更省电脑": "A working team uses less power",
+  "团队工作时，窗口和后台程序占用的处理器时间明显减少，锤子照样在动。": "While a team works, the window and the background programs take clearly less processor time. The hammer still moves."
 }
