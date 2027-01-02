@@ -9,7 +9,8 @@ const { pathToFileURL } = require('node:url');
 
 // A copy in a temporary folder keeps its lock file away from the checkout's real GUI lock.
 function lockCopy(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-gui-lock-'));
+  // The real path: a module knows itself by that, and macOS reaches its temporary folder through a link.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-gui-lock-')));
   const children = [];
   t.after(async () => {
     await Promise.all(children.filter(child => child.exitCode === null && child.signalCode === null).map(child => { child.kill(); return once(child, 'exit'); }));
