@@ -3,6 +3,7 @@
 // who (avatar and its one status mark), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are
 // in its tooltip and its window. A click opens the member's window (agentrix:member-window), or for a stuck member the stuck dialog; the hover @
 // puts it in the room's composer (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
+// While the right column is open it lists the team, and this tab only what that has no place for (LateNotices) and the foot.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { At, Clock, Eye, GearSix, Robot, Stop, X } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
@@ -259,15 +260,21 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
   </div>;
 }
 
-export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
-  project: Project; lead: ProjectTerminal | undefined; previewOpen: boolean; onShowRoom: () => Promise<boolean>;
+// What the right column has no place for: the 15-second notice of a start not confirmed, naming its member, as no card stands over it.
+function LateNotices({ members, now }: { members: readonly Member[]; now: number }) {
+  return members.flatMap(member => member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
+    <div key={taskKey(row)} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, `${member.name} · ${row.item.title}`)}</div>));
+}
+
+export function TeamDirectory({ project, lead, previewOpen, columnOpen = false, onShowRoom }: {
+  project: Project; lead: ProjectTerminal | undefined; previewOpen: boolean; columnOpen?: boolean; onShowRoom: () => Promise<boolean>;
 }) {
   const open = useSplits(), info = useDirectorySeats(project.id, lead?.id), projectId = project.id;
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
   const [menu, setMenu] = useState<Menu | null>(null);
   const sources = callSources(project.terminals);
-  // A stuck call or one waiting for the owner is not working: its time stands still, so it keeps no clock ticking.
-  const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working') || sources.some(source => source.calls.some(call => call.items.some(timeRuns)));
+  // A stuck call or one waiting for the owner is not working: its time stands still, so it keeps no clock ticking. Nor does a list not shown.
+  const moving = !columnOpen && (!!lead?.prompts?.some(prompt => prompt.state === 'working') || sources.some(source => source.calls.some(call => call.items.some(timeRuns))));
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
   const finished = recent.map(entry => entry.call);
@@ -278,6 +285,8 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
   const due = live ? null : nextOf(now, [recentChange(recent), ...ages, ...members.map(member => stuckChange(member, now))]), [woken, wake] = useState(0);
   useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
+  // A menu goes with the card it was opened from.
+  useEffect(() => { if (columnOpen) setMenu(null); }, [columnOpen]);
   // The Orchestrator's card brings the room back: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
   const toRoom = async () => {
     if (!await onShowRoom()) return;
@@ -301,14 +310,15 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   // Once the team is known and the Orchestrator stands alone, one line says where members come from, and there is nobody to @.
   const alone = !!info && teamRoles(info).length === 0;
   return <div className="team-directory">
-    <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
+    {columnOpen ? <div className="team-directory-members is-notices"><LateNotices members={members} now={now} /></div>
+      : <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
         <LeadCard terminal={lead} info={info} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
         {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} labels={labels} projectId={projectId} act={act} />)}
       </ul>
       {alone && <p className="team-config-hint" data-team-hint>{t('现在只有总指挥。点「团队与模型」添加成员。')}</p>}
-    </section>
+    </section>}
     <div className="team-directory-foot">
       <TeamButton projectId={projectId} terminalId={lead?.id} info={info} />
     </div>

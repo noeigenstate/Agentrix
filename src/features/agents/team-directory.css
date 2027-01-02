@@ -70,6 +70,10 @@
 
 /* The 15-second notice of a worker that has not confirmed it started, or 停止 of one held for room, under its card. */
 .team-member-notice { margin: 0 var(--space-2) var(--space-1) calc(var(--space-2) + var(--avatar) + var(--space-3)); }
+/* Without the cards, while the right column lists the team: on the tab's own line. */
+.team-directory-members.is-notices { padding-top: var(--space-2); }
+.is-notices > .team-member-notice { margin: 0 var(--space-2) var(--space-2); }
+.is-notices > .team-member-notice > .activity-call-notice { padding-left: 0; }
 /* A held role’s 停止 has no icon before it: it stands under the card’s words. */
 .team-member-notice > .activity-call-notice.is-held { padding-left: 0; }
 /* The Orchestrator's own line: the switch it is on its way to. */

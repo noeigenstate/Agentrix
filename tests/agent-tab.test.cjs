@@ -143,9 +143,9 @@ async function directory(t, projectId, calls) {
   seats ??= team();
   slots.length = 0;
   const { TeamDirectory } = source('features/agents/TeamDirectory.tsx');
-  const state = { terminals: [workTerminal(calls)], previewOpen: false, shown: 0, allow: true };
+  const state = { terminals: [workTerminal(calls)], previewOpen: false, columnOpen: false, shown: 0, allow: true };
   const element = () => React.createElement(TeamDirectory, { project: { id: projectId, name: 'Agentrix', terminals: state.terminals }, lead: state.terminals[0],
-    previewOpen: state.previewOpen, onShowRoom: () => handed((async () => { state.shown++; return state.allow; })()) });
+    previewOpen: state.previewOpen, columnOpen: state.columnOpen, onShowRoom: () => handed((async () => { state.shown++; return state.allow; })()) });
   const nodes = () => { cursor = 0; return deep(element()); };
   const html = () => { cursor = 0; return renderToStaticMarkup(element()); };
   nodes(); await settled();
@@ -252,6 +252,30 @@ test('parallel work counts on its card, and unread marks stay in the window', as
   for (const file of ['src/features/agents/TeamDirectory.tsx', 'src/features/agents/team-directory.ts']) {
     assert.deepEqual(identifiers(file, ['acknowledge', 'notifyDecision', 'markComplete', 'writeTerminal', 'sendToAgent']), [], file);
   }
+});
+
+// The right column lists the team at work, so while it stands open the left tab repeats nobody.
+test('while the right column is open the directory lists nobody and keeps the 15-second notice, with its member’s name, and 团队与模型', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+  const late = task('dispatch:late', 'backend', { state: 'starting', notice: 'unconfirmed', title: '修复记录保存' }), calls = workCalls([late]);
+  const view = await directory(t, 'column', calls), closed = view.html(), stopped = [];
+  window.agentrix.stopAgent = (...asked) => { stopped.push(asked); return handed(Promise.resolve({ ok: true })); };
+  const notices = () => view.nodes().filter(node => node.props?.className === 'activity-call-notice');
+  view.state.columnOpen = true;
+  assert.deepEqual([names(view.html()), view.nodes().some(node => node.type === 'h3')], [[], false], 'no lead, member, sub-agent or heading');
+  assert.match(view.html(), /role="status">[^]*?后端 · 修复记录保存：已等 15 秒仍未确认，可能没有启动。/, 'the notice names its member');
+  assert.ok(view.button('团队与模型'), 'the foot stays');
+  const press = word => view.nodes().find(node => node.type === 'button' && node.props.children === word).props.onClick();
+  press('停止'); await settled();
+  assert.deepEqual(stopped, [['t1', 'dispatch:late']], '停止 stops that run');
+  press('再等等');
+  assert.equal(notices().length, 0, '再等等 puts the notice away');
+
+  // A reply that came meanwhile: closed, the list is the one of before, with that reply unread.
+  calls[2].items.push(task('dispatch:b2', 'backend', { state: 'done', endedAt: Date.now() + 1000 }), task('dispatch:q1', 'qa', { state: 'done', endedAt: Date.now() + 1000, title: '跑用例' }));
+  view.html(); view.state.columnOpen = false;
+  assert.deepEqual(names(view.html()).sort(), names(closed).sort(), 'closed: everyone is back');
+  assert.match(view.html(), /is-unread"[^>]*>(?:(?!<\/li>).)*?测试<\/b>/, 'the reply of meanwhile is unread');
 });
 
 // The roles' talk among themselves is private (their member windows draw it): the unread mark says only that a result waits for the owner.

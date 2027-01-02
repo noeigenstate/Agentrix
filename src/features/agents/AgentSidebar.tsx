@@ -69,7 +69,9 @@ function useMemberWindow(projectIds: string, calls: { projectId: string; termina
   // It goes with its own project only: a terminal or another project that comes or goes leaves it open.
   useEffect(() => setRequest(open => open && projectIds.split('\n').includes(open.projectId) ? open : null), [projectIds]);
   const close = (refocus: boolean) => {
-    if (refocus && request?.trigger?.isConnected !== false) request?.trigger?.focus?.();
+    const opener = request?.trigger;
+    // A card or row that has gone as the right column opened or closed leaves the focus to that column's button.
+    if (refocus) (opener?.isConnected === false ? document.querySelector<HTMLElement>('.titlebar .activity-toggle') : opener)?.focus?.();
     setRequest(null);
   };
   return { request, close };
@@ -79,9 +81,10 @@ function useMemberWindow(projectIds: string, calls: { projectId: string; termina
 // the owner, and the manager itself under every tab (foot). A single model keeps the detailed
 // Orchestrator block and its sub-agents by model. The lead follows the selected lead pane (the owner's split shell, focused, is not one: the
 // lead card, 主模型 and the member window keep the lead pane picked before it); worker rows span the whole project.
-// previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question).
-export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRoomAlways, children }: {
-  project: Project; previewOpen?: boolean; onShowRoom?: () => Promise<boolean>;
+// previewOpen and onShowRoom come from the app: whether a file preview covers the room, and closing it (with the unsaved-edits question). So does columnOpen:
+// the right column is on screen and lists the team, which the directory then leaves to it.
+export function AgentSidebar({ project, previewOpen = false, columnOpen = false, onShowRoom = showRoomAlways, children }: {
+  project: Project; previewOpen?: boolean; columnOpen?: boolean; onShowRoom?: () => Promise<boolean>;
   children: (agent: { panel: ReactNode; running: number; foot: ReactNode }) => ReactNode;
 }) {
   const terminals = project.terminals;
@@ -100,7 +103,7 @@ export function AgentSidebar({ project, previewOpen = false, onShowRoom = showRo
   const Directory = directory.current, Work = work.current, Foot = under.current;
   const panel = members.split && Work ? <Suspense fallback={null}><Work project={project} language={currentLanguage()} onShowRoom={onShowRoom} /></Suspense>
     : conductor && Directory
-    ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} onShowRoom={onShowRoom} /></Suspense>
+    ? <Suspense fallback={null}><Directory project={project} lead={selected} previewOpen={previewOpen} columnOpen={columnOpen} onShowRoom={onShowRoom} /></Suspense>
     : <>
       <MainModelGroup terminal={selected} />
       <CallsCard calls={[]} terminalId={selected?.id ?? ''} terminals={terminals} />

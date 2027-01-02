@@ -431,7 +431,8 @@ export function App() {
   const askProjects = useMemo(() => workspace?.projects ?? [], [askers]), questions = workspace?.ownerQuestions ?? NO_QUESTIONS;
   const waiting = useMemo(() => focusedId && <QuestionsInColumn projectId={focusedId} questions={questions} projects={askProjects} language={language ?? 'en'}
     onOpenProject={id => focusProjectRef.current(id, null)} />, [focusedId, questions, askProjects, language]);
-  const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus} previewOpen={previewFile?.projectId === focus.id} onShowRoom={showRoom}>
+  const sidebar = useMemo(() => focus && <AgentTabScope.Provider value={focus.id}><AgentSidebar project={focus}
+    previewOpen={previewFile?.projectId === focus.id} columnOpen={columnOpen} onShowRoom={showRoom}>
     {agent => <ProjectExplorer key={focus.id} project={focus} agentPanel={agent.panel} agentRunning={agent.running} foot={agent.foot} questions={waiting}
     talk={position && { shown: position === 'researcher' && previewFile?.projectId !== focus.id,
       open: () => void showRoom().then(shown => { if (shown) pick(focus.id, positionPanes(focus)!.researcher); }) }}
@@ -442,7 +443,7 @@ export function App() {
     onOpenChange={async (path, mode) => { if (previewFile?.projectId === focus.id && previewFile.path === path && previewFile.diff === mode) return; await leave(() => setPreviewFile({ projectId: focus.id, path, diff: mode === 'file' ? undefined : mode })); }}
     onExpandedChange={paths => setExpandedByProject(value => ({ ...value, [focus.id]: paths }))}
     onSelectFile={async path => { if (previewFile?.projectId === focus.id && previewFile.path === path && !previewFile.diff) return; await leave(() => setPreviewFile({ projectId: focus.id, path })); }} />}</AgentSidebar></AgentTabScope.Provider>,
-  [focus, waiting, position, previewFile, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
+  [focus, waiting, position, previewFile, columnOpen, hideTreeNoise, expandedByProject, changeRevision, showRoom, leave, setPreference, language, shortcuts]);
   // The sidebars shown before stay behind this one: hidden, each keeps its state, runs nothing and is not drawn again.
   const sidebars = useMemo(() => {
     places.current = keepSidebars(places.current, focus && sidebar ? { id: focus.id, view: sidebar } : null, new Set(projectIds?.split('\n')));
