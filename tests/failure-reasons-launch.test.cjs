@@ -222,6 +222,7 @@ test('a Claude message on its way when SSH drops says so; one already taken is u
 
   const taken = claudeSession((input, emit) => {
     emit({ type: 'input.receipt', payload: { clientMessageId: input.clientMessageId, status: 'queued' } });
+    emit({ type: 'input.receipt', payload: { clientMessageId: input.clientMessageId, status: 'delivered' } });
     return new Promise(() => {});
   });
   await taken.session.start();

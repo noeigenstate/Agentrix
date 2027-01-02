@@ -31,13 +31,14 @@ function observeEvent(tracker, event) {
   else if (event.type === 'request.opened' && event.payload?.requestId) tracker.openRequests.add(event.payload.requestId);
   else if (event.type === 'request.resolved' && event.payload?.requestId) tracker.openRequests.delete(event.payload.requestId);
   else if (event.type === 'input.receipt' && event.payload?.clientMessageId) {
-    if (['queued', 'delivered'].includes(event.payload.status)) tracker.pendingInputs.add(event.payload.clientMessageId);
-    else tracker.pendingInputs.delete(event.payload.clientMessageId);
+    const { clientMessageId, status } = event.payload;
+    if (['queued', 'delivered'].includes(status)) tracker.pendingInputs.set(clientMessageId, status);
+    else tracker.pendingInputs.delete(clientMessageId);
   }
 }
 
 // The sends still waiting for their answer, by message id. They are settled before the inner close, whose own words do not name the
-// lost connection. One already taken may have been written.
+// lost connection. `receipts`: the last word on each message the session had taken.
 function createSendsInFlight() {
   const inFlight = new Map();
   return {
@@ -46,14 +47,20 @@ function createSendsInFlight() {
       inFlight.set(id, answer);
       return Promise.race([sent, answer.promise]).finally(() => { if (inFlight.get(id) === answer) inFlight.delete(id); });
     },
-    lose(taken) {
+    lose(receipts) {
       for (const [clientMessageId, answer] of inFlight) {
-        if (taken.has(clientMessageId)) answer.resolve({ clientMessageId, status: 'unknown' });
+        const receipt = receipts.find(told => told.clientMessageId === clientMessageId);
+        if (receipt) answer.resolve(receipt);
         else answer.reject(new Error(SEND_DISCONNECTED_ERROR));
       }
     },
   };
 }
+
+// A message is told as delivered before Claude Code's process is given it, so one still queued never left this app. One delivered may have
+// been read.
+const lostReceipt = ([clientMessageId, status]) => status === 'queued'
+  ? { clientMessageId, status: 'rejected', reason: SEND_DISCONNECTED_ERROR } : { clientMessageId, status: 'unknown' };
 
 // The caller's own spec tells of the channel where it can: nativeSpecs and leadScope know it by identity.
 function watchChannel(spec, onRemoteChannel) {
@@ -69,7 +76,7 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
   if (spec?.kind !== 'ssh' || spec?.owner === 'dispatch') return createInner(spec, emit);
   const randomUUID = deps.randomUUID || defaultRandomUUID, now = deps.now || Date.now;
   const tracker = { epoch: null, seq: 0, providerId: spec.providerSessionId || null, turnId: null, state: 'starting',
-    openRequests: new Set(), pendingInputs: new Set() };
+    openRequests: new Set(), pendingInputs: new Map() };
   const syntheticEvents = [], sends = createSendsInFlight();
   let channel = null, detachExit = null, started = false, closing = false, disconnected = false, disconnectReason = null;
 
@@ -84,10 +91,13 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
     disconnected = true;
     detachExit?.(); detachExit = null;
     disconnectReason = channel?.error || DEFAULT_DISCONNECT_REASON;
+    // A channel can tell its exit and still take writes: closed first, nothing told as not sent goes out after all.
+    channel?.close?.();
     for (const requestId of tracker.openRequests) publishSynthetic('request.resolved', { requestId, resolution: 'cancelled', reason: null }, tracker.turnId);
     tracker.openRequests.clear();
-    sends.lose(tracker.pendingInputs);
-    for (const clientMessageId of tracker.pendingInputs) publishSynthetic('input.receipt', { clientMessageId, status: 'unknown' }, tracker.turnId);
+    const receipts = [...tracker.pendingInputs].map(lostReceipt);
+    sends.lose(receipts);
+    for (const receipt of receipts) publishSynthetic('input.receipt', receipt, tracker.turnId);
     tracker.pendingInputs.clear();
     if (tracker.turnId) {
       const turnId = tracker.turnId;
